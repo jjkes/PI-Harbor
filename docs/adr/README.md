@@ -20,6 +20,8 @@ Each ADR includes:
 
 | ID | Title | Status |
 |---|---|---|
+| computer-use-native-desktop-control | [Native desktop control as a host capability](0352-computer-use-native-desktop-control.md) | Accepted for implementation |
+| builtin-agent-browser-control | [The agent browser is a builtin capability](0353-builtin-agent-browser-control.md) | Accepted for implementation |
 | plugin-projects-list | [Read-only durable project enumeration for plugins](plugin-projects-list.md) | Accepted |
 | append-only-review-state | [Append-only review state](append-only-review-state.md) | Implemented candidate |
 | lossless-tool-image-storage | [Lossless tool-image storage and bounded history mutations](lossless-tool-image-storage.md) | Implemented candidate |

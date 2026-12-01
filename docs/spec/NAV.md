@@ -48,6 +48,8 @@
 - [21-image-generation.md](03-runtime/21-image-generation.md)
 - [22-config-sync.md](03-runtime/22-config-sync.md)
 - [23-local-dictation.md](03-runtime/23-local-dictation.md)
+- [24-computer-use.md](03-runtime/24-computer-use.md)
+- [25-browser-agent.md](03-runtime/25-browser-agent.md)
 - [svg-attachment-input.md](03-runtime/svg-attachment-input.md)
 
 ## 4. UX

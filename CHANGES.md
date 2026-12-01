@@ -7,6 +7,25 @@ LGPL-3.0 section 5(a). Dates are the date the change was committed.
 Fork point: `vastsa/PI-Desktop` @ `1ddfd7203fe58cd970fc6f929218253369706de7`
 (version `0.21.0-beta.7`).
 
+## 2026-12-01 - Native desktop control and a builtin agent browser
+
+Added two host capabilities as builtin, host-gated tools. `Computer` drives the
+desktop through a separate native helper (`pi-harbor-computer-use`) over
+line-delimited JSON: a closed action vocabulary, an accessibility tree with stable
+element ids plus a bounded screenshot, and a coordinate contract that rejects
+out-of-range or stale input. No platform backend ships yet, so the tool reports
+`COMPUTER_DISABLED`; the deterministic fixture desk only runs with
+`PI_DESKTOP_COMPUTER_USE_FIXTURE=1`.
+
+`Browser` moved from the bundled `pi.browser` plugin to a builtin tool, so every
+page action now passes the host-core permission gate; the plugin keeps the chrome.
+The tool gained history navigation, hover, scroll, key chords, select/check,
+wait-for, console and network logs written to the session scratch directory, tab
+management scoped to the owning session, per-project storage partitions, a
+download guard, dev-server discovery, and an origin policy that judges every
+page-mutating action against the page's current origin (loopback admitted by
+default). Existing cookies in the legacy global partition do not migrate.
+
 ## 2026-11-25 - Plan debates stay with their session; remote sessions get a terminal
 
 Plan-debate artifacts were read from the project-wide legacy directory, so a

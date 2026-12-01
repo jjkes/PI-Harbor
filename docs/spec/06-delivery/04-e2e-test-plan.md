@@ -20208,3 +20208,55 @@ their separate platform acceptance.
   `03-runtime/01-ipc-protocol.md` §5.9, `03-runtime/08-error-codes.md` §3.2,
   `04-ux/04-builtin-commands.md` §3/§7, `04-ux/08-component-spec.md` (BTW tab),
   `04-ux/09-interaction-patterns.md` §22, ADR 0346.
+
+### E2E-BROWSER-tool-promotion
+
+- Entry: `node --test apps/desktop/test/browser-agent-tool.test.mjs`,
+  `browser-preview-tool.test.mjs`, `bundled-plugins.test.mjs`, and
+  `packages/host-runtime/src/browser-tool-gate.test.ts`.
+- Verify the `Browser` tool is builtin (declared in Agent and contract-mode lists,
+  served by main through `setLocalTool`), that the bundled plugin registers no
+  tool, that a host decision precedes execution, and that a denied gate never runs
+  the handler.
+
+### E2E-BROWSER-interaction-actions
+
+- Entry: `node --test apps/desktop/test/browser-agent-tool.test.mjs`,
+  `browser-cdp-keys.test.mjs`, and `browser-preview-tool.test.mjs`.
+- Verify back/forward/reload, hover, scroll, press_key (chord parsing and modifier
+  bitmask), select_option/set_checked reporting the resulting state, and wait_for
+  conditions and timeouts.
+
+### E2E-BROWSER-log-pipeline
+
+- Entry: `node --test apps/desktop/test/browser-logs.test.mjs`,
+  `browser-cdp-capture.test.mjs`.
+- Verify one console record per line with escaped separators, a sequence that
+  resumes after a restart, one-generation rotation, cursors and level filters,
+  network entries folded from the CDP event stream, failed requests recorded with
+  their error, detach dropping in-flight requests, and a torn JSON line skipped.
+
+### E2E-BROWSER-tabs-partitions-downloads
+
+- Entry: `node --test apps/desktop/test/browser-agent-tool.test.mjs`,
+  `browser-partition.test.mjs`, `browser-downloads.test.mjs`.
+- Verify tab list/new/select/close route through the owning session, project
+  sessions get a stable opaque partition, scratch sessions an ephemeral one, and a
+  download is cancelled once per partition.
+
+### E2E-BROWSER-origin-policy
+
+- Entry: `node --test apps/desktop/test/browser-origin-policy.test.mjs`,
+  `browser-agent-tool.test.mjs`.
+- Verify loopback is admitted on any port, lookalike hosts and userinfo URLs are
+  refused, a mutating action on an unadmitted origin never reaches the host, and
+  read-only inspection still works on that page.
+
+### E2E-COMPUTER-controller
+
+- Entry: `node --test apps/desktop/test/computer-use-controller.test.mjs`,
+  `computer-use-tool.test.mjs`, and `cargo test -p computer-use --locked`.
+- Verify the NDJSON handshake, serialized calls, error envelopes with code and
+  hint, timeout with helper replacement, crash rejecting in-flight calls, the
+  missing-binary and fixture gating, action-batch validation, and observation
+  images becoming image blocks.

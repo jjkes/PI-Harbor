@@ -27,3 +27,5 @@
 - [Image generation and editing](21-image-generation.md)
 - [Portable configuration sync](22-config-sync.md)
 - [Local Dictation](23-local-dictation.md)
+- [Computer Use](24-computer-use.md)
+- [Browser Agent](25-browser-agent.md)

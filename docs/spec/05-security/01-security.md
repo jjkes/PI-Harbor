@@ -407,3 +407,31 @@ the parent's session directory (fsync, then a no-clobber hardlink to the final
 name); cleanup removes only files whose device/inode and content still match
 what this operation created, and unexpected filesystem failures cross the
 preload boundary only as a path-free classified error.
+
+## 13. Browser and desktop control (ADR 0352, ADR 0353)
+
+Both capabilities are builtin tools authorized by host-core before main executes
+them; no plugin and no MCP server can reach either.
+
+- **Browser.** Actions run over a deny-by-default CDP allowlist. Navigation by URL
+  is a host-policy decision; only stepping through the page's own history entries
+  is in the allowlist, so a history step cannot introduce a URL the policy never
+  saw. Page-mutating actions are judged per action against the page's *current*
+  origin: loopback is admitted by default, user-added rules extend that set, and a
+  URL with no usable origin is refused. Cookie, storage, target, and Fetch
+  interception methods stay unreachable; response bodies are never captured into
+  the network log. Downloads are cancelled once per session partition. Tab ids are
+  capabilities scoped to the owning session. Storage is partitioned per project
+  (`persist:browser-<project hash>`) so cookies cannot cross projects.
+- **Computer.** The helper runs at the user's privilege level with no database and
+  no network; only that small binary needs Screen Recording and Accessibility. The
+  action vocabulary is closed — no shell or AppleScript escape hatch. Sensitive
+  applications, secure fields, and consequential actions (submit, purchase,
+  delete, install, auth, external send) are decided in the Rust controller, and a
+  build without a platform backend reports `COMPUTER_DISABLED` rather than
+  degrading silently. A deterministic fixture desk runs only when
+  `PI_DESKTOP_COMPUTER_USE_FIXTURE=1` is set.
+- **Untrusted screen and page content.** Both surfaces treat what they observe as
+  data. The browser refuses typed text that is a long verbatim copy of the page's
+  visible text; the computer controller refuses to type into secure fields and
+  flags the same verbatim-copy pattern.
