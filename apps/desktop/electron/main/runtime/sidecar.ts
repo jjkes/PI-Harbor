@@ -1,3 +1,4 @@
+import { app } from "electron";
 import { IPC, type AgentEventEnvelope, type UiMessage } from "@pi-harbor/shared";
 import {
   findSubagentProviderSource,
@@ -12,6 +13,14 @@ import {
   loadBuiltinSkillBody,
 } from "../builtin-skills";
 import { createImageGenerationTool } from "../services/image-generation-service";
+import { createBrowserTool } from "../browser-agent/tool";
+import { computerUseBinaryPath } from "../computer-use/binary";
+import {
+  ComputerController,
+  setSharedComputerController,
+  sharedComputerController,
+} from "../computer-use/controller";
+import { createComputerTool } from "../computer-use/tool";
 import { registerPluginDevTools } from "../plugin-dev-tools";
 import { resolveLocalFile } from "../browser-view";
 import { catalogModelConfigFor } from "../models-dev-catalog";
@@ -651,6 +660,33 @@ export function createSidecarRuntime({
       content: `Opened a new Browser tab for ${raw}. Its page stays available in the background, and live reload updates it when the file or sibling assets change.`,
     };
   });
+  // The builtin Browser tool replaced the plugin-registered one (ADR 0353 D1).
+  // The host gate in the sidecar authorizes it before this handler runs, so the
+  // permission card, Plan-safe action filtering, and audit all see the call.
+  s.setLocalTool("Browser", createBrowserTool(() => browserHost));
+  // The native computer-use controller is one process for the whole app: only
+  // one set of synthetic events may be in flight at a time (ADR 0352 §8.2).
+  // A missing helper, or the fixture-only helper, is reported by the tool as
+  // COMPUTER_DISABLED rather than failing the runtime.
+  if (!sharedComputerController()) {
+    setSharedComputerController(
+      new ComputerController({
+        binaryPath: () =>
+          computerUseBinaryPath({
+            resourcesPath: process.resourcesPath,
+            appPath: app.getAppPath(),
+          }),
+        log: (line) =>
+          logger.app("tool", "warn", "computer.controller.output", { data: line }),
+      }),
+    );
+  }
+  s.setLocalTool(
+    "Computer",
+    createComputerTool(() => sharedComputerController(), {
+      allowFixture: process.env.PI_DESKTOP_COMPUTER_USE_FIXTURE === "1",
+    }),
+  );
   // Plugin skills (D174): the model loads a declared skill document by id.
   // Served in main because the plugin runtime — and the plugin directories —
   // live here, not in host-core.

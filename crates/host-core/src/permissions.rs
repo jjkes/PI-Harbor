@@ -120,7 +120,15 @@ impl PermissionManager {
     pub fn tool_risk_with_declared(tool_name: &str, declared: Option<&str>) -> Risk {
         match tool_name {
             "Read" | "Glob" | "Grep" | "ScheduledTaskList" | "TodoWrite" => Risk::Low,
-            "Write" | "Edit" | "Bash" | "GenerateImages" => Risk::High,
+            "Write" | "Edit" | "Bash" | "GenerateImages" | "Computer" => Risk::High,
+            // One Browser tool spans read-only inspection and page-mutating
+            // actions, so the caller raises the declaration for the action it
+            // is about to run (`evaluate`, `cdp`). An undeclared call is the
+            // ordinary page interaction class, never a low-risk grant.
+            "Browser" => match declared {
+                Some("high") => Risk::High,
+                _ => Risk::Medium,
+            },
             name if name.starts_with("plugin_") => match declared {
                 Some("low") => Risk::Low,
                 Some("high") => Risk::High,
@@ -212,12 +220,19 @@ impl PermissionManager {
         // contract modes and the plugin-runtime enforces the per-action
         // restriction at execute time. Without the list the plugin tool
         // stays Plan-denied, exactly as ADR 0052 / ADR 0053 require.
+        //
+        // The builtin Browser tool uses the same carve-out for a different
+        // reason: it is a single tool whose Plan-safe subset is one action, so
+        // the runtime forwards the list only when the action being called is in
+        // it. An empty or absent list is a deny, which keeps a stale runtime
+        // from admitting `click`, `fill`, or `evaluate` in a contract mode.
         if crate::sessions::is_contract_mode(mode) && !Self::plan_mode_allows(tool_name) {
-            if tool_name.starts_with("plugin_") {
+            if tool_name.starts_with("plugin_") || tool_name == "Browser" {
                 if let Some(actions) = plan_safe_actions {
                     if !actions.is_empty() {
-                        // Fall through; plugin-runtime will gate the
-                        // actual action.
+                        // Fall through. For a plugin tool the plugin-runtime
+                        // gates the actual action; for Browser the runtime
+                        // already forwarded only the action being called.
                     } else {
                         return Some(PermissionDecision::Deny);
                     }
@@ -831,6 +846,92 @@ mod tests {
                 plan_safe_actions: Some(&actions),
             });
         assert_eq!(admitted, Some(PermissionDecision::AllowOnce));
+    }
+
+    #[test]
+    fn contract_modes_admit_browser_only_for_a_forwarded_plan_safe_action() {
+        let pm = PermissionManager::default();
+        let evaluate = |mode: &str, actions: Option<&[String]>| {
+            pm.evaluate_auto_with_permission_mode_and_risk_and_path(PermissionEvaluationParams {
+                session_id: "s",
+                tool_name: "Browser",
+                mode,
+                permission_mode: "auto",
+                session_grants: &no_grants(),
+                declared_risk: None,
+                requires_external_path_permission: false,
+                plan_safe_actions: actions,
+            })
+        };
+        // A stale runtime that forwards no list must not admit plain page
+        // interaction in a contract mode.
+        assert_eq!(evaluate("plan", None), Some(PermissionDecision::Deny));
+        assert_eq!(evaluate("goal", None), Some(PermissionDecision::Deny));
+        let empty: [String; 0] = [];
+        assert_eq!(
+            evaluate("plan", Some(&empty)),
+            Some(PermissionDecision::Deny)
+        );
+        // The runtime forwards the action it is about to run only when that
+        // action is read-only.
+        let snapshot = ["snapshot".to_string()];
+        assert_eq!(
+            evaluate("plan", Some(&snapshot)),
+            Some(PermissionDecision::AllowOnce)
+        );
+        assert_eq!(
+            evaluate("goal", Some(&snapshot)),
+            Some(PermissionDecision::AllowOnce)
+        );
+    }
+
+    #[test]
+    fn browser_risk_follows_the_declared_action_class() {
+        assert!(matches!(
+            PermissionManager::tool_risk_with_declared("Browser", None),
+            Risk::Medium
+        ));
+        assert!(matches!(
+            PermissionManager::tool_risk_with_declared("Browser", Some("low")),
+            Risk::Medium
+        ));
+        assert!(matches!(
+            PermissionManager::tool_risk_with_declared("Browser", Some("high")),
+            Risk::High
+        ));
+        // Undeclared medium risk still needs an explicit decision outside auto.
+        let manager = PermissionManager::default();
+        let grants = HashMap::new();
+        assert!(manager
+            .evaluate_auto_with_permission_mode("s", "Browser", "agent", "ask", &grants)
+            .is_none());
+        assert_eq!(
+            manager.evaluate_auto_with_permission_mode("s", "Browser", "agent", "auto", &grants),
+            Some(PermissionDecision::AllowOnce)
+        );
+    }
+
+    #[test]
+    fn computer_use_is_high_risk_and_denied_in_contract_modes() {
+        assert!(matches!(
+            PermissionManager::tool_risk_with_declared("Computer", None),
+            Risk::High
+        ));
+        let manager = PermissionManager::default();
+        let grants = HashMap::new();
+        for mode in ["ask", "accept-edits"] {
+            assert!(manager
+                .evaluate_auto_with_permission_mode("s", "Computer", "agent", mode, &grants)
+                .is_none());
+        }
+        for contract in ["plan", "goal"] {
+            assert_eq!(
+                manager
+                    .evaluate_auto_with_permission_mode("s", "Computer", contract, "auto", &grants),
+                Some(PermissionDecision::Deny),
+                "Computer must stay unavailable in {contract}"
+            );
+        }
     }
 
     #[test]

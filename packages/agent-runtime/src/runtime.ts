@@ -167,6 +167,8 @@ import {
   type ProposalKind,
   type SubagentPermission,
   GEN_UI_SKILL_ID,
+  BROWSER_PLAN_SAFE_ACTIONS,
+  BROWSER_ACTIONS,
 } from "@pi-harbor/shared";
 import { createStreamCoalescer, type StreamCoalescer } from "./stream-coalescer.js";
 import {
@@ -3181,6 +3183,32 @@ export class DesktopAgentRuntime {
       if (toolName === "GenerateImages") return imageGenerationDescription;
       if (scheduledToolDescriptions[toolName]) return scheduledToolDescriptions[toolName];
       switch (toolName) {
+        case "Computer":
+          return (
+            "Drive the desktop through the native computer-use controller (1-4 actions per call, executed in order): " +
+            "screenshot, move, click, drag, scroll, type, keypress, wait, press_element, set_value, focus_element, " +
+            "select_row, list_windows, focus_window, launch_app. Observe before acting, address elements by their " +
+            "snapshot id (press_element/set_value) instead of coordinates when the accessibility tree provides one, " +
+            "and re-observe after each batch. Every action is judged by the controller: sensitive applications, " +
+            "password fields, and consequential actions (submit, purchase, delete, install, sign-in) are refused or " +
+            "need confirmation, and a result with `handoff.userTookOver` means the user took the machine back — stop " +
+            "and wait instead of re-sending the action. The tool is unavailable when the build has no native " +
+            "controller or the OS permissions were not granted; for web pages prefer the Browser tool."
+          );
+        case "Browser":
+          return (
+            "Drive the session's work-panel browser page over CDP. `action` is required and is one of " +
+            `${BROWSER_ACTIONS.join(", ")}. ` +
+            "Call navigate (url, or a workspace-relative path) first when no page is connected; the first page " +
+            "opens its Browser tab automatically. For a workspace HTML file, call BrowserPreview instead so the " +
+            "page live-reloads. Then snapshot for the accessibility tree: every entry carries a stable `eN` uid " +
+            "that stays valid only until the next snapshot, and click/fill/hover address elements by that uid " +
+            "rather than by coordinates. Use back/forward/reload for history, press_key for shortcuts " +
+            "(\"CTRL+ENTER\" or [\"CTRL\",\"C\"]), scroll (optionally at a uid), and wait_for to wait for " +
+            "load, a selector, page text, or a URL fragment before the next snapshot. The page stays usable " +
+            "while its panel is hidden or another session is visible; background actions never take focus, " +
+            "so do not ask the user to open the Browser panel."
+          );
         case "BrowserPreview":
           return "Open an HTML file in PI-Harbor Desktop's built-in browser panel. `path` may be relative to a project folder or this session's scratch directory, or an absolute path inside those roots. No project is required for scratch previews. The preview live-reloads on later edits to the file or its sibling assets, so call once per page.";
         case "Read":
@@ -3245,6 +3273,163 @@ export class DesktopAgentRuntime {
         ),
         limit: Type.Optional(
           Type.Number({ minimum: 1, description: "Maximum lines to return; defaults to 2000." }),
+        ),
+      },
+      Computer: {
+        actions: Type.Array(
+          Type.Object(
+            {
+              type: Type.String({
+                description: "screenshot, move, click, drag, scroll, type, keypress, wait, press_element, set_value, focus_element, select_row, list_windows, focus_window, launch_app.",
+              }),
+            },
+            { additionalProperties: true },
+          ),
+          {
+            minItems: 1,
+            maxItems: 4,
+            description: "Actions executed in order against one observation.",
+          },
+        ),
+        surface: Type.Optional(
+          Type.Union([Type.Literal("app"), Type.Literal("desktop")], {
+            description: "app (default) uses the focused window and its accessibility tree; desktop uses the whole screen.",
+          }),
+        ),
+        displayIndex: Type.Optional(
+          Type.Number({ minimum: 0, description: "Display to act on; defaults to the focused window's display." }),
+        ),
+        windowId: Type.Optional(
+          Type.String({ description: "Pin the target window from a previous observation." }),
+        ),
+        observation: Type.Optional(
+          Type.Union(
+            [
+              Type.Literal("auto"),
+              Type.Literal("ax"),
+              Type.Literal("pixels"),
+              Type.Literal("none"),
+            ],
+            { description: "What the result should carry; defaults to auto." },
+          ),
+        ),
+      },
+      Browser: {
+        action: Type.String({
+          description: "One of navigate, snapshot, screenshot, click, fill, evaluate, console, cdp.",
+        }),
+        url: Type.Optional(
+          Type.String({ description: "http(s) URL for action=navigate." }),
+        ),
+        path: Type.Optional(
+          Type.String({
+            description: "Workspace-relative HTML file for action=navigate.",
+          }),
+        ),
+        uid: Type.Optional(
+          Type.String({
+            description: "Snapshot uid (e1, e2, ...) for click/fill; valid until the next snapshot.",
+          }),
+        ),
+        text: Type.Optional(
+          Type.String({ description: "Text to enter for action=fill." }),
+        ),
+        expression: Type.Optional(
+          Type.String({ description: "JavaScript source for action=evaluate." }),
+        ),
+        method: Type.Optional(
+          Type.String({ description: "Allowlisted CDP method for action=cdp." }),
+        ),
+        params: Type.Optional(
+          Type.Object({}, { additionalProperties: true, description: "CDP parameters for action=cdp." }),
+        ),
+        fullPage: Type.Optional(
+          Type.Boolean({ description: "Capture the full page for action=screenshot." }),
+        ),
+        limit: Type.Optional(
+          Type.Number({
+            minimum: 1,
+            maximum: 500,
+            description: "Maximum console or network log lines to return.",
+          }),
+        ),
+        offset: Type.Optional(
+          Type.Number({
+            minimum: 0,
+            description: "Line offset into the console or network log.",
+          }),
+        ),
+        since: Type.Optional(
+          Type.Number({
+            minimum: 0,
+            description:
+              "Console message sequence or network line index to resume from; pass the `since` of the previous result.",
+          }),
+        ),
+        level: Type.Optional(
+          Type.String({
+            description: "Console level filter: all, log, info, warn, error, or debug.",
+          }),
+        ),
+        key: Type.Optional(
+          Type.String({
+            description: "Chord for action=press_key, for example \"CTRL+ENTER\".",
+          }),
+        ),
+        keys: Type.Optional(
+          Type.Array(Type.String(), {
+            description: "Key tokens for action=press_key, for example [\"CTRL\", \"C\"].",
+          }),
+        ),
+        deltaX: Type.Optional(
+          Type.Number({ description: "Horizontal scroll delta for action=scroll." }),
+        ),
+        deltaY: Type.Optional(
+          Type.Number({ description: "Vertical scroll delta for action=scroll." }),
+        ),
+        unit: Type.Optional(
+          Type.Union([Type.Literal("px"), Type.Literal("page")], {
+            description: "Scroll unit for action=scroll; defaults to px.",
+          }),
+        ),
+        until: Type.Optional(
+          Type.String({
+            description: "Condition for action=wait_for: load, selector, text, or url.",
+          }),
+        ),
+        checked: Type.Optional(
+          Type.Boolean({
+            description: "Target state for action=set_checked.",
+          }),
+        ),
+        tabId: Type.Optional(
+          Type.String({
+            description:
+              "Tab id from action=tabs; every other action defaults to the session's active tab.",
+          }),
+        ),
+        value: Type.Optional(
+          Type.String({
+            description: "Selector, page text, or URL fragment the wait_for condition tests.",
+          }),
+        ),
+        tabAction: Type.Optional(
+          Type.Union(
+            [
+              Type.Literal("list"),
+              Type.Literal("new"),
+              Type.Literal("select"),
+              Type.Literal("close"),
+            ],
+            { description: "Sub-action for action=tabs; defaults to list." },
+          ),
+        ),
+        timeoutMs: Type.Optional(
+          Type.Number({
+            minimum: 50,
+            maximum: 15000,
+            description: "Upper bound for action=wait_for; defaults to 5000.",
+          }),
         ),
       },
       BrowserPreview: {
@@ -3520,6 +3705,9 @@ export class DesktopAgentRuntime {
                       ? { runInBackground: true }
                       : {}),
                   }
+                : {}),
+              ...(toolName === "Browser"
+                ? this.browserPermissionParams(params)
                 : {}),
               ...(toolName.startsWith("plugin_")
                 ? (() => {
@@ -3813,10 +4001,12 @@ export class DesktopAgentRuntime {
             "Glob",
             "Grep",
             "BrowserPreview",
+            "Browser",
+            "Computer",
             "PluginCheck",
             "TodoWrite",
           ]
-        : ["Read", "Glob", "Grep", "BrowserPreview", "Bash", "Write", "Edit"];
+        : ["Read", "Glob", "Grep", "BrowserPreview", "Browser", "Bash", "Write", "Edit"];
     if (this.mode === "agent") {
       tools.push("PluginScaffold", "PluginPack", "GenerateImages", ...Object.keys(scheduledToolParameters));
     }
@@ -3988,6 +4178,28 @@ export class DesktopAgentRuntime {
     return this.declarationPolicy?.tools ?? this.activeTools();
   }
 
+  /**
+   * Contract-mode admission for the builtin Browser tool (ADR 0353 section
+   * 9.2). Host-core admits `Browser` in Plan/Goal only when the runtime
+   * forwards the read-only action it is about to run, so this decision has to
+   * stay per call rather than per tool. The declaration also raises the
+   * permission card for the two actions that execute page-supplied script.
+   */
+  private browserPermissionParams(params: unknown): {
+    planSafeActions?: string[];
+    declaredRisk?: "high";
+  } {
+    const action =
+      isRecord(params) && typeof params.action === "string" ? params.action : "";
+    const planSafe = BROWSER_PLAN_SAFE_ACTIONS.some((name) => name === action);
+    const declaredRisk =
+      action === "evaluate" || action === "cdp" ? "high" : undefined;
+    return {
+      ...(planSafe ? { planSafeActions: [action] } : {}),
+      ...(declaredRisk ? { declaredRisk } : {}),
+    };
+  }
+
   private isPlanSafePluginTool(name: string): boolean {
     return this.pluginTools.some(
       (def) =>
@@ -4011,6 +4223,7 @@ export class DesktopAgentRuntime {
       "Glob",
       "Grep",
       "BrowserPreview",
+      "Browser",
       "Bash",
       ASK_TOOL_NAME,
       CONTEXT_COMPACTION_TOOL_NAME,

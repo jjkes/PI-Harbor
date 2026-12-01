@@ -2,6 +2,21 @@ import type { BrowserWindow, WebContents } from "electron";
 import type { BrowserState } from "@pi-harbor/shared";
 import type { BrowserPane } from "./browser-view";
 import { BrowserCdp } from "./browser-cdp";
+import {
+  BrowserSessionLogs,
+  type ConsoleLogPage,
+  type NetworkLogPage,
+} from "./browser-agent/logs";
+import {
+  devServerHint,
+  probeLoopbackServers,
+  type DevServer,
+} from "./browser-agent/dev-servers";
+import {
+  effectiveOriginRules,
+  mutationOriginVerdict,
+} from "./browser-agent/origin-policy";
+import { LEGACY_BROWSER_PARTITION } from "./browser-partition";
 import { writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -78,7 +93,16 @@ function asRect(value: unknown): BrowserRect | null {
 }
 
 export type BrowserHostDeps = {
-  createPane: (onState: (state: BrowserState) => void, onOpenUrl: (url: string) => void) => BrowserPane;
+  createPane: (
+    onState: (state: BrowserState) => void,
+    onOpenUrl: (url: string) => void,
+    partition: string,
+  ) => BrowserPane;
+  /**
+   * Storage partition for a session's pages (ADR 0353 §8.2). Without one the
+   * pane keeps the legacy global partition.
+   */
+  partitionFor?: (sessionId: string) => string;
   onOpenUrl?: (url: string, sessionId?: string) => void;
   isPluginLoaded: (pluginId: string) => boolean;
   getFileRoots: (sessionId?: string) => Promise<readonly string[]>;
@@ -163,10 +187,46 @@ function captureScreenshotWithDeadline<T>(
   );
 }
 
+/** `wait_for` bounds. Mirrors the budgets in ADR 0353 section 6.4. */
+const BROWSER_WAIT_DEFAULT_MS = 5_000;
+const BROWSER_WAIT_MAX_MS = 15_000;
+const BROWSER_WAIT_POLL_MS = 150;
+
+/**
+ * The condition a `wait_for` call polls, as a page expression that evaluates
+ * to `true` once it holds. Anything the caller could inject is JSON-quoted.
+ */
+function waitExpression(input: {
+  until: "load" | "selector" | "text" | "url";
+  value?: string;
+}): string {
+  const value = String(input.value ?? "");
+  if (input.until !== "load" && !value) {
+    throw Object.assign(
+      new Error(`wait_for ${input.until} needs a value`),
+      { code: "INVALID_ARGUMENT" },
+    );
+  }
+  const quoted = JSON.stringify(value);
+  switch (input.until) {
+    case "load":
+      return 'document.readyState === "complete"';
+    case "selector":
+      return `document.querySelector(${quoted}) !== null`;
+    case "text":
+      return `((document.body && document.body.innerText) || "").includes(${quoted})`;
+    case "url":
+      return `location.href.includes(${quoted})`;
+  }
+}
+
 /** Host-owned pages, keyed by conversation and resource tab. */
 export class BrowserHost {
   private readonly deps: BrowserHostDeps;
   private readonly pages = new Map<string, BrowserPage>();
+  private readonly sessionLogs = new Map<string, BrowserSessionLogs>();
+  /** Extra origins a session admits beyond the built-in loopback rules. */
+  private readonly sessionOriginRules = new Map<string, string[]>();
   private readonly locations = new Map<string, string>();
   private readonly selectedTabs = new Map<string, string | null>();
   private readonly connectedTabs = new Map<string, string | null>();
@@ -294,6 +354,7 @@ export class BrowserHost {
     const key = this.key(sessionId, tabId);
     const existing = this.pages.get(key);
     if (existing) return existing;
+    const partition = this.deps.partitionFor?.(sessionId) ?? LEGACY_BROWSER_PARTITION;
     const page: BrowserPage = {
       key, sessionId, tabId, cdp: new BrowserCdp(), state: null,
       started: false, navigationVersion: 0, navigating: false,
@@ -307,11 +368,38 @@ export class BrowserHost {
         (url) => {
           if (this.pages.get(key) === page) this.deps.onOpenUrl?.(url, sessionId || undefined);
         },
+        partition,
       ),
     };
     page.pane.setWindow(this.window);
+    // Console and network output go to this session's log files. The sinks are
+    // attached before the first CDP attach, which is what enables `Network`.
+    const logs = this.logsFor(sessionId);
+    if (logs) {
+      page.cdp.setConsoleSink((message) => logs.appendConsole(message));
+      page.cdp.setNetworkSink((entry) => logs.appendNetwork(entry));
+    }
     this.pages.set(key, page);
     return page;
+  }
+
+  /**
+   * The session's browser log directory, created on first use. A session
+   * without a scratch directory keeps no log: an unwritable path is not a
+   * reason to fail a page action.
+   */
+  logsFor(sessionId: string): BrowserSessionLogs | null {
+    const existing = this.sessionLogs.get(sessionId);
+    if (existing) return existing;
+    const scratch = this.deps.getScratchDir?.(sessionId);
+    if (!scratch) return null;
+    try {
+      const logs = new BrowserSessionLogs(join(scratch, "browser"));
+      this.sessionLogs.set(sessionId, logs);
+      return logs;
+    } catch {
+      return null;
+    }
   }
 
   private publishPage(page: BrowserPage): void {
@@ -494,6 +582,65 @@ export class BrowserHost {
   }
 
   /** Rehydrate side-panel tabs after a renderer reload; DOM stays in Main. */
+  /**
+   * Tabs this session owns, with the active one marked. A tab id is a
+   * capability: it is only ever returned to the session that owns it.
+   */
+  listTabs(sessionId: string): {
+    tabId: string;
+    title: string;
+    url: string;
+    active: boolean;
+    loading: boolean;
+  }[] {
+    const id = sessionId.trim();
+    if (!id) return [];
+    const active = this.selectedTabs.get(id) ?? this.connectedTabs.get(id) ?? null;
+    return [...this.pages.values()]
+      .filter((page) => page.sessionId === id && page.tabId !== null)
+      .map((page) => {
+        const state = this.stateFor(page);
+        return {
+          tabId: page.tabId as string,
+          title: state?.title ?? "",
+          url: state?.url ?? "",
+          active: page.tabId === active,
+          loading: state?.isLoading ?? page.navigating,
+        };
+      });
+  }
+
+  /** Make one of the session's tabs active for later calls and the chrome. */
+  selectTab(sessionId: string, tabId: string): boolean {
+    const id = sessionId.trim();
+    const page = this.pages.get(this.key(id, tabId));
+    if (!page || page.sessionId !== id) {
+      throw Object.assign(new Error("That Browser tab is not open in this session."), {
+        code: "NOT_FOUND",
+      });
+    }
+    this.selectedTabs.set(id, tabId);
+    this.connectedTabs.set(id, tabId);
+    this.setChromeSession(id, tabId);
+    return true;
+  }
+
+  /** Close a tab only if this session owns it. */
+  closeTabOwned(sessionId: string, tabId: string | null): boolean {
+    const id = sessionId.trim();
+    const target = tabId ?? this.selectedTabs.get(id) ?? this.connectedTabs.get(id) ?? null;
+    if (target !== null) {
+      const page = this.pages.get(this.key(id, target));
+      if (!page || page.sessionId !== id) {
+        throw Object.assign(new Error("That Browser tab is not open in this session."), {
+          code: "NOT_FOUND",
+        });
+      }
+    }
+    this.closeTab(id, target);
+    return true;
+  }
+
   getPages(sessionId: string): BrowserState[] {
     if (!this.deps.isPluginLoaded(BROWSER_PLUGIN_ID)) return [];
     return [...this.pages.values()].filter((page) => page.sessionId === sessionId && page.tabId !== null)
@@ -550,11 +697,166 @@ export class BrowserHost {
     const wc = this.requireWebContents(page);
     return withCdpDeadline(page, wc, () => page.cdp.fill(wc, uid, text), "fill");
   }
+  async selectOption(
+    uid: string,
+    value: string,
+    sessionId?: string,
+    tabId?: string,
+  ): Promise<{ selected: string | null }> {
+    const page = this.currentPage(sessionId, tabId);
+    const wc = this.requireWebContents(page);
+    return withCdpDeadline(page, wc, () => page.cdp.selectOption(wc, uid, value), "select_option");
+  }
+  async setChecked(
+    uid: string,
+    checked: boolean,
+    sessionId?: string,
+    tabId?: string,
+  ): Promise<{ checked: boolean }> {
+    const page = this.currentPage(sessionId, tabId);
+    const wc = this.requireWebContents(page);
+    return withCdpDeadline(page, wc, () => page.cdp.setChecked(wc, uid, checked), "set_checked");
+  }
+  async hover(uid: string, sessionId?: string, tabId?: string): Promise<{ x: number; y: number }> {
+    const page = this.currentPage(sessionId, tabId);
+    return page.pane.withStableViewport((wc) =>
+      withCdpDeadline(page, wc, () => page.cdp.hover(wc, uid), "hover"),
+    );
+  }
+  async scroll(
+    input: { uid?: string; deltaX?: number; deltaY?: number; unit?: "px" | "page" },
+    sessionId?: string,
+    tabId?: string,
+  ): Promise<{ scrollX: number; scrollY: number }> {
+    const page = this.currentPage(sessionId, tabId);
+    return page.pane.withStableViewport((wc) =>
+      withCdpDeadline(page, wc, () => page.cdp.scroll(wc, input), "scroll"),
+    );
+  }
+  async pressKey(keys: readonly string[], sessionId?: string, tabId?: string): Promise<{ key: string; modifiers: number }> {
+    const page = this.currentPage(sessionId, tabId);
+    const wc = this.requireWebContents(page);
+    return withCdpDeadline(page, wc, () => page.cdp.pressKey(wc, keys), "press_key");
+  }
+  /** Step through the page's own history; false means there is no entry. */
+  async back(sessionId?: string, tabId?: string): Promise<boolean> {
+    const page = this.currentPage(sessionId, tabId);
+    const wc = this.requireWebContents(page);
+    return withCdpDeadline(page, wc, () => page.cdp.historyStep(wc, -1), "back");
+  }
+  async forward(sessionId?: string, tabId?: string): Promise<boolean> {
+    const page = this.currentPage(sessionId, tabId);
+    const wc = this.requireWebContents(page);
+    return withCdpDeadline(page, wc, () => page.cdp.historyStep(wc, 1), "forward");
+  }
+  async reload(sessionId?: string, tabId?: string): Promise<void> {
+    const page = this.currentPage(sessionId, tabId);
+    const wc = this.requireWebContents(page);
+    return withCdpDeadline(page, wc, () => page.cdp.reload(wc), "reload");
+  }
+  /**
+   * Poll the page until a condition holds. Bounded by the caller's timeout and
+   * by `waitMaxMs`, so a wait can never keep a turn open on its own.
+   */
+  async waitFor(
+    input: { until: "load" | "selector" | "text" | "url"; value?: string; timeoutMs?: number },
+    sessionId?: string,
+    tabId?: string,
+  ): Promise<{ ok: true; elapsedMs: number }> {
+    const page = this.currentPage(sessionId, tabId);
+    const wc = this.requireWebContents(page);
+    const timeout = Math.min(
+      Math.max(Number(input.timeoutMs) || BROWSER_WAIT_DEFAULT_MS, 50),
+      BROWSER_WAIT_MAX_MS,
+    );
+    const expression = waitExpression(input);
+    const started = Date.now();
+    for (;;) {
+      const matched = await withCdpDeadline(
+        page,
+        wc,
+        () => page.cdp.evaluate(wc, expression),
+        "wait_for",
+      );
+      if (matched === true) return { ok: true, elapsedMs: Date.now() - started };
+      if (Date.now() - started >= timeout) {
+        throw Object.assign(
+          new Error(`wait_for ${input.until} timed out after ${timeout}ms`),
+          { code: "WAIT_TIMEOUT" },
+        );
+      }
+      await new Promise((resolve) => setTimeout(resolve, BROWSER_WAIT_POLL_MS));
+    }
+  }
   async evaluate(expression: string, sessionId?: string, tabId?: string): Promise<unknown> {
     const page = this.currentPage(sessionId, tabId);
     const wc = this.requireWebContents(page);
     return withCdpDeadline(page, wc, () => page.cdp.evaluate(wc, expression), "evaluate");
   }
+  /**
+   * Page the console log. `messages` keeps the plugin API's old shape; the
+   * file path, total count, and preview are what the agent tool returns.
+   */
+  consoleLog(
+    input: { offset?: number; limit?: number; level?: "all" | "log" | "info" | "warn" | "error" | "debug"; since?: number } = {},
+    sessionId?: string,
+  ): ConsoleLogPage | null {
+    return this.logsFor(sessionId ?? "")?.readConsole(input) ?? null;
+  }
+
+  networkLog(
+    input: { offset?: number; limit?: number; since?: number } = {},
+    sessionId?: string,
+  ): NetworkLogPage | null {
+    return this.logsFor(sessionId ?? "")?.readNetwork(input) ?? null;
+  }
+
+  /** Origins this session admits beyond loopback, e.g. from Settings later. */
+  setOriginRules(sessionId: string, rules: readonly string[]): void {
+    this.sessionOriginRules.set(sessionId, [...rules]);
+  }
+
+  /**
+   * Whether a page-mutating action may run on the page the session is looking
+   * at. Read-only actions never call this; the verdict is per action because
+   * any navigation — including a link click — can change the origin.
+   */
+  checkMutableOrigin(sessionId?: string): {
+    ok: boolean;
+    origin: string | null;
+    message?: string;
+  } {
+    let currentUrl = "";
+    try {
+      const page = this.operationPage(sessionId);
+      currentUrl = this.stateFor(page)?.url ?? "";
+    } catch {
+      // No connected page: the action itself reports the missing page.
+      return { ok: true, origin: null };
+    }
+    const rules = effectiveOriginRules(
+      sessionId ? this.sessionOriginRules.get(sessionId.trim()) : undefined,
+    );
+    return mutationOriginVerdict(currentUrl, rules);
+  }
+
+  /**
+   * Running loopback servers, plus the one-line hint when the current page is
+   * not on one of them. Probing never starts or stops anything.
+   */
+  async devServers(sessionId?: string): Promise<{ servers: DevServer[]; hint?: string }> {
+    const servers = await probeLoopbackServers();
+    let currentUrl = "";
+    try {
+      const page = this.operationPage(sessionId);
+      currentUrl = this.stateFor(page)?.url ?? "";
+    } catch {
+      // No page for this session yet: the hint is then purely advisory.
+    }
+    const hint = devServerHint(servers, currentUrl);
+    return { servers, ...(hint ? { hint } : {}) };
+  }
+
   console(limit?: number, sessionId?: string, tabId?: string): { messages: ReturnType<BrowserCdp["console"]> } {
     const page = this.operationPage(sessionId, tabId);
     if (!page.started) return { messages: [] };
@@ -604,6 +906,10 @@ export class BrowserHost {
     }
     this.selectedTabs.delete(sessionId);
     this.connectedTabs.delete(sessionId);
+    // The log files stay on disk with the session scratch directory; only the
+    // writer is dropped, so a deleted session cannot keep a file handle or a
+    // map entry alive.
+    this.sessionLogs.delete(sessionId);
     for (const key of this.locations.keys()) {
       if (JSON.parse(key)[0] === sessionId) this.locations.delete(key);
     }

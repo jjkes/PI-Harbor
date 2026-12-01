@@ -1,4 +1,5 @@
 import type { WebContents } from "electron";
+import { parseKeyChord } from "./browser-keys";
 
 /** Chrome DevTools Protocol revision attached to the work-panel guest. */
 export const BROWSER_CDP_PROTOCOL = "1.3";
@@ -13,6 +14,8 @@ export const BROWSER_CDP_ALLOWLIST = new Set([
   "Page.captureScreenshot",
   "Page.getLayoutMetrics",
   "Page.bringToFront",
+  "Page.getNavigationHistory",
+  "Page.navigateToHistoryEntry",
   "DOM.enable",
   "DOM.getDocument",
   "DOM.querySelector",
@@ -34,6 +37,8 @@ export const BROWSER_CDP_ALLOWLIST = new Set([
   "Accessibility.getFullAXTree",
   "Accessibility.getPartialAXTree",
   "Console.enable",
+  "Network.enable",
+  "Network.disable",
 ]);
 
 const MAX_EVALUATE_CHARS = 64 * 1024;
@@ -54,6 +59,18 @@ export type AxNode = {
   name?: { value?: string };
   backendDOMNodeId?: number;
   childIds?: string[];
+};
+
+/** One captured request/response pair, as written to the network log. */
+export type NetworkCaptureEntry = {
+  method: string;
+  url: string;
+  status?: number;
+  mimeType?: string;
+  size?: number;
+  durationMs?: number;
+  failed?: string;
+  type?: string;
 };
 
 export type SnapshotResult = {
@@ -138,6 +155,30 @@ export class BrowserCdp {
     method: string,
     params: unknown,
   ) => void;
+  private consoleSink?: (message: BrowserConsoleMessage) => void;
+  private networkSink?: (entry: NetworkCaptureEntry) => void;
+  /** Requests still in flight, keyed by CDP request id. */
+  private networkPending = new Map<
+    string,
+    { method: string; url: string; type?: string; startedAt: number; status?: number; mimeType?: string }
+  >();
+
+  /**
+   * Where captured console messages go. The host attaches a per-session log so
+   * the messages reach disk; without a sink they stay in the ring buffer only.
+   */
+  setConsoleSink(sink: (message: BrowserConsoleMessage) => void): void {
+    this.consoleSink = sink;
+  }
+
+  /**
+   * Where finished network requests go. Setting a sink is what turns
+   * `Network.enable` on for this page; the bodies of responses are never
+   * requested, so a page cannot exfiltrate them into the log.
+   */
+  setNetworkSink(sink: (entry: NetworkCaptureEntry) => void): void {
+    this.networkSink = sink;
+  }
 
   isAttached(wc: WebContents): boolean {
     return this.attachedId === wc.id && !wc.isDestroyed() && wc.debugger.isAttached();
@@ -154,6 +195,10 @@ export class BrowserCdp {
     }
     this.attachedId = wc.id;
     this.onDebuggerMessage = (_event, method, params) => {
+      if (method.startsWith("Network.")) {
+        this.captureNetworkEvent(method, params);
+        return;
+      }
       if (method !== "Runtime.consoleAPICalled" && method !== "Console.messageAdded") {
         return;
       }
@@ -168,12 +213,17 @@ export class BrowserCdp {
         method === "Console.messageAdded"
           ? String((record.message as { text?: string } | undefined)?.text ?? "")
           : consoleText(record.args);
-      this.messages.push({ type, text, timestamp: Date.now() });
+      const message = { type, text, timestamp: Date.now() };
+      this.messages.push(message);
       if (this.messages.length > MAX_CONSOLE_MESSAGES) this.messages.shift();
+      this.consoleSink?.(message);
     };
     wc.debugger.on("message", this.onDebuggerMessage);
     await wc.debugger.sendCommand("Runtime.enable");
     await wc.debugger.sendCommand("Console.enable");
+    if (this.networkSink) {
+      await wc.debugger.sendCommand("Network.enable", { maxTotalBufferSize: 0 });
+    }
     await wc.debugger.sendCommand("Page.enable");
     await wc.debugger.sendCommand("DOM.enable");
     await wc.debugger.sendCommand("Accessibility.enable");
@@ -198,6 +248,9 @@ export class BrowserCdp {
     this.onDebuggerMessage = undefined;
     this.attachedId = null;
     this.uids.clear();
+    // A detach drops the in-flight view: those requests never finish and must
+    // not be reported as if they had.
+    this.networkPending.clear();
   }
 
   async send(wc: WebContents, method: string, params?: unknown): Promise<unknown> {
@@ -259,7 +312,15 @@ export class BrowserCdp {
     return { mimeType: "image/jpeg", data: result.data };
   }
 
-  async click(wc: WebContents, uid: string): Promise<void> {
+  /**
+   * Visible center of a uid in viewport CSS pixels, scrolled into view first.
+   * CDP box quads can include the detached native view's offscreen offset, so
+   * the element is resolved in its own page viewport instead.
+   */
+  private async elementPoint(
+    wc: WebContents,
+    uid: string,
+  ): Promise<{ x: number; y: number }> {
     const backendNodeId = this.requireUid(uid);
     await this.attach(wc);
     await wc.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: false });
@@ -269,8 +330,6 @@ export class BrowserCdp {
     };
     const objectId = resolved.object?.objectId;
     if (!objectId) throw Object.assign(new Error(`could not resolve ${uid}`), { code: "NOT_FOUND" });
-    // CDP box quads can include the detached native view's offscreen offset.
-    // Resolve the actual element in its page viewport, then use trusted input.
     const evaluated = (await wc.debugger.sendCommand("Runtime.callFunctionOn", {
       objectId,
       functionDeclaration: `function () {
@@ -293,7 +352,21 @@ export class BrowserCdp {
     if (typeof point?.x !== "number" || typeof point.y !== "number" || !Number.isFinite(point.x) || !Number.isFinite(point.y)) {
       throw Object.assign(new Error(`no visible box for ${uid}`), { code: "NOT_FOUND" });
     }
-    const { x, y } = point;
+    return { x: point.x, y: point.y };
+  }
+
+  private async readPage<T>(wc: WebContents, expression: string): Promise<T | null> {
+    await this.attach(wc);
+    const result = (await wc.debugger.sendCommand("Runtime.evaluate", {
+      expression,
+      returnByValue: true,
+    })) as { result?: { value?: T }; exceptionDetails?: unknown };
+    if (result.exceptionDetails) return null;
+    return result.result?.value ?? null;
+  }
+
+  async click(wc: WebContents, uid: string): Promise<void> {
+    const { x, y } = await this.elementPoint(wc, uid);
     await wc.debugger.sendCommand("Input.dispatchMouseEvent", {
       type: "mouseMoved", x, y, button: "none", buttons: 0,
     });
@@ -313,6 +386,115 @@ export class BrowserCdp {
       clickCount: 1,
       buttons: 0,
     });
+  }
+
+  /** Move the pointer onto a uid without pressing, so hover state settles. */
+  async hover(wc: WebContents, uid: string): Promise<{ x: number; y: number }> {
+    const point = await this.elementPoint(wc, uid);
+    await wc.debugger.sendCommand("Input.dispatchMouseEvent", {
+      type: "mouseMoved", x: point.x, y: point.y, button: "none", buttons: 0,
+    });
+    return point;
+  }
+
+  /**
+   * Wheel-scroll at a uid, or at the viewport centre when no uid is given.
+   * `unit: "page"` multiplies by the viewport height; the result reports where
+   * the page actually ended up so a model can tell a no-op from a scroll.
+   */
+  async scroll(
+    wc: WebContents,
+    input: { uid?: string; deltaX?: number; deltaY?: number; unit?: "px" | "page" },
+  ): Promise<{ scrollX: number; scrollY: number }> {
+    const point = input.uid
+      ? await this.elementPoint(wc, input.uid)
+      : await this.viewportCenter(wc);
+    const pageHeight = input.unit === "page" ? (await this.viewportSize(wc))?.height ?? 1 : 1;
+    await wc.debugger.sendCommand("Input.dispatchMouseEvent", {
+      type: "mouseWheel",
+      x: point.x,
+      y: point.y,
+      deltaX: Math.round((input.deltaX ?? 0) * pageHeight),
+      deltaY: Math.round((input.deltaY ?? 0) * pageHeight),
+      button: "none",
+      buttons: 0,
+    });
+    const position = await this.readPage<{ x?: number; y?: number }>(
+      wc,
+      "({ x: window.scrollX, y: window.scrollY })",
+    );
+    return { scrollX: Number(position?.x) || 0, scrollY: Number(position?.y) || 0 };
+  }
+
+  private async viewportSize(
+    wc: WebContents,
+  ): Promise<{ width: number; height: number } | null> {
+    const size = await this.readPage<{ width?: number; height?: number }>(
+      wc,
+      "({ width: window.innerWidth, height: window.innerHeight })",
+    );
+    if (!size) return null;
+    return { width: Number(size.width) || 0, height: Number(size.height) || 0 };
+  }
+
+  private async viewportCenter(
+    wc: WebContents,
+  ): Promise<{ x: number; y: number }> {
+    const size = await this.viewportSize(wc);
+    if (!size) {
+      throw Object.assign(new Error("the page reported no viewport"), {
+        code: "TOOL_FAILED",
+      });
+    }
+    return { x: Math.round(size.width / 2), y: Math.round(size.height / 2) };
+  }
+
+  /**
+   * Trusted key press from canonical chord tokens (`["CTRL","SHIFT","Enter"]`),
+   * so shortcuts land as real keyboard events rather than DOM calls.
+   */
+  async pressKey(
+    wc: WebContents,
+    keys: readonly string[],
+  ): Promise<{ key: string; modifiers: number }> {
+    await this.attach(wc);
+    const chord = parseKeyChord(keys);
+    const base = {
+      modifiers: chord.modifiers,
+      key: chord.key,
+      code: chord.code,
+      windowsVirtualKeyCode: chord.virtualKeyCode,
+      nativeVirtualKeyCode: chord.virtualKeyCode,
+    };
+    await wc.debugger.sendCommand("Input.dispatchKeyEvent", {
+      ...base,
+      type: chord.text ? "keyDown" : "rawKeyDown",
+      ...(chord.text ? { text: chord.text, unmodifiedText: chord.text } : {}),
+    });
+    await wc.debugger.sendCommand("Input.dispatchKeyEvent", {
+      ...base,
+      type: "keyUp",
+    });
+    return { key: chord.key, modifiers: chord.modifiers };
+  }
+
+  /** History step through the page's own entries; false at either end. */
+  async historyStep(wc: WebContents, direction: -1 | 1): Promise<boolean> {
+    await this.attach(wc);
+    const history = (await wc.debugger.sendCommand("Page.getNavigationHistory")) as {
+      currentIndex?: number;
+      entries?: { id?: number }[];
+    };
+    const index = Number(history.currentIndex ?? -1) + direction;
+    const target = history.entries?.[index];
+    if (typeof target?.id !== "number") return false;
+    await wc.debugger.sendCommand("Page.navigateToHistoryEntry", { entryId: target.id });
+    return true;
+  }
+
+  async reload(wc: WebContents): Promise<void> {
+    await this.attach(wc);
+    await wc.debugger.sendCommand("Page.reload", { ignoreCache: false });
   }
 
   async fill(wc: WebContents, uid: string, text: string): Promise<void> {
@@ -340,6 +522,98 @@ export class BrowserCdp {
       }`,
       arguments: [{ value: text }],
     });
+  }
+
+  /**
+   * Choose a `<select>` option by value or visible label. Returns the value the
+   * control actually holds afterwards, so a miss is visible to the model.
+   */
+  async selectOption(
+    wc: WebContents,
+    uid: string,
+    value: string,
+  ): Promise<{ selected: string | null }> {
+    const objectId = await this.resolveObject(wc, uid);
+    const result = (await wc.debugger.sendCommand("Runtime.callFunctionOn", {
+      objectId,
+      functionDeclaration: `function (wanted) {
+        if (!(this instanceof HTMLSelectElement)) return { selected: null, notSelect: true };
+        const options = Array.from(this.options || []);
+        const match = options.find((option) =>
+          option.value === wanted || (option.label || "").trim() === wanted ||
+          (option.text || "").trim() === wanted);
+        if (!match) return { selected: this.value || null, missing: true };
+        match.selected = true;
+        this.dispatchEvent(new Event("input", { bubbles: true }));
+        this.dispatchEvent(new Event("change", { bubbles: true }));
+        return { selected: this.value || null };
+      }`,
+      arguments: [{ value }],
+      returnByValue: true,
+    })) as {
+      result?: { value?: { selected?: string | null; notSelect?: boolean; missing?: boolean } };
+    };
+    const outcome = result.result?.value;
+    if (outcome?.notSelect) {
+      throw Object.assign(new Error(`${uid} is not a select element`), {
+        code: "INVALID_ARGUMENT",
+      });
+    }
+    if (outcome?.missing) {
+      throw Object.assign(
+        new Error(`no option matches "${value}" in ${uid}`),
+        { code: "NOT_FOUND" },
+      );
+    }
+    return { selected: outcome?.selected ?? null };
+  }
+
+  /** Check or uncheck a checkbox/radio and report the resulting state. */
+  async setChecked(
+    wc: WebContents,
+    uid: string,
+    checked: boolean,
+  ): Promise<{ checked: boolean }> {
+    const objectId = await this.resolveObject(wc, uid);
+    const result = (await wc.debugger.sendCommand("Runtime.callFunctionOn", {
+      objectId,
+      functionDeclaration: `function (wanted) {
+        if (!("checked" in this)) return { checked: false, notCheckable: true };
+        if (this.checked !== wanted) {
+          this.click();
+          if (this.checked !== wanted) {
+            this.checked = wanted;
+            this.dispatchEvent(new Event("input", { bubbles: true }));
+            this.dispatchEvent(new Event("change", { bubbles: true }));
+          }
+        }
+        return { checked: Boolean(this.checked) };
+      }`,
+      arguments: [{ value: checked }],
+      returnByValue: true,
+    })) as {
+      result?: { value?: { checked?: boolean; notCheckable?: boolean } };
+    };
+    const outcome = result.result?.value;
+    if (outcome?.notCheckable) {
+      throw Object.assign(new Error(`${uid} is not checkable`), {
+        code: "INVALID_ARGUMENT",
+      });
+    }
+    return { checked: Boolean(outcome?.checked) };
+  }
+
+  private async resolveObject(wc: WebContents, uid: string): Promise<string> {
+    const backendNodeId = this.requireUid(uid);
+    await this.attach(wc);
+    const resolved = (await wc.debugger.sendCommand("DOM.resolveNode", { backendNodeId })) as {
+      object?: { objectId?: string };
+    };
+    const objectId = resolved.object?.objectId;
+    if (!objectId) {
+      throw Object.assign(new Error(`could not resolve ${uid}`), { code: "NOT_FOUND" });
+    }
+    return objectId;
   }
 
   async evaluate(wc: WebContents, expression: string): Promise<unknown> {
@@ -373,6 +647,74 @@ export class BrowserCdp {
   console(limit = 50): BrowserConsoleMessage[] {
     const cap = Math.min(MAX_CONSOLE_MESSAGES, Math.max(1, Math.floor(limit) || 50));
     return this.messages.slice(-cap);
+  }
+
+  /**
+   * Fold the Network domain's event stream into one entry per request. Only
+   * metadata is kept: method, URL, status, size, duration, failure.
+   */
+  private captureNetworkEvent(method: string, params: unknown): void {
+    if (!this.networkSink) return;
+    const record = params && typeof params === "object"
+      ? (params as Record<string, unknown>)
+      : {};
+    const requestId = typeof record.requestId === "string" ? record.requestId : "";
+    if (!requestId) return;
+    const timestamp = typeof record.timestamp === "number" ? record.timestamp : Date.now() / 1000;
+    switch (method) {
+      case "Network.requestWillBeSent": {
+        const request = record.request as { method?: string; url?: string } | undefined;
+        this.networkPending.set(requestId, {
+          method: String(request?.method ?? "GET"),
+          url: String(request?.url ?? ""),
+          type: typeof record.type === "string" ? record.type : undefined,
+          startedAt: timestamp,
+        });
+        return;
+      }
+      case "Network.responseReceived": {
+        const pending = this.networkPending.get(requestId);
+        if (!pending) return;
+        const response = record.response as
+          | { status?: number; mimeType?: string }
+          | undefined;
+        pending.status = typeof response?.status === "number" ? response.status : undefined;
+        pending.mimeType = typeof response?.mimeType === "string" ? response.mimeType : undefined;
+        return;
+      }
+      case "Network.loadingFinished": {
+        const pending = this.networkPending.get(requestId);
+        if (!pending) return;
+        this.networkPending.delete(requestId);
+        this.networkSink({
+          method: pending.method,
+          url: pending.url,
+          ...(pending.status !== undefined ? { status: pending.status } : {}),
+          ...(pending.mimeType !== undefined ? { mimeType: pending.mimeType } : {}),
+          ...(typeof record.encodedDataLength === "number"
+            ? { size: record.encodedDataLength }
+            : {}),
+          durationMs: Math.max(0, Math.round((timestamp - pending.startedAt) * 1000)),
+          ...(pending.type !== undefined ? { type: pending.type } : {}),
+        });
+        return;
+      }
+      case "Network.loadingFailed": {
+        const pending = this.networkPending.get(requestId);
+        if (!pending) return;
+        this.networkPending.delete(requestId);
+        this.networkSink({
+          method: pending.method,
+          url: pending.url,
+          failed: String(record.errorText ?? "failed"),
+          durationMs: Math.max(0, Math.round((timestamp - pending.startedAt) * 1000)),
+          ...(pending.type !== undefined ? { type: pending.type } : {}),
+        });
+        return;
+      }
+      default:
+        return;
+    }
   }
 
   private requireUid(uid: string): number {

@@ -4040,8 +4040,17 @@ describe("DesktopAgentRuntime deferred tool catalog", () => {
     );
 
     const result = await search.execute("search-1", { query: "BrowserPreview" });
-    expect(result.details.activated).toEqual(["BrowserPreview"]);
-    expect(result.details.addedToolNames).toEqual(["BrowserPreview"]);
+    // The builtin Browser tool (ADR 0353 D1) matches the same query, so the
+    // activation covers every tool whose name matches. Order is catalog order,
+    // which is not part of the contract.
+    expect([...result.details.activated].sort()).toEqual([
+      "Browser",
+      "BrowserPreview",
+    ]);
+    expect([...result.details.addedToolNames].sort()).toEqual([
+      "Browser",
+      "BrowserPreview",
+    ]);
     expect(agent.state.tools.some((tool: any) => tool.name === "BrowserPreview")).toBe(
       false,
     );

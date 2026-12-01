@@ -1,4 +1,5 @@
 import { shell, View, WebContentsView, type BrowserWindow, type WebContents } from "electron";
+import { denyDownloads } from "./browser-downloads";
 import { realpathSync, statSync, watch, type FSWatcher } from "node:fs";
 import { dirname, isAbsolute, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -20,7 +21,8 @@ import { BrowserBackingHost } from "./browser-backing-host";
  * sibling assets refresh the preview.
  */
 
-const PARTITION = "persist:work-browser";
+import { LEGACY_BROWSER_PARTITION } from "./browser-partition";
+
 const LIVE_RELOAD_DEBOUNCE_MS = 250;
 
 export function normalizeUrl(raw: string): string | null {
@@ -145,15 +147,22 @@ export class BrowserPane {
 
   private readonly onOpenUrl?: (url: string) => void;
   private readonly backingHost: BrowserBackingHost;
+  /**
+   * Storage partition for this pane (ADR 0353 §8.2). The default keeps the
+   * legacy global partition for callers that do not scope the browser.
+   */
+  private readonly partition: string;
 
   constructor(
     onState: (state: BrowserState) => void,
     onOpenUrl?: (url: string) => void,
     backingHost = BrowserPane.sharedBackingHost,
+    partition = LEGACY_BROWSER_PARTITION,
   ) {
     this.onState = onState;
     this.onOpenUrl = onOpenUrl;
     this.backingHost = backingHost;
+    this.partition = partition;
   }
 
   setWindow(window: BrowserWindow | null): void {
@@ -493,7 +502,7 @@ export class BrowserPane {
         contextIsolation: true,
         nodeIntegration: false,
         backgroundThrottling: true,
-        partition: PARTITION,
+        partition: this.partition,
       },
     });
     const surface = new View();
@@ -513,6 +522,7 @@ export class BrowserPane {
     wc.session.setPermissionRequestHandler((_wc, _permission, callback) => {
       callback(false);
     });
+    denyDownloads(wc.session);
     wc.on("will-navigate", (event, url) => {
       if (isAllowedHttpUrl(url)) {
         this.nativeNavigationPending = this.hasCurrentStateEventScope();

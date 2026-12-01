@@ -55,6 +55,7 @@ import { PluginPanelHost } from "../plugin-panel-host";
 import { PluginViewHost } from "../plugin-view-host";
 import { SESSION_SCOPED_EVENTS, sessionEventScopeFilter } from "../plugin-session-scope";
 import { BrowserPane } from "../browser-view";
+import { browserPartitionFor } from "../browser-partition";
 import { BrowserBackingHost } from "../browser-backing-host";
 import { BrowserHost, BROWSER_PLUGIN_ID } from "../browser-host";
 import { OAUTH_AUTH_KIND, type VendorOAuth } from "../oauth";
@@ -700,7 +701,12 @@ export function createPluginServices({
   pluginPanels.addSessionResolver((senderId) => pluginViews.sessionIdForSender(senderId));
   const browserBackingHost = new BrowserBackingHost();
   const browserHost = new BrowserHost({
-    createPane: (onState, onOpenUrl) => new BrowserPane(onState, onOpenUrl, browserBackingHost),
+    // Per-project storage (ADR 0353 §8.2): the pane's partition follows the
+    // session's project, so cookies and storage never cross projects.
+    createPane: (onState, onOpenUrl, partition) =>
+      new BrowserPane(onState, onOpenUrl, browserBackingHost, partition),
+    partitionFor: (sessionId) =>
+      browserPartitionFor(sessionProjects.get(sessionId) ?? null, sessionId),
     onOpenUrl: (url, sessionId) => {
       void (async () => {
         const settings = await getHost()?.call<AppSettings>("settings.get");

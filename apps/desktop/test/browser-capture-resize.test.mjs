@@ -57,7 +57,8 @@ const electron = `data:text/javascript,${encodeURIComponent(`
         },
         navigationHistory: { canGoBack: () => false, canGoForward: () => false },
         setWindowOpenHandler: () => {},
-        session: { setPermissionRequestHandler: () => {} },
+        // The real session also installs the download guard, which needs on().
+        session: { setPermissionRequestHandler: () => {}, on: () => {} },
       });
       wc.debugger = Object.assign(new EventEmitter(), {
         attached: false,

@@ -275,12 +275,19 @@ export class AgentSidecar {
     const controller = new AbortController();
     this.localToolControllers.set(key, controller);
     const imageGeneration = params.toolName === "GenerateImages";
+    // The Browser tool is host-gated for the same reason as image generation:
+    // a host-local tool otherwise runs with no permission decision at all, and
+    // the browser action classes (click/fill/evaluate) need the card.
+    const hostGated =
+      imageGeneration ||
+      params.toolName === "Browser" ||
+      params.toolName === "Computer";
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([
         (async () => {
-          if (imageGeneration) {
-            imageGenerationPrompts(input.args);
+          if (hostGated) {
+            if (imageGeneration) imageGenerationPrompts(input.args);
             if (!this.host) throw new Error("host unavailable");
             const gate = await this.host.call<LocalToolResult>("tools.execute", params);
             if (!gate.ok) return gate;
@@ -554,11 +561,14 @@ export class AgentSidecar {
         if (localTool) {
           const toolName = requestedToolName;
           // Local tools can bypass host-core's permission boundary. Plan mode
-          // therefore permits only the read-only BrowserPreview bridge; every
-          // other host-local tool fails closed even if a stale runtime asks for
-          // it directly.
+          // therefore permits only the read-only BrowserPreview bridge and the
+          // host-gated Browser tool, whose per-action Plan policy host-core
+          // enforces; every other host-local tool fails closed even if a stale
+          // runtime asks for it directly.
           const result =
-            params.mode === "plan" && toolName !== "BrowserPreview"
+            params.mode === "plan" &&
+            toolName !== "BrowserPreview" &&
+            toolName !== "Browser"
               ? {
                   ok: false,
                   isError: true,

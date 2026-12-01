@@ -1281,6 +1281,11 @@ pub async fn execute_tool_with_file_lease(
         // Authorize the desktop-owned image request through the normal host gate.
         // Only the trusted desktop runner performs the external call.
         "GenerateImages" => Ok(serde_json::json!({ "authorized": true })),
+        // The browser and computer-use tools are executed by the desktop runner
+        // (browser guest / native controller). This arm only records that the
+        // call passed the host gate; returning content here would report a
+        // result the runner never produced.
+        "Browser" | "Computer" => Ok(serde_json::json!({ "authorized": true })),
         "Read" | "Glob" | "Grep" | "Write" | "Edit" => {
             run_file_tool(
                 workspace,
