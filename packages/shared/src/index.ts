@@ -49,6 +49,7 @@ export * from "./command-shells.js";
 export * from "./plan-execution-model.js";
 export * from "./context-compaction.js";
 export * from "./rpc-timeouts.js";
+export * from "./sidecar-host-methods.js";
 export * from "./rpc-limits.js";
 export * from "./ndjson.js";
 export * from "./subagent-definition.js";

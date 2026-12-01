@@ -7,6 +7,22 @@ LGPL-3.0 section 5(a). Dates are the date the change was committed.
 Fork point: `vastsa/PI-Desktop` @ `1ddfd7203fe58cd970fc6f929218253369706de7`
 (version `0.21.0-beta.7`).
 
+## 2026-12-01 - Writing subagents start in isolated and workspace sessions
+
+A subagent that can write files never started in an isolated session or a
+project-workspace session. The runtime asks host-core for the subagent's own
+worktree (`worktree.delegate.create`) before its first turn and settles it
+afterwards (`worktree.delegate.settle`), but the agent sidecar's `host.proxy`
+allowlist never listed either method, so the call was refused before it
+reached host-core ("host method not allowed from sidecar") and `Task` returned
+"No work was started". A project-workspace session never got the
+`WORKTREE_NOT_ISOLATED` answer that sends the subagent to the session's own
+folder, so it failed the same way.
+
+The allowlist now lives in `packages/shared` as `SIDECAR_HOST_PROXY_METHODS`
+and includes both worktree methods. The same list types the agent runtime's
+host client, so a host call the gate would refuse no longer compiles.
+
 ## 2026-12-01 - Native desktop control and a builtin agent browser
 
 Added two host capabilities as builtin, host-gated tools. `Computer` drives the

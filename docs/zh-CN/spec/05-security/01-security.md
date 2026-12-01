@@ -210,11 +210,17 @@ MCP 市场只接受无凭据的公网 HTTPS 源和目录端点。Main 在每一�
 
 - host-core 在 stdio 上向 Electron 主进程讲述 NDJSON JSON-RPC
   仅；它不绑定任何网络端口
-- 代理 sidecar 仅通过主进程到达主机服务
-  代理 (`host.proxy`)，强制执行 **方法白名单**
-  （`tools.execute`、`tools.list`、`session.get`、`session.appendMessage`、
-  `workspace.get`、`app.health`) — sidecar 无法获取机密或
-  通过代理改变 providers/settings/plugins
+- 代理 sidecar 只能通过主进程代理（`host.proxy`）访问主机服务，该代理强制执行
+  **方法白名单**：`packages/shared` 中的 `SIDECAR_HOST_PROXY_METHODS`（工具执行与
+  文件批次、会话记录、队列与生命周期方法、工作区与计划状态、项目指令、绑定会话的
+  provider 解析、受信任扩展调用，以及 ADR 0329 的子代理 worktree 方法
+  `worktree.delegate.create` / `.settle`）。运行时的 host 客户端也用同一份清单定义类型，
+  检查会拒绝的调用无法通过编译。除了创建 worktree 本身，`worktree.delegate.create`
+  还会为会话已有的改动做一次检查点提交，复制 `.worktreeinclude` 选中的文件（与会话
+  自己的 worktree 当初拿到的是同一份由项目决定的清单），并在项目配置了初始化命令时
+  启动它。两个子代理方法只接受会话 id 和委派 id（settle 另有一个合并标志），路径和
+  命令都由 host-core 从自己的记录中读取。sidecar 无法通过代理获取其会话启动时未授予
+  的机密，也无法改变 providers/settings/plugins
 - host-core子进程（Bash工具）以用户权限运行；
   遏制依赖于权限层、目录身份、进程组/
   作业树关闭和工作区沙箱而不是操作系统沙箱

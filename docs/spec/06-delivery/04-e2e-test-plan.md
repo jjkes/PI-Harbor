@@ -941,7 +941,9 @@
   `03-runtime/06-host-rpc-protocol.md`; `04-ux/01-ui-ia.md` §3.2; ADR 0329.
 - **Coverage:** host-core `session_worktrees` tests (create, merge, conflict,
   removal, link safety, reconcile, delegates), worktree IPC contract tests,
-  renderer `worktree-ui` tests, and agent-runtime delegate tests. The Windows
+  renderer `worktree-ui` tests, agent-runtime delegate tests, and the
+  host-runtime `sidecar-host-proxy` test, which carries both delegate methods
+  through the sidecar's `host.proxy` gate and the real `ParentHostProxy`. The Windows
   checks run as host-core tests on a Windows host: junction removal
   (`remove::tests`), the replaced-root link (`lifecycle::tests`), and the deep
   path and locked-file delete through the RPC user path

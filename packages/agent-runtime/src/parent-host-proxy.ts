@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { rpcErrorFromWire, rpcTimeoutMs } from "@pi-harbor/shared";
+import { rpcErrorFromWire, rpcTimeoutMs, type SidecarHostProxyMethod } from "@pi-harbor/shared";
 
 export type ParentHostCloseHandler = (error: Error) => void;
 
 /**
  * Host client that proxies RPC calls to the Electron main process
- * via the sidecar stdio JSON-RPC channel.
+ * via the sidecar stdio JSON-RPC channel. It accepts only the methods the
+ * parent's `host.proxy` gate forwards (`SIDECAR_HOST_PROXY_METHODS`).
  */
 export class ParentHostProxy {
   private pending = new Map<
@@ -91,7 +92,7 @@ export class ParentHostProxy {
   }
 
   async call<T = unknown>(
-    method: string,
+    method: SidecarHostProxyMethod,
     params: unknown = {},
     timeoutOverrideMs?: number,
   ): Promise<T> {

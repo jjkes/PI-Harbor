@@ -333,10 +333,21 @@ host-core. They do not change the loopback-only rule above.
 - host-core speaks NDJSON JSON-RPC on stdio to the Electron main process
   only; it binds no network ports
 - The agent sidecar reaches host services only through the main-process
-  proxy (`host.proxy`), which enforces a **method allowlist**
-  (`tools.execute`, `tools.list`, `session.get`, `session.appendMessage`,
-  `workspace.get`, `app.health`) — the sidecar cannot pull secrets or
-  mutate providers/settings/plugins through the proxy
+  proxy (`host.proxy`), which enforces a **method allowlist**:
+  `SIDECAR_HOST_PROXY_METHODS` in `packages/shared` (tool execution and file
+  batches, session transcript, queue, and lifecycle methods, workspace and
+  plan state, project instructions, session-bound provider resolution,
+  trusted-extension calls, and the subagent worktree methods
+  `worktree.delegate.create` / `.settle` from ADR 0329). The same list types
+  the runtime's host client, so a call the gate would refuse does not
+  compile. Besides the worktree itself, `worktree.delegate.create` commits a
+  checkpoint of the session's work, copies the files `.worktreeinclude`
+  selects (the same project-chosen set the session's own worktree received),
+  and starts the project's setup command when one is configured. The two
+  delegate methods take only a session id and a delegation id (settle also a
+  merge flag); host-core reads the paths and the command from its own
+  records. The sidecar cannot pull a secret its session was not launched
+  with, or mutate providers/settings/plugins, through the proxy
 - host-core child processes (Bash tool) run with the user's privileges;
   containment relies on the permission layer, catalog identity, process-group/
   job-tree shutdown, and workspace sandbox rather than OS sandboxing
