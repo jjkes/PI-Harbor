@@ -200,6 +200,19 @@ describe("Team prompt layering", () => {
     expect(teamTaskSentences(0).join(" ")).toContain("`resume`");
     expect(teamTaskSentences(1).join(" ")).not.toContain("resume");
   });
+
+  it("tells the coordinator to continue a failed member's work and names the model fallback (ADR 0352)", () => {
+    const guidance = TEAM_MODE_GUIDANCE;
+    expect(guidance).toContain(
+      "which is merged back when it completes and also when it fails; a merge conflict or a stopped member leaves its changes in that worktree",
+    );
+    expect(guidance).toContain(
+      "When a member fails, continue its remaining work from the progress in its report instead of starting over.",
+    );
+    for (const depth of [0, 1] as const) {
+      expect(teamTaskSentences(depth).join(" ")).toContain("ending with this session's main model");
+    }
+  });
 });
 
 describe("TEAM_ACCESS_LABELS", () => {

@@ -14712,6 +14712,86 @@ describe("isolated session workspace (ADR 0329)", () => {
   });
 });
 
+describe("Team delegate failure recovery wiring (ADR 0352)", () => {
+  const remote: RuntimeProviderConfig = {
+    ...provider,
+    id: "remote",
+    name: "Remote",
+    modelId: "remote-model",
+  };
+  const pinned: SubagentDefinition = {
+    name: "worker",
+    description: "Do the work.",
+    tools: ["Read", "Grep"],
+    prompt: "Work.",
+    source: "builtin",
+    model: { providerId: "remote", modelId: "remote-model" },
+  };
+  const unpinned: SubagentDefinition = {
+    name: "helper",
+    description: "Help.",
+    tools: ["Read", "Grep"],
+    prompt: "Help.",
+    source: "builtin",
+  };
+  const tool = (runtime: DesktopAgentRuntime, name: string) =>
+    (runtime as any).agent.state.tools.find((entry: any) => entry.name === name);
+
+  async function startAndWait(runtime: DesktopAgentRuntime, agent: string, id: string) {
+    const started = await tool(runtime, "Task").execute(id, { agent, task: "Do it." });
+    const delegationId = (started.details as any).delegationId as string;
+    await tool(runtime, "TaskWait").execute(`${id}-wait`, { delegationIds: [delegationId] });
+    return subagentRuns.calls.at(-1);
+  }
+
+  beforeEach(() => {
+    subagentRuns.calls.length = 0;
+    subagentRuns.deferred = false;
+    subagentRuns.constructorError = undefined;
+    subagentRuns.result = undefined;
+  });
+
+  it("ends a Team member's fallback chain on the coordinator's model and enables recovery", async () => {
+    const runtime = createRuntime({
+      subagents: [pinned],
+      subagentProviders: { "remote/remote-model": remote },
+      team: { enabled: true, revision: 1 },
+    });
+    const options = await startAndWait(runtime, "worker", "task-team");
+    expect(options.provider.modelId).toBe("remote-model");
+    expect(options.fallbackModels).toEqual([
+      {
+        key: "local/local-model",
+        provider: expect.objectContaining({ id: "local", modelId: "local-model" }),
+      },
+    ]);
+    expect(options.recoverFailures).toBe(true);
+    expect(options.resumable).toBe(true);
+    await runtime.dispose();
+  });
+
+  it("adds no extra attempt when a Team member already runs on the coordinator's model", async () => {
+    const runtime = createRuntime({ subagents: [unpinned], team: { enabled: true, revision: 1 } });
+    const options = await startAndWait(runtime, "helper", "task-same");
+    expect(options.provider.modelId).toBe("local-model");
+    expect(options.fallbackModels).toEqual([]);
+    expect(options.recoverFailures).toBe(true);
+    await runtime.dispose();
+  });
+
+  it("leaves an ordinary delegation's chain and retry policy unchanged", async () => {
+    const runtime = createRuntime({
+      subagents: [pinned],
+      subagentProviders: { "remote/remote-model": remote },
+    });
+    const options = await startAndWait(runtime, "worker", "task-plain");
+    expect(options.fallbackModels).toEqual([]);
+    expect(options.recoverFailures).toBe(false);
+    expect(options.resumable).toBe(true);
+    await runtime.dispose();
+  });
+});
+
 describe("isolated-session subagent worktrees (ADR 0329)", () => {
   const writer: SubagentDefinition = {
     name: "fixer",
@@ -14833,6 +14913,78 @@ describe("isolated-session subagent worktrees (ADR 0329)", () => {
     expect(failed.text).toContain("changes were kept unmerged");
     await runtime.dispose();
     await failing.dispose();
+  });
+
+  it("merges a failed Team run's changes so the coordinator continues from them (ADR 0352)", async () => {
+    const host = worktreeHost({ result: "merged", commits: 1 });
+    const runtime = createRuntime({
+      subagents: [writer],
+      host: host as never,
+      projectPath: "/work/app",
+      workspaceRoot: "/data/wt/app/s1",
+      team: { enabled: true, revision: 1 },
+    });
+    subagentRuns.result = { agentName: "fixer", status: "failed", report: "boom", turns: 2, toolCalls: 3 };
+    const { delegationId, text } = await runToEnd(runtime, "fixer", "task-tf");
+    expect(calls(host, "worktree.delegate.settle")).toEqual([
+      { sessionId: "session-1", delegationId, merge: true },
+    ]);
+    expect(text).toContain(
+      "the run failed, but the changes it made before failing were merged into the session workspace (1 commit(s))",
+    );
+    await runtime.dispose();
+  });
+
+  it("keeps a stopped Team run's changes unmerged for a resume", async () => {
+    const host = worktreeHost({ result: "kept" });
+    const runtime = createRuntime({
+      subagents: [writer],
+      host: host as never,
+      projectPath: "/work/app",
+      workspaceRoot: "/data/wt/app/s1",
+      team: { enabled: true, revision: 1 },
+    });
+    subagentRuns.result = {
+      agentName: "fixer",
+      status: "aborted",
+      report: "The delegated task was aborted.",
+      turns: 1,
+      toolCalls: 1,
+    };
+    const { text } = await runToEnd(runtime, "fixer", "task-ts");
+    expect(calls(host, "worktree.delegate.settle")[0].merge).toBe(false);
+    expect(text).toContain("changes were kept unmerged");
+    await runtime.dispose();
+  });
+
+  it("does not merge a Team run that settles as failed after a Stop (ADR 0352)", async () => {
+    const host = worktreeHost({ result: "kept" });
+    const runtime = createRuntime({
+      subagents: [writer],
+      host: host as never,
+      projectPath: "/work/app",
+      workspaceRoot: "/data/wt/app/s1",
+      team: { enabled: true, revision: 1 },
+    });
+    subagentRuns.instances.length = 0;
+    subagentRuns.deferred = true;
+    const started = await tool(runtime, "Task").execute("task-sf", { agent: "fixer", task: "Do it." });
+    const delegationId = (started.details as any).delegationId as string;
+    expect(subagentRuns.instances).toHaveLength(1);
+    // Stands in for TaskStop followed by a run that rejects instead of reporting the stop.
+    (runtime as any).delegations.get(delegationId).stopRequested = true;
+    subagentRuns.resolveRun?.({
+      agentName: "fixer",
+      status: "failed",
+      report: "The run rejected after the stop.",
+      turns: 1,
+      toolCalls: 1,
+      error: { code: "SUBAGENT_FAILED", message: "rejected after the stop" },
+    });
+    await tool(runtime, "TaskWait").execute("task-sf-wait", { delegationIds: [delegationId] });
+    expect(calls(host, "worktree.delegate.settle")[0].merge).toBe(false);
+    subagentRuns.deferred = false;
+    await runtime.dispose();
   });
 
   it("does not start a writing delegate whose worktree cannot be created", async () => {

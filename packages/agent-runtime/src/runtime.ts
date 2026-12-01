@@ -294,6 +294,11 @@ import {
   type SubagentToolOutcome,
 } from "./subagent.js";
 import {
+  type SubagentFallbackModel,
+  withCoordinatorFallback,
+} from "./subagent-recovery.js";
+import { PATH_ARG_ALIASES } from "./tool-path-args.js";
+import {
   composeModeSystemPrompt,
   DEFAULT_RUNTIME_SYSTEM_PROMPT,
 } from "./mode-prompts.js";
@@ -1257,22 +1262,10 @@ const MAX_COMMAND_TIMEOUT_SECONDS = 21_600;
 const MAX_ACCEPTED_COMMAND_TIMEOUT = 100_000_000;
 /**
  * Argument names models reach for instead of ours, mapped to the canonical
- * name. Every strong model has `file_path`/`query` burned in from pretraining
- * and sends them regardless of what the schema says, so the schema accepts both
- * spellings and {@link normalizeToolParams} folds the alias away before the
- * host sees the call (D273). Weaker models — issue #454 pinned longcat 2.0 —
- * reach for `filepath` / `filename` / `filePath` / `file` instead; folding
- * those the same way rescues the turn before the model gives up on the tool
- * and silently falls back to Bash.
+ * name and folded away by {@link normalizeToolParams} before the host sees the
+ * call (D273). Strong models send `query` for `Glob` / `Grep` the way they send
+ * `file_path`; the path aliases and why they exist are in `tool-path-args.ts`.
  */
-const PATH_ARG_ALIASES = {
-  file_path: "path",
-  filepath: "path",
-  filePath: "path",
-  filename: "path",
-  fileName: "path",
-  file: "path",
-} as const;
 const TOOL_PARAM_ALIASES: Record<string, Record<string, string>> = {
   Read: { ...PATH_ARG_ALIASES },
   Write: { ...PATH_ARG_ALIASES },
@@ -1655,11 +1648,20 @@ export type DelegateWorktreeSettlement =
   | { result: "notMerged"; reason: string }
   | { result: "kept" };
 
-/** The line appended to a delegate's report about its worktree. */
-export function delegateWorktreeNote(settlement: DelegateWorktreeSettlement, resume: string): string {
+/**
+ * The line appended to a delegate's report about its worktree. `runFailed`
+ * marks a failed Team run whose changes were merged anyway (ADR 0352).
+ */
+export function delegateWorktreeNote(
+  settlement: DelegateWorktreeSettlement,
+  resume: string,
+  runFailed = false,
+): string {
   switch (settlement.result) {
     case "merged":
-      return `Isolated worktree: merged ${settlement.commits} commit(s) into the session workspace.`;
+      return runFailed
+        ? `Isolated worktree: the run failed, but the changes it made before failing were merged into the session workspace (${settlement.commits} commit(s)). Review them, then continue the remaining work from there.`
+        : `Isolated worktree: merged ${settlement.commits} commit(s) into the session workspace.`;
     case "noChanges":
       return "Isolated worktree: no file changes; the worktree was removed.";
     case "conflict":
@@ -6022,6 +6024,7 @@ export class DesktopAgentRuntime {
       ...(planDebate ? { planDebate } : {}),
       delegateSessionId: chain.delegateSessionId,
       ...(worktreeKey ? { worktreeKey } : {}),
+      ...(teamMode ? { mergeFailedRun: true } : {}),
       ...(resumedChain ? { resumedFrom: resume } : {}),
       ...(modelChangedFrom ? { modelChangedFrom } : {}),
     };
@@ -6064,10 +6067,9 @@ export class DesktopAgentRuntime {
         provider,
         infiniteProviderRetry: this.infiniteProviderRetry,
         thinkingLevel,
-        fallbackModels: (definition.fallbackModels ?? []).map((pin) => ({
-          key: subagentModelKey(pin),
-          provider: this.subagentProviders[subagentModelKey(pin)],
-        })),
+        fallbackModels: this.delegateFallbackModels(definition, provider, teamMode),
+        recoverFailures: teamMode,
+        resumable: ownerDelegationId === null,
         inheritedThinkingLevel: this.thinkingLevel,
         onModelChange: (next, level) => {
           record.modelId = next.modelId;
@@ -6330,18 +6332,28 @@ export class DesktopAgentRuntime {
 
   /**
    * Settle a delegate's worktree before its report is published: a completed
-   * run is merged back into the session worktree, anything else is kept for a
-   * resume. The outcome is appended to the report the parent reads.
+   * run is merged back into the session worktree, and so is a failed Team run
+   * (ADR 0352), so its caller continues from the changes it made. Anything
+   * else is kept for a resume. The outcome is appended to the report the
+   * parent reads.
    */
   private async finishDelegation(
     record: DelegationRecord,
     result: SubagentRunResult,
   ): Promise<void> {
     if (record.worktreeKey && record.ownsWorktree && record.status === "running") {
+      // A run that rejects after a Stop still reads as failed; only a run that
+      // failed on its own merges its changes (ADR 0352).
+      const failedMerge =
+        result.status === "failed" &&
+        record.mergeFailedRun === true &&
+        !record.stopRequested &&
+        record.parentErrorInterrupted !== true;
       const note = await this.settleDelegateWorktree(
         record.worktreeKey,
-        result.status === "completed",
+        result.status === "completed" || failedMerge,
         record.delegationId,
+        failedMerge,
       );
       if (note) result = { ...result, report: result.report ? `${result.report}\n\n${note}` : note };
     }
@@ -6353,6 +6365,7 @@ export class DesktopAgentRuntime {
     worktreeKey: string,
     merge: boolean,
     delegationId: string,
+    runFailed = false,
   ): Promise<string> {
     const resume = `Task(resume: "${delegationId}")`;
     try {
@@ -6360,12 +6373,30 @@ export class DesktopAgentRuntime {
         "worktree.delegate.settle",
         { sessionId: this.sessionId, delegationId: worktreeKey, merge },
       );
-      return delegateWorktreeNote(settlement, resume);
+      return delegateWorktreeNote(settlement, resume, runFailed);
     } catch (error) {
       return `Isolated worktree: merge-back failed (${
         error instanceof Error ? error.message : String(error)
       }); the subagent's changes are kept. Continue with ${resume} to retry.`;
     }
+  }
+
+  /**
+   * A delegate's fallback chain: the definition's own pins, then, for a Team
+   * delegate, the coordinator's model (ADR 0352).
+   */
+  private delegateFallbackModels(
+    definition: SubagentDefinition,
+    primary: RuntimeProviderConfig,
+    teamMode: boolean,
+  ): SubagentFallbackModel[] {
+    const configured = (definition.fallbackModels ?? []).map((pin) => ({
+      key: subagentModelKey(pin),
+      provider: this.subagentProviders[subagentModelKey(pin)],
+    }));
+    return teamMode
+      ? withCoordinatorFallback(primary, configured, this.provider)
+      : configured;
   }
 
   /** Records a settled run and wakes every TaskWait waiting on it. */

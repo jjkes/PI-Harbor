@@ -23,6 +23,21 @@ The allowlist now lives in `packages/shared` as `SIDECAR_HOST_PROXY_METHODS`
 and includes both worktree methods. The same list types the agent runtime's
 host client, so a host call the gate would refuse no longer compiles.
 
+## 2026-12-01 - A failing Team member retries, switches models, and hands back its progress
+
+When a delegated Team member's provider kept failing, its work was lost: the
+failure report carried only the error, a member with a locked model had no
+model to switch to, and a failed writing member's worktree stayed unmerged, so
+the coordinator could not see what was already done.
+
+A Team member whose failure may clear is now retried on the same model twice
+more after the provider retries, and its model chain ends on the coordinator's
+model, so a locked member can still switch once its own model keeps failing.
+Every failed or stopped delegation's report includes the progress the runtime
+recorded from its tool calls (files written, commands run, last message) and
+how to continue. In an isolated session a failed Team member's changes are
+merged back for review instead of staying in its worktree. See ADR 0354.
+
 ## 2026-12-01 - Native desktop control and a builtin agent browser
 
 Added two host capabilities as builtin, host-gated tools. `Computer` drives the

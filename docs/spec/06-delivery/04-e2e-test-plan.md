@@ -9096,7 +9096,17 @@ must keep splitting are covered by `markdown-blocks.test.mjs`.
   Focused shared, host, Main, runtime, persistence, roster, member sheet,
   composer mode menu, and dock-tree tests cover the remaining policy matrix.
   These are required selections, not a claimed run result.
-- **Specs linked**: ADR 0338; ADR 0339; ADR 0343;
+- **Failure recovery (ADR 0354)**: A member whose locked model keeps failing is
+  retried on that model when the failure may clear, then switched to the
+  session model, and its report records each failed attempt. A failed or
+  stopped member's report includes the progress the runtime recorded. In an
+  isolated session a failed writing member's changes are merged into the
+  session worktree, while a stopped member's stay unmerged. The Electron
+  journey does not inject provider failures yet;
+  `packages/agent-runtime/src/subagent-recovery.test.ts`,
+  `subagent-progress.test.ts`, and `runtime.test.ts` cover this path over a
+  local HTTP transport and the real runtime wiring.
+- **Specs linked**: ADR 0338; ADR 0339; ADR 0343; ADR 0354;
   `03-runtime/02-agent-runtime.md` §5f.0;
   `03-runtime/03-tools-and-permissions.md` §10.2a;
   `04-ux/01-ui-ia.md` (Team mode in the composer dock);

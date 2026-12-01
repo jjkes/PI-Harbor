@@ -103,7 +103,8 @@ const TURN_ABORTED_MESSAGE_PATTERN =
  * by the Google Generative AI adapter" (issue #1072). */
 const UNSUPPORTED_ADAPTER_OPTION_PATTERN = /is not supported by the .{0,60}adapter/i;
 
-function redactSensitiveErrorText(message: string): string {
+/** Mask bearer tokens, API keys, access tokens, and passwords in provider or tool text. */
+export function redactSensitiveErrorText(message: string): string {
   return message
     .replace(
       /(["']?authorization["']?\s*[:=]\s*["']?\s*bearer\s+)[^\s,"'}]+/gi,

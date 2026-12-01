@@ -116,9 +116,9 @@ function createFileOperations(): FileOperations {
 /**
  * Spellings of `path` kept on a stored `Read` / `Write` / `Edit` call.
  *
- * `path` plus `PATH_ARG_ALIASES` from runtime.ts, in that map's order (D273 /
- * issue #454). This module cannot import the map: runtime.ts already imports
- * the planner. `normalizeToolParams` folds an alias only when the call
+ * `path` plus `PATH_ARG_ALIASES` from tool-path-args.ts, in that map's order
+ * (D273 / issue #454); keep the two lists in step. `normalizeToolParams` folds
+ * an alias only when the call
  * executes, and the runtime defines no `prepareArguments`, so the assistant
  * message still carries the spelling the model sent.
  */

@@ -986,8 +986,9 @@ Inside an isolated session (§4e), a delegate whose tools include `Write` or
 session's pending edits are checkpointed; its `tools.execute` calls carry the
 delegation chain id as `delegationId`, which re-roots path rules and Bash to
 that worktree. A completed run is merged back with the same algorithm as
-"Merge into project"; a conflict, failure, or stop keeps the delegate branch
-and the report tells the parent to resume it. Read-only and Bash-only
+"Merge into project", and so is a failed Team run (ADR 0354); a conflict, any
+other failure, or a stop keeps the delegate branch and the report tells the
+parent to resume it. Read-only and Bash-only
 delegates, and every delegate of a non-isolated session, share the owning
 session's root unchanged.
 

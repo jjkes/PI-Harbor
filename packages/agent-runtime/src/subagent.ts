@@ -98,6 +98,13 @@ import {
   providerRateLimitDelayMs,
   providerSetupRetryDelayMs,
 } from "./provider-retry.js";
+import { SubagentProgress } from "./subagent-progress.js";
+import {
+  isSameModelRecoverable,
+  sameModelRecoveryNotice,
+  SUBAGENT_SAME_MODEL_RECOVERY_ATTEMPTS,
+  subagentRecoveryDelayMs,
+} from "./subagent-recovery.js";
 
 export const SUBAGENT_TOOL_NAME = "Task";
 /** Converge on running delegations and read their reports (ADR 0089). */
@@ -184,6 +191,16 @@ export type SubagentRunOptions = {
   /** Original parent thinking selection, before primary-model clamping. */
   inheritedThinkingLevel?: SubagentThinkingLevel;
   onModelChange?: (provider: RuntimeProviderConfig, thinkingLevel: SubagentThinkingLevel) => void;
+  /**
+   * Team delegates only (ADR 0352): once the provider retry budget is spent on
+   * a failure that may clear, retry the same model a bounded number of times
+   * before moving to the next model in the chain.
+   */
+  recoverFailures?: boolean;
+  /** Pause before same-model attempt `attempt`; tests pass a zero delay. */
+  recoveryDelayMs?: (attempt: number) => number;
+  /** Whether the parent can continue this delegation with `Task(resume)`. */
+  resumable?: boolean;
   /** Fully composed child system prompt (see `composeSubagentSystemPrompt`). */
   systemPrompt: string;
   /** Host-backed tools, built by the session runtime so a delegate's calls
@@ -270,11 +287,11 @@ export function composeSubagentSystemPrompt(options: {
     .join("\n\n");
 }
 
-function boundedReport(value: string): string {
+function boundedReport(value: string, limit = MAX_SUBAGENT_REPORT_CHARS): string {
   const text = value.trim();
-  if (text.length <= MAX_SUBAGENT_REPORT_CHARS) return text;
+  if (text.length <= limit) return text;
   const marker = "\n\n[subagent report truncated]\n\n";
-  const available = MAX_SUBAGENT_REPORT_CHARS - marker.length;
+  const available = Math.max(limit - marker.length, 2);
   const head = Math.ceil(available / 2);
   const tail = Math.floor(available / 2);
   return `${text.slice(0, head)}${marker}${text.slice(-tail)}`;
@@ -325,6 +342,14 @@ export class SubagentRun {
   private fallbackIndex = 0;
   private readonly attemptedModels = new Set<string>();
   private readonly modelFailures: NonNullable<SubagentRunResult["modelFailures"]> = [];
+  /** Report preamble lines, in the order the recovery events happened. */
+  private readonly reportNotes: string[] = [];
+  /** Whether the current stream error may clear on a same-model attempt. */
+  private streamErrorRecoverable = false;
+  /** Same-model attempts spent on the current failure (ADR 0352). */
+  private recoveryAttempt = 0;
+  /** What the run actually did, for a failed or stopped report (ADR 0352). */
+  private readonly progress = new SubagentProgress();
   private readonly retryState: SubagentProviderRetryState = {
     claim: (error, phase) => this.claimProviderRetry(error, phase),
   };
@@ -512,7 +537,10 @@ export class SubagentRun {
     while (!signal?.aborted) {
       if (this.pendingProviderRetry) {
         await this.retryPendingProviderFailure();
-      } else if (this.streamError && this.useNextModel()) {
+      } else if (
+        this.streamError &&
+        ((await this.recoverSameModel()) || this.useNextModel())
+      ) {
         await this.agent.continue();
         await this.agent.waitForIdle();
       } else {
@@ -683,8 +711,10 @@ export class SubagentRun {
       this.agent.getApiKey = binding.getApiKey;
       this.agent.state.messages = carried;
       this.streamError = undefined;
+      this.streamErrorRecoverable = false;
       this.providerTransientRetryAttempt = 0;
       this.providerRateLimitRetryAttempt = 0;
+      this.recoveryAttempt = 0;
       this.lastReportText = "";
       this.opts.onModelChange?.(this.provider, this.thinkingLevel);
       return !this.runSignal().aborted;
@@ -694,15 +724,64 @@ export class SubagentRun {
 
   private recordModelFailure(model: string, error: { code: string; message: string }): void {
     this.modelFailures.push({ model, ...error });
+    this.recordNote(`Model ${model} failed (${error.code}): ${error.message}`);
+  }
+
+  /** One recovery event: a visible transcript row and a report preamble line. */
+  private recordNote(text: string): void {
+    this.reportNotes.push(text);
     this.emit({
       type: "message_end",
       message: {
         ...this.newAssistantRow(),
-        content: `Model ${model} failed (${error.code}): ${error.message}`,
+        content: text,
         status: "error",
         isError: true,
       },
     });
+  }
+
+  /**
+   * Re-send a failed request to the same model once its provider retry budget
+   * is spent (ADR 0352). Only a Team delegate does this, only for a failure
+   * that may clear on its own, and at most
+   * `SUBAGENT_SAME_MODEL_RECOVERY_ATTEMPTS` times before `useNextModel` takes
+   * over. History is kept, so completed tool calls are never replayed.
+   */
+  private async recoverSameModel(): Promise<boolean> {
+    const error = this.streamError;
+    if (
+      this.opts.recoverFailures !== true ||
+      !error ||
+      !this.streamErrorRecoverable ||
+      this.recoveryAttempt >= SUBAGENT_SAME_MODEL_RECOVERY_ATTEMPTS ||
+      this.runSignal().aborted ||
+      this.turnAborted
+    ) {
+      return false;
+    }
+    const failed = this.agent.state.messages.at(-1);
+    if (failed?.role !== "assistant" || failed.stopReason !== "error") return false;
+    if (readLocalRequestErrorDetails(failed)) return false;
+    this.recoveryAttempt += 1;
+    const delayMs = (this.opts.recoveryDelayMs ?? subagentRecoveryDelayMs)(this.recoveryAttempt);
+    this.recordNote(
+      sameModelRecoveryNotice({
+        model: `${this.provider.id}/${this.provider.modelId}`,
+        error,
+        attempt: this.recoveryAttempt,
+        delayMs,
+      }),
+    );
+    await delayWithAbort(delayMs, this.runSignal());
+    if (this.runSignal().aborted) return false;
+    this.agent.state.messages = removeTrailingAssistantMessages(this.agent.state.messages);
+    this.streamError = undefined;
+    this.streamErrorRecoverable = false;
+    // A fresh attempt gets the full provider budget, as a model switch does.
+    this.providerTransientRetryAttempt = 0;
+    this.providerRateLimitRetryAttempt = 0;
+    return true;
   }
 
   private claimProviderRetry(
@@ -772,8 +851,9 @@ export class SubagentRun {
     return error;
   }
 
-  private saveScratchReport(text: string): string | undefined {
-    if (!this.opts.scratchDir || text.length <= MAX_SUBAGENT_REPORT_CHARS) {
+  /** Save the unclipped report to session scratch unless it fits inline. */
+  private saveScratchReport(text: string, fitsInline: boolean): string | undefined {
+    if (!this.opts.scratchDir || fitsInline) {
       return undefined;
     }
     try {
@@ -817,21 +897,48 @@ export class SubagentRun {
     const degradationNote = this.contextDegraded
       ? "Note: this subagent's context exceeded its model's window and older working history was discarded without a summary, so this report may be incomplete."
       : undefined;
+    // A long flaky run collects many notes; the first and the latest stay in
+    // the report, and `modelFailures` still lists every model failure.
+    const maxNotes = 10;
+    const notes =
+      this.reportNotes.length > maxNotes
+        ? [
+            ...this.reportNotes.slice(0, 4),
+            `(${this.reportNotes.length - 9} more recovery notes omitted.)`,
+            ...this.reportNotes.slice(-5),
+          ]
+        : this.reportNotes;
     const preamble = [
-      ...this.modelFailures.map(
-        (failure) =>
-          `Model ${failure.model} failed (${failure.code}): ${failure.message}`,
-      ),
+      ...notes,
       ...(degradationNote ? [degradationNote] : []),
     ];
-    const scratchReportPath = this.saveScratchReport(text);
+    // A failed or stopped run carries what it actually did, so its caller
+    // continues from there instead of redoing finished work (ADR 0352).
+    const resumeId =
+      status === "failed" && this.opts.resumable === true && !error?.resumeId
+        ? this.opts.delegationId
+        : undefined;
+    const progress =
+      status === "completed"
+        ? undefined
+        : this.progress.format({
+            status: status === "aborted" ? "aborted" : "failed",
+            includeLastMessage: status === "aborted" || !body,
+            ...(resumeId ? { resumeId } : {}),
+          });
+    // The progress section stays whole and the report body yields room to
+    // it; a body that would be cut is saved whole to scratch first.
+    const reserved = progress ? progress.length + 2 : 0;
+    const inlineRoom = MAX_SUBAGENT_REPORT_CHARS - reserved;
+    const inline = [...preamble, text].join("\n\n");
+    const scratchReportPath = this.saveScratchReport(text, inline.length <= inlineRoom);
     let finalReport: string;
     if (scratchReportPath) {
       const notice = `Complete subagent report (${text.length} characters) was saved to: ${scratchReportPath}`;
-      finalReport =
-        preamble.length > 0 ? `${preamble.join("\n\n")}\n\n${notice}` : notice;
+      finalReport = [...preamble, notice, ...(progress ? [progress] : [])].join("\n\n");
     } else {
-      finalReport = boundedReport([...preamble, text].join("\n\n"));
+      const bounded = boundedReport(inline, inlineRoom);
+      finalReport = progress ? `${bounded}\n\n${progress}` : bounded;
     }
     return {
       agentName: name,
@@ -1018,6 +1125,7 @@ export class SubagentRun {
             // The synthetic failure message carries the thrown text; keep the
             // actionable code instead of classifying it as a provider error.
             this.streamError = overflow;
+            this.streamErrorRecoverable = false;
           } else {
             classifiedError = withProviderFetchFailure(
               classifyProviderError(message, this.retryState.status),
@@ -1028,15 +1136,18 @@ export class SubagentRun {
             if (retryAttempt !== undefined) {
               this.pendingProviderRetry = classifiedError;
             } else {
-              this.streamError = classifiedError.details?.origin === "local"
+              const local = classifiedError.details?.origin === "local";
+              this.streamError = local
                 ? classifiedError
                 : { code: classifiedError.code, message: classifiedError.message };
+              this.streamErrorRecoverable = !local && isSameModelRecoverable(classifiedError);
             }
           }
         }
         if (!failed && !aborted) {
           this.providerTransientRetryAttempt = 0;
           this.providerRateLimitRetryAttempt = 0;
+          this.recoveryAttempt = 0;
         }
         const messageUsage = usageFromPi(message.usage);
         this.usage = addUsage(this.usage, messageUsage);
@@ -1044,6 +1155,7 @@ export class SubagentRun {
         // must not clear the text an earlier turn already produced.
         if (content.hasText && content.text.trim() && !failed) {
           this.lastReportText = content.text;
+          this.progress.assistantText(content.text);
           this.lastReportTruncated =
             stopReason === "length" || stopReason === "max_tokens";
         }
@@ -1083,6 +1195,7 @@ export class SubagentRun {
       }
       case "tool_execution_start":
         this.toolCalls += 1;
+        this.progress.toolStarted(event.toolCallId, event.toolName, event.args);
         this.emit({
           type: "tool_start",
           toolCallId: event.toolCallId,
@@ -1098,6 +1211,7 @@ export class SubagentRun {
         });
         break;
       case "tool_execution_end":
+        this.progress.toolEnded(event.toolCallId, event.result, event.isError);
         this.emit({
           type: "tool_end",
           toolCallId: event.toolCallId,
@@ -1115,6 +1229,7 @@ export class SubagentRun {
     if (!this.currentAssistant) return;
     if (this.currentAssistant.content.trim()) {
       this.lastReportText = this.currentAssistant.content;
+      this.progress.assistantText(this.currentAssistant.content);
     }
     const row: UiMessage = { ...this.currentAssistant, status: "aborted" };
     this.currentAssistant = undefined;
