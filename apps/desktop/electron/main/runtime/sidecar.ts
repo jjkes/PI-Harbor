@@ -14,6 +14,7 @@ import {
 } from "../builtin-skills";
 import { createImageGenerationTool } from "../services/image-generation-service";
 import { createBrowserTool } from "../browser-agent/tool";
+import { agentAuditLogKind, type AgentAuditSink } from "../agent-audit";
 import { computerUseBinaryPath } from "../computer-use/binary";
 import {
   ComputerController,
@@ -663,7 +664,33 @@ export function createSidecarRuntime({
   // The builtin Browser tool replaced the plugin-registered one (ADR 0353 D1).
   // The host gate in the sidecar authorizes it before this handler runs, so the
   // permission card, Plan-safe action filtering, and audit all see the call.
-  s.setLocalTool("Browser", createBrowserTool(() => browserHost));
+  // Both GUI-facing tools report through host-core's existing `audit_log`
+  // (ADR 0352/0353): one record per attempt, structural only, best effort —
+  // an audit write must never fail the action it describes.
+  const auditAgentAction: AgentAuditSink = (entry) => {
+    const host = runtimeState.host;
+    if (!host) return;
+    void host
+      .call("audit.append", {
+        kind: agentAuditLogKind(entry.surface),
+        sessionId: entry.sessionId,
+        payload: {
+          surface: entry.surface,
+          action: entry.action,
+          outcome: entry.outcome,
+          ...(entry.errorCode ? { errorCode: entry.errorCode } : {}),
+          ...(entry.target ? { target: entry.target } : {}),
+          ...(entry.actions ? { actions: entry.actions } : {}),
+        },
+      })
+      .catch((error: unknown) =>
+        logger.app("tool", "warn", "agent.audit.failed", { data: String(error) }),
+      );
+  };
+  s.setLocalTool(
+    "Browser",
+    createBrowserTool(() => browserHost, { audit: auditAgentAction }),
+  );
   // The native computer-use controller is one process for the whole app: only
   // one set of synthetic events may be in flight at a time (ADR 0352 §8.2).
   // A missing helper, or the fixture-only helper, is reported by the tool as
@@ -685,6 +712,7 @@ export function createSidecarRuntime({
     "Computer",
     createComputerTool(() => sharedComputerController(), {
       allowFixture: process.env.PI_DESKTOP_COMPUTER_USE_FIXTURE === "1",
+      audit: auditAgentAction,
     }),
   );
   // Plugin skills (D174): the model loads a declared skill document by id.

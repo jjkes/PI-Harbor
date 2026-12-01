@@ -159,7 +159,10 @@ test("Browser tool is builtin and served by main, not by the chrome plugin", () 
   assert.match(runtimeSource, /"BrowserPreview",\n            "Browser",/);
   assert.match(runtimeSource, /"BrowserPreview", "Browser", "Bash"/);
   // Main serves it from the same BrowserHost the plugin chrome drives.
-  assert.match(mainSource, /s\.setLocalTool\("Browser", createBrowserTool/);
+  assert.match(
+    mainSource,
+    /s\.setLocalTool\(\s*"Browser",\s*createBrowserTool\(/,
+  );
 });
 
 test("Browser Plan-mode safety is host-owned and decided per action", () => {

@@ -13,8 +13,9 @@ const { createBrowserTool } = await import("../electron/main/browser-agent/tool.
 /** The origin verdict is interleaved with every mutating action. */
 const acted = (calls) => calls.filter((call) => call.op !== "check_origin");
 
-function harness(overrides = {}) {
+function harness(overrides = {}, options = {}) {
   const calls = [];
+  const audit = [];
   const host = {
     navigate: async (input, sessionId) => {
       calls.push({ op: "navigate", input, sessionId });
@@ -137,10 +138,10 @@ function harness(overrides = {}) {
     },
     ...overrides,
   };
-  const tool = createBrowserTool(() => host);
+  const tool = createBrowserTool(() => host, { audit: (entry) => audit.push(entry), ...options });
   const run = (args, signal = new AbortController().signal) =>
     tool({ sessionId: "s1", toolCallId: "t1", args, signal });
-  return { tool, calls, run };
+  return { tool, calls, audit, run };
 }
 
 test("rejects a missing or unknown action without touching the page", async () => {
@@ -521,5 +522,55 @@ test("styles reads the computed map, and matched selectors on request", async ()
   assert.deepEqual(acted(calls), [
     { op: "styles", uid: "e12", panel: "computed", sessionId: "s1" },
     { op: "styles", uid: "e12", panel: "matched", sessionId: "s1" },
+  ]);
+});
+
+test("every browser attempt leaves one structural audit record", async () => {
+  const { audit, run } = harness();
+  await run({ action: "snapshot" });
+  await run({ action: "click", uid: "e7" });
+  // Argument validation never reaches the browser, so it leaves no record; the
+  // log stays a record of what could have touched a page.
+  await run({ action: "teleport" });
+
+  assert.deepEqual(audit, [
+    { sessionId: "s1", surface: "browser", action: "snapshot", outcome: "ok" },
+    {
+      sessionId: "s1",
+      surface: "browser",
+      action: "click",
+      outcome: "ok",
+    },
+  ]);
+  // The record never carries typed text or coordinates.
+  for (const entry of audit) {
+    assert.deepEqual(Object.keys(entry).sort(), [
+      "action",
+      "errorCode",
+      "outcome",
+      "sessionId",
+      "surface",
+    ].filter((key) => key in entry).sort());
+  }
+});
+
+test("a refused origin is audited as blocked with the origin it targeted", async () => {
+  const { audit, run } = harness({
+    checkMutableOrigin: () => ({
+      ok: false,
+      origin: "https://example.com",
+      message: "not admitted",
+    }),
+  });
+  await run({ action: "click", uid: "e7" });
+  assert.deepEqual(audit, [
+    {
+      sessionId: "s1",
+      surface: "browser",
+      action: "click",
+      outcome: "blocked",
+      errorCode: "BROWSER_ORIGIN_NOT_ALLOWED",
+      target: "https://example.com",
+    },
   ]);
 });

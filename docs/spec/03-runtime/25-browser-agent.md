@@ -94,7 +94,16 @@ move the page:
 A refused action returns `BROWSER_ORIGIN_NOT_ALLOWED` with the current origin and
 the reason.
 
-## 7. Errors
+## 7. Audit
+
+Every attempt that reaches the page leaves one record through host-core's
+existing `audit.append` (kind `agent.browser`): surface, action, outcome, error
+code, and the origin that was targeted. Typed text, coordinates, and screenshots
+are never part of the payload, so the audit log cannot become a copy of what the
+user was doing. Argument validation failures never reach the page and write
+nothing. The write is best effort: a failed audit must not fail the action.
+
+## 8. Errors
 
 `BROWSER_NO_PAGE`, `BROWSER_TAB_NOT_OWNED`, `BROWSER_STALE_UID`,
 `BROWSER_UID_NOT_FOUND`, `BROWSER_SECURE_FIELD`, `BROWSER_ORIGIN_NOT_ALLOWED`,
@@ -105,7 +114,7 @@ the reason.
 `BROWSER_PARTITION_UNAVAILABLE`, `BROWSER_DEV_SERVER_UNKNOWN`
 (`BROWSER_ERROR_CODES` in `packages/shared/src/browser-agent.ts`).
 
-## 8. Open items
+## 9. Open items
 
 Origin settings surface, the `manual`/`allowlist`/`auto` approval modes, request
 body capture, element picker and design mode, and `styles`/`pick` actions.

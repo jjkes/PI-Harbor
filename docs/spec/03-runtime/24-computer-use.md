@@ -101,7 +101,14 @@ a fresh process; the accessibility probe re-runs on every observation.
 
 No packaged build can present a fake desktop as the user's desktop.
 
-## 7. Errors
+## 7. Audit
+
+Every batch that reaches the controller leaves one record through host-core's
+`audit.append` (kind `agent.computer`): surface, `perform`, outcome, error code,
+and the number of actions in the batch. Coordinates, typed text, and element ids
+stay out of the payload. The write is best effort.
+
+## 8. Errors
 
 `COMPUTER_DISABLED`, `COMPUTER_PERMISSION_DENIED`, `COMPUTER_APP_NOT_GRANTED`,
 `COMPUTER_SENSITIVE_APP`, `COMPUTER_TARGET_ELEVATED`, `COMPUTER_SURFACE_UNSUPPORTED`,

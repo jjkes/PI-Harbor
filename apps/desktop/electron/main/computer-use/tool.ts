@@ -10,6 +10,7 @@
 
 import type { LocalToolHandler } from "../agent-sidecar";
 import type { ComputerController, ControllerInfo } from "./controller";
+import type { AgentAuditSink } from "../agent-audit";
 
 /** The action vocabulary the controller accepts (design §7.2). */
 export const COMPUTER_ACTIONS = [
@@ -36,6 +37,8 @@ export type ComputerToolOptions = {
    * app must never claim a fake desktop is the user's desktop.
    */
   allowFixture?: boolean;
+  /** Where each completed attempt is reported; host-core owns the storage. */
+  audit?: AgentAuditSink;
 };
 
 type Image = { mimeType: string; data: string; path?: string };
@@ -93,7 +96,21 @@ export function createComputerTool(
   getController: () => ComputerController | null,
   options: ComputerToolOptions = {},
 ): LocalToolHandler {
-  return async ({ args, signal }) => {
+  return async ({ sessionId, args, signal }) => {
+    const report = (
+      outcome: "ok" | "failed" | "blocked",
+      errorCode?: string,
+      batchSize?: number,
+    ): void => {
+      options.audit?.({
+        sessionId,
+        surface: "computer",
+        action: "perform",
+        outcome,
+        ...(errorCode ? { errorCode } : {}),
+        ...(batchSize ? { actions: batchSize } : {}),
+      });
+    };
     const actions = readActions(args);
     if (!actions || actions.length === 0) {
       return invalid("`actions` requires 1–4 actions.");
@@ -126,7 +143,9 @@ export function createComputerTool(
     try {
       info = await controller.ensureReady();
     } catch (error) {
-      return failure(error);
+      const failed = failure(error);
+      report("failed", String(failed.errorCode), actions.length);
+      return failed;
     }
     if (info.platform === "fixture" && options.allowFixture !== true) {
       return {
@@ -150,6 +169,7 @@ export function createComputerTool(
       const images = Array.isArray(result.observation?.images)
         ? result.observation.images.filter(isImage)
         : [];
+      report("ok", undefined, actions.length);
       return {
         ok: true,
         content: {
@@ -159,7 +179,9 @@ export function createComputerTool(
         },
       };
     } catch (error) {
-      return failure(error);
+      const failed = failure(error);
+      report("failed", String(failed.errorCode), actions.length);
+      return failed;
     }
   };
 }

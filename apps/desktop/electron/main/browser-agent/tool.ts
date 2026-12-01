@@ -15,12 +15,18 @@
 
 import { BROWSER_ACTIONS, type BrowserActionName } from "@pi-harbor/shared";
 import { needsOriginVerdict } from "./origin-policy";
+import type { AgentAuditSink } from "../agent-audit";
 import type { LocalToolHandler } from "../agent-sidecar";
 
 /**
  * The subset of `BrowserHost` this tool needs. Declared structurally so the
  * tool can be tested against a fake without an Electron guest page.
  */
+export type BrowserToolOptions = {
+  /** Where each completed attempt is reported; host-core owns the storage. */
+  audit?: AgentAuditSink;
+};
+
 export type BrowserToolHost = {
   navigate(
     input: { url?: string; path?: string },
@@ -220,6 +226,7 @@ function invalid(action: string, message: string) {
  */
 export function createBrowserTool(
   getHost: () => BrowserToolHost | null,
+  options: BrowserToolOptions = {},
 ): LocalToolHandler {
   return async ({ sessionId, args, signal }) => {
     const action = readString(args, "action").trim();
@@ -249,6 +256,13 @@ export function createBrowserTool(
     }
     const host = getHost();
     if (!host) {
+      options.audit?.({
+        sessionId,
+        surface: "browser",
+        action,
+        outcome: "blocked",
+        errorCode: "BROWSER_NO_PAGE",
+      });
       return {
         ok: false,
         isError: true,
@@ -256,12 +270,28 @@ export function createBrowserTool(
         content: "Browser: the browser is not available in this build.",
       };
     }
+    /** Report the attempt once, whichever way the switch exits. */
+    const report = (
+      outcome: "ok" | "failed" | "blocked",
+      errorCode?: string,
+      target?: string,
+    ): void => {
+      options.audit?.({
+        sessionId,
+        surface: "browser",
+        action,
+        outcome,
+        ...(errorCode ? { errorCode } : {}),
+        ...(target ? { target } : {}),
+      });
+    };
     // Page-mutating actions run only on an admitted origin. The check is per
     // action because a link click or redirect can move the page without going
     // through `navigate` (ADR 0353 §9.3).
     if (needsOriginVerdict(action)) {
       const verdict = host.checkMutableOrigin(sessionId);
       if (!verdict.ok) {
+        report("blocked", "BROWSER_ORIGIN_NOT_ALLOWED", verdict.origin ?? undefined);
         return {
           ok: false,
           isError: true,
@@ -270,8 +300,12 @@ export function createBrowserTool(
         };
       }
     }
+    let result: Awaited<ReturnType<LocalToolHandler>>;
     try {
-      switch (action) {
+      // One exit point, so the audit record and the returned result cannot
+      // disagree about what happened.
+      const outcome = await (async (): Promise<Awaited<ReturnType<LocalToolHandler>>> => {
+        switch (action) {
         case "navigate": {
           const url = readString(args, "url").trim();
           const path = readString(args, "path").trim();
@@ -575,9 +609,15 @@ export function createBrowserTool(
             errorCode: "BROWSER_ACTION_BLOCKED",
             content: `Browser: action "${action}" is not available yet. Use ${BROWSER_ACTIONS.join(", ")}.`,
           };
-      }
+        }
+      })();
+      result = outcome;
     } catch (error) {
-      return failure(action, error);
+      const failed = failure(action, error);
+      report("failed", String(failed.errorCode));
+      return failed;
     }
+    report(result.ok ? "ok" : "blocked", result.ok ? undefined : String(result.errorCode));
+    return result;
   };
 }

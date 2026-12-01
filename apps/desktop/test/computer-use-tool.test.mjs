@@ -33,10 +33,14 @@ function harness({ platform = "macos", callResult, callError, options = {} } = {
       return callResult ?? { ok: true, executed: [], observation: {} };
     },
   };
-  const tool = createComputerTool(() => controller, options);
+  const audit = [];
+  const tool = createComputerTool(() => controller, {
+    audit: (entry) => audit.push(entry),
+    ...options,
+  });
   const run = (args, signal = new AbortController().signal) =>
     tool({ sessionId: "s1", toolCallId: "t1", args, signal });
-  return { tool, calls, run };
+  return { tool, calls, audit, run };
 }
 
 test("an action batch is validated before the controller is touched", async () => {
@@ -149,4 +153,43 @@ test("a cancelled turn does not reach the desktop", async () => {
   assert.equal(result.ok, false);
   assert.match(String(result.content), /cancelled/);
   assert.deepEqual(calls, []);
+});
+
+test("a computer batch is audited with its size, never its coordinates", async () => {
+  const { audit, run } = harness();
+  await run({
+    actions: [
+      { type: "press_element", elementId: "e9" },
+      { type: "type", text: "secret@example.com" },
+    ],
+  });
+  assert.deepEqual(audit, [
+    {
+      sessionId: "s1",
+      surface: "computer",
+      action: "perform",
+      outcome: "ok",
+      actions: 2,
+    },
+  ]);
+  assert.doesNotMatch(JSON.stringify(audit), /secret@example\.com/);
+});
+
+test("a refused batch is audited as failed with its code", async () => {
+  const { audit, run } = harness({
+    callError: Object.assign(new Error("no grant"), {
+      code: "COMPUTER_PERMISSION_DENIED",
+    }),
+  });
+  await run({ actions: [{ type: "screenshot" }] });
+  assert.deepEqual(audit, [
+    {
+      sessionId: "s1",
+      surface: "computer",
+      action: "perform",
+      outcome: "failed",
+      errorCode: "COMPUTER_PERMISSION_DENIED",
+      actions: 1,
+    },
+  ]);
 });
