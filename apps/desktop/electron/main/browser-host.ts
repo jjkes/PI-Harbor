@@ -187,6 +187,9 @@ function captureScreenshotWithDeadline<T>(
   );
 }
 
+/** How long a `pick` waits for the user's click before answering `null`. */
+const BROWSER_PICK_MS = 15_000;
+
 /** `wait_for` bounds. Mirrors the budgets in ADR 0353 section 6.4. */
 const BROWSER_WAIT_DEFAULT_MS = 5_000;
 const BROWSER_WAIT_MAX_MS = 15_000;
@@ -696,6 +699,26 @@ export class BrowserHost {
     const page = this.currentPage(sessionId, tabId);
     const wc = this.requireWebContents(page);
     return withCdpDeadline(page, wc, () => page.cdp.fill(wc, uid, text), "fill");
+  }
+  /**
+   * Arm the element picker: the user clicks an element in the page and the
+   * call resolves with its DOM description. `null` means the wait ended
+   * without a pick (timeout or Escape).
+   */
+  async pick(
+    sessionId?: string,
+    tabId?: string,
+  ): Promise<{
+    selector: string;
+    role: string;
+    name: string;
+    text: string;
+    box: { x: number; y: number; width: number; height: number };
+    styles: Record<string, string>;
+  } | null> {
+    const page = this.currentPage(sessionId, tabId);
+    const wc = this.requireWebContents(page);
+    return withCdpDeadline(page, wc, () => page.cdp.pick(wc, BROWSER_PICK_MS), "pick");
   }
   async styles(
     uid: string,

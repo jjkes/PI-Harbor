@@ -145,6 +145,88 @@ function consoleText(args: unknown): string {
     .join(" ");
 }
 
+/**
+ * The page-side half of `pick`: highlight what the pointer is over, resolve
+ * once with the clicked element's shape, and resolve `null` on timeout or
+ * Escape. Built as a string so the timeout lives inside the promise.
+ */
+export function pickExpression(timeoutMs: number): string {
+  return `new Promise((resolve) => {
+    const selectorFor = (element) => {
+      if (element.id) return "#" + CSS.escape(element.id);
+      const testId = element.getAttribute("data-testid");
+      if (testId) return '[data-testid="' + CSS.escape(testId) + '"]';
+      const parts = [];
+      let node = element;
+      while (node && node.nodeType === 1 && parts.length < 6) {
+        let part = node.tagName.toLowerCase();
+        const parent = node.parentElement;
+        if (parent) {
+          const siblings = Array.from(parent.children).filter((c) => c.tagName === node.tagName);
+          if (siblings.length > 1) part += ":nth-of-type(" + (siblings.indexOf(node) + 1) + ")";
+        }
+        parts.unshift(part);
+        node = parent;
+      }
+      return parts.join(" > ");
+    };
+    const overlay = document.createElement("div");
+    overlay.setAttribute("data-pi-pick", "1");
+    Object.assign(overlay.style, {
+      position: "fixed", pointerEvents: "none", zIndex: "2147483647",
+      border: "2px solid #4c8bf5", background: "rgba(76,139,245,0.12)",
+      borderRadius: "2px", transition: "all 60ms linear",
+    });
+    let current = null;
+    const move = (event) => {
+      const target = document.elementFromPoint(event.clientX, event.clientY);
+      if (!target || target === overlay || overlay.contains(target)) return;
+      current = target;
+      const rect = target.getBoundingClientRect();
+      overlay.style.left = rect.left + "px";
+      overlay.style.top = rect.top + "px";
+      overlay.style.width = rect.width + "px";
+      overlay.style.height = rect.height + "px";
+    };
+    const finish = (value) => {
+      document.removeEventListener("mousemove", move, true);
+      document.removeEventListener("click", click, true);
+      document.removeEventListener("keydown", key, true);
+      overlay.remove();
+      clearTimeout(timer);
+      resolve(value);
+    };
+    const click = (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const target = current || document.elementFromPoint(event.clientX, event.clientY);
+      if (!target) return finish(null);
+      const rect = target.getBoundingClientRect();
+      const style = getComputedStyle(target);
+      const styles = {};
+      for (const name of ["display", "position", "color", "background-color", "font-size", "font-weight", "padding", "margin", "border-radius", "gap"]) {
+        styles[name] = style.getPropertyValue(name);
+      }
+      finish({
+        selector: selectorFor(target),
+        role: target.getAttribute("role") || target.tagName.toLowerCase(),
+        name: (target.getAttribute("aria-label") || target.getAttribute("name") || "").slice(0, 200),
+        text: (target.textContent || "").trim().slice(0, 200),
+        box: { x: rect.left, y: rect.top, width: rect.width, height: rect.height },
+        styles,
+      });
+    };
+    const key = (event) => {
+      if (event.key === "Escape") finish(null);
+    };
+    const timer = setTimeout(() => finish(null), ${Math.max(250, Math.round(timeoutMs))});
+    document.addEventListener("mousemove", move, true);
+    document.addEventListener("click", click, true);
+    document.addEventListener("keydown", key, true);
+    (document.body || document.documentElement).appendChild(overlay);
+  })`;
+}
+
 /** Flatten a CDP computed-style array into a property map. */
 export function computedStyleRecord(
   entries: readonly { name?: string; value?: string }[] | undefined,
@@ -521,6 +603,44 @@ export class BrowserCdp {
     if (typeof target?.id !== "number") return false;
     await wc.debugger.sendCommand("Page.navigateToHistoryEntry", { entryId: target.id });
     return true;
+  }
+
+  /**
+   * Let the user click an element in the page. Resolves `null` when the wait
+   * ends without a pick, so the model can fall back to a snapshot.
+   */
+  async pick(
+    wc: WebContents,
+    timeoutMs: number,
+  ): Promise<{
+    selector: string;
+    role: string;
+    name: string;
+    text: string;
+    box: { x: number; y: number; width: number; height: number };
+    styles: Record<string, string>;
+  } | null> {
+    await this.attach(wc);
+    const result = (await wc.debugger.sendCommand("Runtime.evaluate", {
+      expression: pickExpression(timeoutMs),
+      awaitPromise: true,
+      returnByValue: true,
+    })) as {
+      result?: { value?: unknown };
+      exceptionDetails?: { exception?: { description?: string }; text?: string };
+    };
+    if (result.exceptionDetails) {
+      throw Object.assign(
+        new Error(
+          result.exceptionDetails.exception?.description ??
+            result.exceptionDetails.text ??
+            "pick failed",
+        ),
+        { code: "TOOL_FAILED" },
+      );
+    }
+    const value = result.result?.value;
+    return value && typeof value === "object" ? (value as never) : null;
   }
 
   async reload(wc: WebContents): Promise<void> {

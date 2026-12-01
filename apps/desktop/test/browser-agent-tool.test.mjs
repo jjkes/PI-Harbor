@@ -54,6 +54,17 @@ function harness(overrides = {}, options = {}) {
       calls.push({ op: "check_origin", sessionId });
       return { ok: true, origin: "http://localhost:5173" };
     },
+    pick: async (sessionId) => {
+      calls.push({ op: "pick", sessionId });
+      return {
+        selector: "#save",
+        role: "button",
+        name: "Save",
+        text: "Save",
+        box: { x: 10, y: 20, width: 80, height: 30 },
+        styles: { display: "inline-flex", gap: "8px" },
+      };
+    },
     styles: async (uid, panel, sessionId) => {
       calls.push({ op: "styles", uid, panel, sessionId });
       return panel === "matched"
@@ -573,4 +584,21 @@ test("a refused origin is audited as blocked with the origin it targeted", async
       target: "https://example.com",
     },
   ]);
+});
+
+test("pick returns the element the user clicked, and a hint when nobody did", async () => {
+  const picked = await harness().run({ action: "pick" });
+  assert.equal(picked.ok, true);
+  assert.deepEqual(picked.content.picked, {
+    selector: "#save",
+    role: "button",
+    name: "Save",
+    text: "Save",
+    box: { x: 10, y: 20, width: 80, height: 30 },
+    styles: { display: "inline-flex", gap: "8px" },
+  });
+
+  const quiet = await harness({ pick: async () => null }).run({ action: "pick" });
+  assert.equal(quiet.ok, true);
+  assert.match(String(quiet.content.hint), /No element was picked/);
 });

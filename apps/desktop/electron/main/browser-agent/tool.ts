@@ -73,6 +73,14 @@ export type BrowserToolHost = {
   devServers(
     sessionId?: string,
   ): Promise<{ servers: unknown[]; hint?: string }>;
+  pick(sessionId?: string, tabId?: string): Promise<{
+    selector: string;
+    role: string;
+    name: string;
+    text: string;
+    box: { x: number; y: number; width: number; height: number };
+    styles: Record<string, string>;
+  } | null>;
   styles(
     uid: string,
     panel: "computed" | "matched",
@@ -368,6 +376,20 @@ export function createBrowserTool(
         case "reload": {
           await host.reload(sessionId);
           return { ok: true, content: { ok: true, action } };
+        }
+        case "pick": {
+          const picked = await host.pick(sessionId);
+          if (!picked) {
+            return {
+              ok: true,
+              content: {
+                ok: true,
+                action,
+                hint: "No element was picked within 15 seconds. Snapshot and address the element by uid instead.",
+              },
+            };
+          }
+          return { ok: true, content: { ok: true, action, picked } };
         }
         case "styles": {
           const uid = readString(args, "uid").trim();

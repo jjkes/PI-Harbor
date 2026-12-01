@@ -40,7 +40,7 @@ bundled `pi.browser` plugin contributes chrome only and registers no tool;
 | `evaluate` | implemented | allowlisted `Runtime.evaluate`, 64 KiB result cap |
 | `cdp` | implemented | deny-by-default CDP allowlist v2 |
 | `styles` | implemented | computed property map, plus matched-rule selectors on request |
-| `pick` | open | needs the picker UI in the chrome |
+| `pick` | implemented | arms an in-page overlay; the user's click resolves with selector, role, name, text, box, and computed styles; timeout or Escape returns `null` |
 
 ## 3. Observation
 
@@ -130,5 +130,7 @@ falls back to `auto`, which never widens what the origin policy already allows.
 
 ## 10. Open items
 
-The Settings surface for the mode above and for origins, request-body capture,
-element picker and design mode, and the `pick` action.
+The Settings surface for the approval mode above and for origins, request-body
+capture, and the Composer `@element` token that would let a picked element be
+referenced in the next prompt. Page-side picking itself ships; a chrome toolbar
+toggle is presentation only.
