@@ -3,17 +3,17 @@
 ## Status and scope
 
 - Status: Proposed design, 2026-11-30.
-- Implementation status (2026-12-01): **P0 has landed** — `crates/computer-use`
-  (protocol, coordinate mapping, snapshot bounds, policy, fixture backend, stdio
-  server; 55 tests) — and the Electron side of § 5.1 is wired: the NDJSON
-  controller client (`computer-use/controller.ts`, serialized calls, per-call
-  timeouts, crash replacement), binary resolution for packaged and development
-  builds, a builtin `Computer` tool that validates the 1–4 action batch and shapes
-  observations, host-core authorization with the `Computer` arm and high risk, and
-  the sidecar host gate. Every platform backend is still open: this build reports
-  `COMPUTER_DISABLED` unless the fixture desk is explicitly enabled with
-  `PI_DESKTOP_COMPUTER_USE_FIXTURE=1`, so nothing can pretend a fake desktop is
-  the user's desktop.
+- Implementation status (2026-12-01): **P0 and the macOS backend have landed.**
+  `crates/computer-use` carries the protocol, coordinate mapping, snapshot bounds,
+  policy, fixture desk, and a macOS backend behind the `Backend` trait: TCC probes
+  that report capabilities honestly, window enumeration, a bounded AX walk that
+  keeps the renderer's `eN` ids resolvable, CGEvent input, and window capture via
+  ImageIO — all with hand-declared `extern "C"` framework bindings and no Apple
+  crate. The Electron side is wired: NDJSON controller client (serialized calls,
+  per-call timeouts, crash replacement), binary resolution, a builtin `Computer`
+  tool, host-core authorization, and the sidecar host gate. Windows and Linux have
+  no backend yet and report `COMPUTER_DISABLED`; the fixture desk only runs with
+  `PI_DESKTOP_COMPUTER_USE_FIXTURE=1`.
 - Scope: local desktop sessions on macOS, Windows, and Linux. Remote (`racp`)
   sessions are out of scope for v1: a remote host has no display the user can hand
   over, and the trust story in § 9 does not transfer.

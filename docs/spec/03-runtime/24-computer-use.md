@@ -3,8 +3,9 @@
 > Decision: [ADR 0352](../../adr/0352-computer-use-native-desktop-control.md)
 > Design: [computer-use design](../../superpowers/specs/2026-11-30-computer-use-design.md)
 > Status: P0 implemented (contract, policy, fixture, Electron controller client,
-> tool). Native platform backends are not implemented: the tool reports
-> `COMPUTER_DISABLED` on every platform today.
+> tool) and the **macOS backend** implemented: TCC probes, window enumeration, a
+> bounded accessibility walk, CGEvent input, and window capture. Windows and Linux
+> have no backend yet; those builds report `COMPUTER_DISABLED`.
 
 ## 1. Tool
 
@@ -47,6 +48,10 @@ pi sidecar → main → host-core tools.execute (authorization, high risk)
 - Binary resolution, in order: `<resources>/computer-use/pi-harbor-computer-use`,
   `target/release`, `target/debug` (development). A missing binary is not an
   error at startup; the tool reports `COMPUTER_DISABLED`.
+- macOS: `PI_HARBOR_COMPUTER_USE_BACKEND=fixture` forces the fixture desk;
+  otherwise the macOS backend runs. No Apple crate is used — the frameworks are
+  declared by hand (`extern "C"`), and every unsafe call is wrapped in a safe
+  type.
 
 ## 3. Observation and coordinates
 
@@ -71,7 +76,22 @@ observation that produced them.
   Keeping this in one place means the Electron surface cannot drift from the
   native one.
 
-## 5. Capability gating
+## 5. macOS grants
+
+| Probe | Effect when false |
+|---|---|
+| `AXIsProcessTrusted()` | `accessibility` and `syntheticInput` are false; observe, perform, and input actions return `COMPUTER_PERMISSION_DENIED` with the pane to open |
+| `CGPreflightScreenCaptureAccess()` | `capture`/`perWindowCapture` are false; observations carry no image and `screenshot` fails per action |
+| `IsSecureEventInputEnabled()` | `type`/`keypress` return `COMPUTER_SECURE_INPUT_MODE` |
+| no window-server session | `COMPUTER_SURFACE_UNSUPPORTED` |
+
+TCC attributes the grant to the **responsible application**, not to the bare
+helper binary: when PI-Desktop spawns the helper, the grant belongs to PI-Desktop
+(and, for an unsigned ad-hoc helper, always does). A helper signed with a real
+identity can be listed on its own. The screen-capture grant is only picked up by
+a fresh process; the accessibility probe re-runs on every observation.
+
+## 6. Capability gating
 
 | Situation | Result |
 |---|---|
@@ -81,7 +101,7 @@ observation that produced them.
 
 No packaged build can present a fake desktop as the user's desktop.
 
-## 6. Errors
+## 7. Errors
 
 `COMPUTER_DISABLED`, `COMPUTER_PERMISSION_DENIED`, `COMPUTER_APP_NOT_GRANTED`,
 `COMPUTER_SENSITIVE_APP`, `COMPUTER_TARGET_ELEVATED`, `COMPUTER_SURFACE_UNSUPPORTED`,

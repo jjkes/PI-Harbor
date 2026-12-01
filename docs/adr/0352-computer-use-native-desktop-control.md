@@ -1,6 +1,6 @@
 # ADR 0352: Native desktop control as a host capability (`Computer`)
 
-- Status: Accepted for implementation (P0 complete, platform backends open)
+- Status: Accepted for implementation (P0 and the macOS backend complete; Windows and Linux open)
 - Date: 2026-12-01
 - Deciders: PI-Desktop maintainers
 - Related: ADR 0001, ADR 0010, ADR 0012, ADR 0052, ADR 0053, ADR 0057, ADR 0211

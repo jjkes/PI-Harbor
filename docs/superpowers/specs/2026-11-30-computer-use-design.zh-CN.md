@@ -2,13 +2,12 @@
 
 > 英文原文 [`2026-11-30-computer-use-design.md`](2026-11-30-computer-use-design.md)
 > 为准，本文覆盖其全部结论性内容；细节参数、逐条错误码与代码清单见原文。
-> 状态：2026-11-30 提案。**P0 已落地**（`crates/computer-use`：协议、坐标映射、快照裁剪、
-> 策略、假后端、stdio 服务，55 个测试），Electron 侧也已接上：NDJSON 控制器客户端
-> （串行调用、单次超时、崩溃后替换进程）、打包与开发两种二进制路径解析、内建 `Computer`
-> 工具（校验 1–4 个动作、把观测裁成模型可读结果）、host-core 授权（`Computer` 分支 +
-> 高风险）、sidecar 过 host 网关。**各平台原生后端仍未实现**：默认返回 `COMPUTER_DISABLED`，
-> 只有显式设 `PI_DESKTOP_COMPUTER_USE_FIXTURE=1` 才会跑假桌面，因此任何构建都不会把假桌面
-> 当成用户的真实桌面。
+> 状态：2026-11-30 提案。**P0 与 macOS 后端已落地**：`crates/computer-use` 含协议、坐标映射、
+> 快照裁剪、策略、假后端，以及 `Backend` trait 后的 macOS 后端（TCC 探测如实上报能力、窗口枚举、
+> 有界 AX 遍历且保证 `eN` id 可解析、CGEvent 输入、经 ImageIO 的窗口截图；全部手写 `extern "C"`
+> 框架绑定，未引入 Apple crate）。Electron 侧已接：NDJSON 控制器客户端（串行、单次超时、崩溃替换）、
+> 二进制解析、内建 `Computer` 工具、host-core 授权、sidecar 过 host 网关。Windows/Linux 尚无后端，
+> 报 `COMPUTER_DISABLED`；假桌面仅在 `PI_DESKTOP_COMPUTER_USE_FIXTURE=1` 时运行。
 > 配套设计：[浏览器操控（对标 Cursor）](2026-11-30-browser-control-design.zh-CN.md)，
 > 其中 `browser` surface 只是像素级兜底，`Browser` 工具才是浏览器主通道，两者共用同一套 CDP 控制器。
 
