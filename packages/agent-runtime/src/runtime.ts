@@ -3402,6 +3402,12 @@ export class DesktopAgentRuntime {
             description: "Target state for action=set_checked.",
           }),
         ),
+        panel: Type.Optional(
+          Type.Union([Type.Literal("computed"), Type.Literal("matched")], {
+            description:
+              "Style panel for action=styles: computed properties, or the selectors of matching rules too.",
+          }),
+        ),
         tabId: Type.Optional(
           Type.String({
             description:

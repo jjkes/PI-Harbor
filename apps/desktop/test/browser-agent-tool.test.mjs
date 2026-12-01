@@ -53,6 +53,12 @@ function harness(overrides = {}) {
       calls.push({ op: "check_origin", sessionId });
       return { ok: true, origin: "http://localhost:5173" };
     },
+    styles: async (uid, panel, sessionId) => {
+      calls.push({ op: "styles", uid, panel, sessionId });
+      return panel === "matched"
+        ? { computed: { display: "flex" }, matched: [".card"] }
+        : { computed: { display: "flex" } };
+    },
     listTabs: (sessionId) => {
       calls.push({ op: "list_tabs", sessionId });
       return [
@@ -492,4 +498,28 @@ test("an admitted origin lets the action through", async () => {
   const clicked = await run({ action: "click", uid: "e7" });
   assert.equal(clicked.ok, true);
   assert.deepEqual(calls.map((call) => call.op), ["check_origin", "click"]);
+});
+
+test("styles reads the computed map, and matched selectors on request", async () => {
+  const { calls, run } = harness();
+  const computed = await run({ action: "styles", uid: "e12" });
+  assert.deepEqual(computed.content, {
+    ok: true,
+    action: "styles",
+    uid: "e12",
+    panel: "computed",
+    computed: { display: "flex" },
+  });
+
+  const matched = await run({ action: "styles", uid: "e12", panel: "matched" });
+  assert.deepEqual(matched.content.matched, [".card"]);
+
+  const missing = await run({ action: "styles" });
+  assert.equal(missing.ok, false);
+  assert.match(String(missing.content), /`uid` is required/);
+
+  assert.deepEqual(acted(calls), [
+    { op: "styles", uid: "e12", panel: "computed", sessionId: "s1" },
+    { op: "styles", uid: "e12", panel: "matched", sessionId: "s1" },
+  ]);
 });

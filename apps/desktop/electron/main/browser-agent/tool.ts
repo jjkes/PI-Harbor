@@ -67,6 +67,12 @@ export type BrowserToolHost = {
   devServers(
     sessionId?: string,
   ): Promise<{ servers: unknown[]; hint?: string }>;
+  styles(
+    uid: string,
+    panel: "computed" | "matched",
+    sessionId?: string,
+    tabId?: string,
+  ): Promise<{ computed: Record<string, string>; matched?: string[] }>;
   checkMutableOrigin(sessionId?: string): {
     ok: boolean;
     origin: string | null;
@@ -328,6 +334,13 @@ export function createBrowserTool(
         case "reload": {
           await host.reload(sessionId);
           return { ok: true, content: { ok: true, action } };
+        }
+        case "styles": {
+          const uid = readString(args, "uid").trim();
+          if (!uid) return invalid(action, "`uid` is required; snapshot first.");
+          const panel = readString(args, "panel") === "matched" ? "matched" : "computed";
+          const styles = await host.styles(uid, panel, sessionId);
+          return { ok: true, content: { ok: true, action, uid, panel, ...styles } };
         }
         case "select_option": {
           const uid = readString(args, "uid").trim();

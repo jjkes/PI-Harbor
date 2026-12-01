@@ -39,7 +39,7 @@ bundled `pi.browser` plugin contributes chrome only and registers no tool;
 | `tabs` | implemented | `list`, `new`, `select`, `close`; ids scoped to the owning session |
 | `evaluate` | implemented | allowlisted `Runtime.evaluate`, 64 KiB result cap |
 | `cdp` | implemented | deny-by-default CDP allowlist v2 |
-| `styles` | open | needs the `CSS` domain in the allowlist |
+| `styles` | implemented | computed property map, plus matched-rule selectors on request |
 | `pick` | open | needs the picker UI in the chrome |
 
 ## 3. Observation

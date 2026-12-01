@@ -39,6 +39,9 @@ export const BROWSER_CDP_ALLOWLIST = new Set([
   "Console.enable",
   "Network.enable",
   "Network.disable",
+  "CSS.enable",
+  "CSS.getComputedStyleForNode",
+  "CSS.getMatchedStylesForNode",
 ]);
 
 const MAX_EVALUATE_CHARS = 64 * 1024;
@@ -140,6 +143,34 @@ function consoleText(args: unknown): string {
     })
     .filter(Boolean)
     .join(" ");
+}
+
+/** Flatten a CDP computed-style array into a property map. */
+export function computedStyleRecord(
+  entries: readonly { name?: string; value?: string }[] | undefined,
+): Record<string, string> {
+  const record: Record<string, string> = {};
+  for (const entry of entries ?? []) {
+    if (typeof entry?.name === "string" && typeof entry.value === "string") {
+      record[entry.name] = entry.value;
+    }
+  }
+  return record;
+}
+
+/** Selectors of the rules that match an element, de-duplicated, in CDP order. */
+export function matchedSelectors(
+  rules: readonly { rule?: { selectorList?: { text?: string } } }[] | undefined,
+): string[] {
+  const seen = new Set<string>();
+  const selectors: string[] = [];
+  for (const entry of rules ?? []) {
+    const text = entry.rule?.selectorList?.text?.trim();
+    if (!text || seen.has(text)) continue;
+    seen.add(text);
+    selectors.push(text);
+  }
+  return selectors;
 }
 
 /**
@@ -601,6 +632,37 @@ export class BrowserCdp {
       });
     }
     return { checked: Boolean(outcome?.checked) };
+  }
+
+  /**
+   * Read an element's styles. `computed` returns the resolved property map;
+   * `matched` also returns the selectors of the rules that apply, which is what
+   * a model needs to find the component that owns a look.
+   */
+  async styles(
+    wc: WebContents,
+    uid: string,
+    panel: "computed" | "matched" = "computed",
+  ): Promise<{ computed: Record<string, string>; matched?: string[] }> {
+    const backendNodeId = this.requireUid(uid);
+    await this.attach(wc);
+    await wc.debugger.sendCommand("CSS.enable");
+    const described = (await wc.debugger.sendCommand("DOM.describeNode", {
+      backendNodeId,
+    })) as { node?: { nodeId?: number } };
+    const nodeId = described.node?.nodeId;
+    if (typeof nodeId !== "number") {
+      throw Object.assign(new Error(`could not resolve ${uid}`), { code: "NOT_FOUND" });
+    }
+    const computedStyle = (await wc.debugger.sendCommand("CSS.getComputedStyleForNode", {
+      nodeId,
+    })) as { computedStyle?: { name?: string; value?: string }[] };
+    const computed = computedStyleRecord(computedStyle.computedStyle);
+    if (panel !== "matched") return { computed };
+    const matched = (await wc.debugger.sendCommand("CSS.getMatchedStylesForNode", {
+      nodeId,
+    })) as { matchedCSSRules?: { rule?: { selectorList?: { text?: string } } }[] };
+    return { computed, matched: matchedSelectors(matched.matchedCSSRules) };
   }
 
   private async resolveObject(wc: WebContents, uid: string): Promise<string> {

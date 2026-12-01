@@ -697,6 +697,16 @@ export class BrowserHost {
     const wc = this.requireWebContents(page);
     return withCdpDeadline(page, wc, () => page.cdp.fill(wc, uid, text), "fill");
   }
+  async styles(
+    uid: string,
+    panel: "computed" | "matched",
+    sessionId?: string,
+    tabId?: string,
+  ): Promise<{ computed: Record<string, string>; matched?: string[] }> {
+    const page = this.currentPage(sessionId, tabId);
+    const wc = this.requireWebContents(page);
+    return withCdpDeadline(page, wc, () => page.cdp.styles(wc, uid, panel), "styles");
+  }
   async selectOption(
     uid: string,
     value: string,
