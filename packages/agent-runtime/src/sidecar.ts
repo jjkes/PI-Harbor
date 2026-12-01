@@ -118,6 +118,8 @@ type RuntimeParams = {
   infiniteProviderRetry?: boolean;
   /** Session `/fast` switch AND the model's opt-in, resolved by main (ADR 0334). */
   fastMode?: boolean;
+  /** Silent checklist progress reminder (ADR 0352); absent means on. */
+  todoProgressReminderEnabled?: boolean;
   /** Opt-in TypeSafe classifier credential resolved by Electron main. */
   jevApiKey?: string;
   provider: RuntimeProviderConfig;
@@ -314,6 +316,7 @@ async function runtimeForUnlocked(
     reusable.setCompactionSettings(params.compactionSettings);
     reusable.setInfiniteProviderRetry(params.infiniteProviderRetry === true);
     reusable.setFastMode(params.fastMode === true);
+    reusable.setTodoProgressReminder(params.todoProgressReminderEnabled !== false);
     reusable.setMode(mode);
     return reusable;
   }
@@ -362,6 +365,7 @@ async function runtimeForUnlocked(
     thinkingLevel,
     infiniteProviderRetry: params.infiniteProviderRetry === true,
     fastMode: params.fastMode === true,
+    todoProgressReminderEnabled: params.todoProgressReminderEnabled !== false,
     jevApiKey: params.jevApiKey,
     history,
     compaction,

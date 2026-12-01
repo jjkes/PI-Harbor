@@ -26,7 +26,7 @@ export function snapshotMatchesQuery<T>(
 /**
  * Localized time for the snapshot line: clock time for today's snapshot, a
  * dated form otherwise, so "19:52" is never mistaken for today when the app
- * sat open overnight. Mirrors `formatMessageTime` in the transcript.
+ * sat open overnight. Mirrors `formatTimestamp` in `lib/format-timestamp`.
  */
 export function snapshotTimeText(at: number, locale: string): string {
   const date = new Date(at);

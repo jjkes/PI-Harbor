@@ -303,10 +303,13 @@ Settings is a **full-window page** that replaces the app sidebar + main chrome (
   command shell selection, Link open destination, context usage display
   (remaining or used), the Show thinking toggle, the Transcript display
   segmented control, Enter-to-send control, the infinite provider retry switch,
-  and the large text paste threshold. The
-  retry switch is off by default and explains that network/transient provider
-  failures keep retrying until success; Stop still cancels the turn and the
-  setting may continue API usage while enabled. Link open destination uses the Work panel browser by default
+  the checklist progress reminder switch, and the large text paste threshold.
+  The retry switch is off by default and explains that network/transient
+  provider failures keep retrying until success; Stop still cancels the turn
+  and the setting may continue API usage while enabled. The checklist progress
+  reminder is on by default: when the agent goes several steps or minutes
+  without updating its checklist, the next model request quietly reminds it
+  (ADR 0352). Link open destination uses the Work panel browser by default
   and routes chat, transcript, and plugin HTTP(S) clicks to the system
   browser when set to Default OS browser. Plugin/settings clicks that want
   the work panel return to chat first so the dock is visible, without

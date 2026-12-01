@@ -102,6 +102,7 @@ vi.mock("./runtime.js", () => ({
     setCompactionSettings() {}
     setInfiniteProviderRetry() {}
     setFastMode() {}
+    setTodoProgressReminder() {}
     setMode() {}
     async dispose() {}
 

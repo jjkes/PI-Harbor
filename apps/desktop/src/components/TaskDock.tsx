@@ -4,11 +4,12 @@ import type { SessionTodo } from "@pi-harbor/shared";
 import type { BackgroundTaskOutput, BackgroundTaskSummary } from "../lib/api";
 import { Button } from "./ui";
 import { IconChevronDown, IconChevronUp } from "./icons";
-import { TodoPanel, todoProgress } from "./TodoDock";
+import { TodoPanel, TodoSpinner, todoCurrentClass, todoProgress, todoUpdatedTitle } from "./TodoDock";
 import { useAppStore } from "../stores/app-store";
 import { useBackgroundTasks } from "../features/chat/background-tasks/useBackgroundTasks";
 import { useDockView } from "../features/chat/background-tasks/useDockView";
 import { useSessionTodosRecovery } from "../features/chat/todos/useSessionTodosRecovery";
+import { useTodoLive, useTodoTransitions } from "../features/chat/todos/useTodoMotion";
 import { SubagentDockPanel } from "../features/chat/subagent-dock/SubagentDockPanel";
 import { useSessionDelegations } from "../features/chat/subagent-dock/useSessionDelegations";
 import { useRetiredRounds } from "../features/chat/subagent-dock/retired-rounds-store";
@@ -49,7 +50,7 @@ export function TaskDock({
   /** False for a session that cannot use local tools: no checklist, no background tasks. */
   localTools?: boolean;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const snapshot = useAppStore((state) => state.sessionTodos[sessionId]);
   const checkpoint = useAppStore((state) => state.planCheckpoints[sessionId]);
   const session = useAppStore((state) => state.sessions.find((item) => item.id === sessionId));
@@ -133,6 +134,12 @@ export function TaskDock({
     subagents: liveDelegations.nodes,
     teamEnabled,
   });
+  // The checklist is on screen only while the container is open on its tab:
+  // the working step spins in its row then and in the header otherwise, so
+  // one spinner shows at a time (ADR 0352).
+  const todoListVisible = hasTodo && !collapsed && activeTab === "todo";
+  const todoLive = useTodoLive(sessionId);
+  const todoMarks = useTodoTransitions(sessionId, localTools ? snapshot : undefined, todoListVisible);
 
   // The task side is the rows its panel lists, so registry history, a row past
   // its post-exit grace window and a removed row keep no tab, header count or
@@ -172,6 +179,10 @@ export function TaskDock({
       ? subagentHeaderText
       : t("backgroundTasks.headerCount", { count: tasks.length });
   const liveCount = subagentHeader ? runningSubagents : running;
+  const headerSpins = todoLive && !todoListVisible && progress?.current !== undefined;
+  // Hovering the checklist progress names when the checklist last changed.
+  const updatedTitle =
+    progress && snapshot ? todoUpdatedTitle(snapshot.updatedAt, i18n.language, t) : undefined;
 
   return (
     <div className={`dock${collapsed ? "" : " is-expanded"}`}>
@@ -190,13 +201,16 @@ export function TaskDock({
           onClick={() => setCollapsed(!collapsed)}
         >
           <span className="dock-header-symbol" aria-hidden>
-            {progress ? progress.symbol : "\u25d0"}
+            {headerSpins ? <TodoSpinner /> : progress ? progress.symbol : "\u25d0"}
           </span>
           <span className="dock-header-copy">
-            <span className="dock-header-text">{headerText}</span>
+            <span className="dock-header-text" title={updatedTitle}>
+              {headerText}
+            </span>
             {progress?.current ? (
               <span
-                className={`dock-header-current${collapsed ? " todo-dock-shimmer" : ""}`}
+                key={progress.current.content}
+                className={todoCurrentClass("dock-header-current", todoLive, todoMarks.current)}
                 title={progress.current.content}
               >
                 {progress.current.content}
@@ -315,7 +329,9 @@ export function TaskDock({
             <TodoPanel
               todos={todos}
               listId={`${panelId}-todo`}
-              interactive={!collapsed && tab === "todo"}
+              interactive={todoListVisible}
+              live={todoLive}
+              entering={todoMarks.rows}
             />
           ) : null}
           {hasTasks ? (

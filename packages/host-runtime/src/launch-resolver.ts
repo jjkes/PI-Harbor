@@ -376,6 +376,8 @@ export function createHeadlessLaunchResolver(options: HeadlessLaunchResolverOpti
         ...(overrides.turnId ? { turnId: overrides.turnId } : {}),
         thinkingLevel,
         infiniteProviderRetry: settings.infiniteProviderRetry === true,
+        // Absent means on; only an explicit false turns the reminder off (ADR 0352).
+        todoProgressReminderEnabled: settings.todoProgressReminderEnabled !== false,
         commandShell,
         scratchDir: join(dataDir, "scratch", sessionId),
         attachmentsDir: join(dataDir, "attachments"),

@@ -16,6 +16,7 @@ import ts from "typescript";
 import { catalogs } from "@pi-harbor/i18n";
 import { formatSessionLink, isRenderableAttachment } from "@pi-harbor/shared";
 import { splitChatText } from "../src/lib/chat-links.ts";
+import { formatTimestamp } from "../src/lib/format-timestamp.ts";
 import { getExtraMessageAttachments } from "../src/features/chat/transcript/extra-attachments.ts";
 import { isRemoteSession, safeSessionSummary, sessionAllows } from "../src/lib/remote-session-safety.ts";
 import { joinDebateInstruction, splitDebateInstruction } from "../src/features/plan-debate/debate-instruction.ts";
@@ -80,6 +81,8 @@ const shared = load(new URL("../src/features/chat/transcript/shared.tsx", import
   // The usage capsule has its own render contract; this fixture only proves
   // the session-chip graph still loads and renders.
   "./TurnUsageCapsule": { TurnUsageCapsule: () => null },
+  // The real timestamp rule, shared with the checklist's hover copy.
+  "../../../lib/format-timestamp": { formatTimestamp },
   "../../../hooks/use-preview-target": {
     useOpenChatFileRef: () => () => {},
     useOpenPreviewTarget: () => undefined,

@@ -8376,3 +8376,41 @@ must keep splitting are covered by `markdown-blocks.test.mjs`.
   locales) plus the style-token gate. See ADR 0349 (Amendment),
   `04-ux/08-component-spec.md` §4.4 and §9.10, and
   `04-ux/07-ui-design-system.md`'s surface table.
+
+## 2026-12-01 — Checklist motion follows the run, and a stale checklist gets one hidden reminder (D684)
+
+- The TodoDock's working step spins in its glyph slot only while the session's
+  Agent turn runs (`runningSessions[sessionId]` with session mode `agent`). The
+  row carries the spinner while the checklist panel is on screen and the header
+  carries it otherwise, so one step never spins twice. A step left
+  `in_progress` after its turn shows a still bullet labelled
+  `chat.todo.inProgressIdle`. The 2.6 s text sweep is gone.
+- A newer snapshot revision plays one 200 ms entrance on the rows it moved into
+  `completed` or `in_progress`, paired by content, and on the header's current
+  step; nothing replays when the list is hidden and shown again. Hovering the
+  header names the last update (`chat.todo.updatedAt`). Reduced motion shows a
+  still dot and no entrances.
+- The Agent prompt and the `TodoWrite` description ask for an update the moment
+  a step starts or is verified. `TodoWrite` joins the parallel execution specs;
+  a batch with two or more `TodoWrite` calls runs sequentially, so the last
+  write commits last.
+- The runtime remembers the last committed checklist. After 8 tool batches, or
+  3 minutes and 2 batches, without a committed write while items are open, the
+  next provider request carries one hidden `todo_progress` system section. The
+  following request revokes it with `null`; compaction checkpoints and
+  side-question snapshots drop it. It never follows the user's own message, is
+  limited to Agent mode, and stops for the run after two reminders that brought
+  no write. A reminder counts only once the request that carried it succeeds;
+  when the runtime retries a failed response, the retry carries it again. A
+  failed `TodoWrite` makes the runtime forget the list.
+- `todoProgressReminderEnabled` is on unless explicitly `false`. host-core,
+  Electron Main, and the renderer reject a non-boolean; config sync carries it;
+  both sidecar launch paths pass it; a reused runtime applies it through a
+  setter from its next provider request.
+- No database, host RPC method, IPC channel, or plugin contract change. Covered
+  by `todo-transitions.test.mjs`, `todo-dock-live.test.mjs`,
+  `todo-dock-rendering.test.mjs`, `todo-progress-reminder.test.ts`,
+  `tool-execution-policy.test.ts`, `runtime-todos.test.ts`, the
+  `system-transcript` tests, the settings tests, and the host-core settings and
+  config sync tests. See ADR 0352, `04-ux/08-component-spec.md` §11.3a, and
+  `03-runtime/03-tools-and-permissions.md`.

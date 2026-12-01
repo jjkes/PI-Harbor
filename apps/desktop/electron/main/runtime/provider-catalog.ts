@@ -177,6 +177,8 @@ export function createProviderCatalogRuntime({
         .keepAwakeWhileRunning === true,
       scheduledTasksEnabled: (value as T & { scheduledTasksEnabled?: unknown })
         .scheduledTasksEnabled !== false,
+      todoProgressReminderEnabled: (value as T & { todoProgressReminderEnabled?: unknown })
+        .todoProgressReminderEnabled !== false,
       jevEnabled: (value as T & { jevEnabled?: unknown }).jevEnabled === true,
       transcriptDisplayMode:
         (value as T & { transcriptDisplayMode?: unknown }).transcriptDisplayMode === "flat" ||
@@ -200,6 +202,7 @@ export function createProviderCatalogRuntime({
       infiniteProviderRetry?: unknown;
       keepAwakeWhileRunning?: unknown;
       scheduledTasksEnabled?: unknown;
+      todoProgressReminderEnabled?: unknown;
       jevEnabled?: unknown;
       updatePreference?: unknown;
       lastNotifiedUpdateVersion?: unknown;
@@ -237,6 +240,14 @@ export function createProviderCatalogRuntime({
       typeof value.scheduledTasksEnabled !== "boolean"
     ) {
       throw Object.assign(new Error("scheduledTasksEnabled is invalid"), {
+        errorCode: ErrorCodes.INVALID_PARAMS,
+      });
+    }
+    if (
+      Object.prototype.hasOwnProperty.call(value, "todoProgressReminderEnabled") &&
+      typeof value.todoProgressReminderEnabled !== "boolean"
+    ) {
+      throw Object.assign(new Error("todoProgressReminderEnabled is invalid"), {
         errorCode: ErrorCodes.INVALID_PARAMS,
       });
     }

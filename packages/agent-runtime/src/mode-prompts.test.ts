@@ -56,5 +56,8 @@ describe("mode-specific system prompts", () => {
     expect(prompt).toContain("operating in Agent mode");
     expect(prompt).not.toContain("Do not use Write, Edit");
     expect(prompt).not.toContain("SubmitGoal");
+    // The checklist is watched live (ADR 0352), so steps update as they start and finish.
+    expect(prompt).toContain("the user watches it live");
+    expect(prompt).toContain("in the same response as your next tool call");
   });
 });

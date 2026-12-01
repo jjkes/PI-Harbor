@@ -16,6 +16,7 @@ test("settings read-modify-write preserves disabled retry and unrelated preferen
       { infiniteProviderRetry: false },
       { infiniteProviderRetry: true },
       { keepCommandsExpanded: false },
+      { todoProgressReminderEnabled: false },
     ]) {
       const original = { defaultMode: "agent", theme: "light", ...stored };
       const received = structuredClone(main.normalizeSettings(original));
@@ -28,6 +29,10 @@ test("settings read-modify-write preserves disabled retry and unrelated preferen
       assert.equal(
         persisted.keepCommandsExpanded,
         stored.keepCommandsExpanded !== false,
+      );
+      assert.equal(
+        persisted.todoProgressReminderEnabled,
+        stored.todoProgressReminderEnabled !== false,
       );
       assert.equal(persisted.theme, "light");
       assert.deepEqual(persisted.imageGeneration, edited.imageGeneration);
@@ -43,6 +48,20 @@ test("invalid retry writes stay rejected at both boundaries", () => {
     const settings = { infiniteProviderRetry: value };
     assert.throws(() => renderer.validateSettingsWrite(settings), /infiniteProviderRetry is invalid/);
     assert.throws(() => main.validateSettingsWrite(settings), /infiniteProviderRetry is invalid/);
+  }
+});
+
+test("checklist reminder writes stay boolean at both boundaries", () => {
+  for (const value of [undefined, null, "yes", 0, {}]) {
+    const settings = { todoProgressReminderEnabled: value };
+    assert.throws(
+      () => renderer.validateSettingsWrite(settings),
+      /todoProgressReminderEnabled is invalid/,
+    );
+    assert.throws(
+      () => main.validateSettingsWrite(settings),
+      /todoProgressReminderEnabled is invalid/,
+    );
   }
 });
 

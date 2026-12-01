@@ -9915,8 +9915,11 @@ describe("DesktopAgentRuntime subagents", () => {
     const catalog = (runtime as any).toolCatalog as Map<string, any>;
 
     expect(catalog.get("Task").executionMode).toBe("parallel");
+    // TodoWrite only replaces the session checklist through the host, so it may
+    // share a parallel batch (ADR 0352); a batch with two of them stays ordered.
+    expect(catalog.get("TodoWrite").executionMode).toBe("parallel");
     for (const [name, tool] of catalog) {
-      if (["Task", "Read", "Glob", "Grep"].includes(name)) {
+      if (["Task", "Read", "Glob", "Grep", "TodoWrite"].includes(name)) {
         expect(tool.executionMode).toBe("parallel");
         continue;
       }

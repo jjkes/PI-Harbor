@@ -11389,8 +11389,9 @@ must keep splitting are covered by `markdown-blocks.test.mjs`.
   snapshot. Invalid or unauthorized writes do not mutate or emit. TodoDock
   renders plain text, separates collapsed progress from the current item,
   uses glyph status marks in a flat expanded list, does not take focus,
-  strikes through completed task text, sweeps a light band across the working
-  step's text only (the header line while collapsed, its row while expanded),
+  strikes through completed task text, spins the working step's glyph only
+  while its Agent turn runs (the header while the list is hidden, its row while
+  shown) and leaves a still bullet labelled not running after the turn,
   resets expansion on session changes,
   lists every ordered row with the dock's
   own list as the scrollport, and keeps a collapsed dock to its header height,
@@ -11398,7 +11399,7 @@ must keep splitting are covered by `markdown-blocks.test.mjs`.
   RACP v1 has no Todo snapshot operation.
 - **Specs**: `03-runtime/03-tools-and-permissions.md`,
   `03-runtime/04-data-storage.md`, `03-runtime/06-host-rpc-protocol.md`,
-  `04-ux/08-component-spec.md`, ADR 0312.
+  `04-ux/08-component-spec.md`, ADR 0312, ADR 0352.
 - **Acceptance**: C / E / F / Quality / Security.
 - **Milestone**: M6+.
 - **Automation**: `pnpm test:e2e:todos` exercises the isolated Electron

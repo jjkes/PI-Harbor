@@ -664,6 +664,8 @@ export const de = {
       "updating": "Checkliste wird aktualisiert",
       "expand": "Checkliste ausklappen",
       "collapse": "Checkliste einklappen",
+      "inProgressIdle": "In Bearbeitung (läuft nicht)",
+      "updatedAt": "Aktualisiert {{time}}",
       "status": { "pending": "Offen", "in_progress": "In Bearbeitung", "completed": "Erledigt", "cancelled": "Abgebrochen" }
     },
     "queuedPrompts": "Nachrichten in der Warteschlange",
@@ -1863,6 +1865,8 @@ sklm: {
     "noResults": "Keine passenden Einstellungen",
     "enterToSend": "Zum Senden eingeben",
     "enterToSendDesc": "Aus: Zum Senden ⌘/Strg+Eingabe drücken.",
+    "todoProgressReminder": "Fortschrittserinnerungen für die Checkliste",
+    "todoProgressReminderDesc": "Wenn der Agent seine Checkliste mehrere Schritte oder einige Minuten lang nicht aktualisiert hat, wird er bei der nächsten Modellanfrage still daran erinnert. Die laufende Aufgabe wird nicht unterbrochen, und in der Unterhaltung erscheint nichts.",
     "infiniteProviderRetry": "Bis zum Erfolg wiederholen",
     "infiniteProviderRetryDesc": "Netzwerk- und vorübergehende Anbieterfehler werden bis zum Erfolg wiederholt. Du kannst den Lauf weiterhin stoppen; der API-Verbrauch kann fortlaufen.",
     "smoothStreaming": "Sanftes Streaming",

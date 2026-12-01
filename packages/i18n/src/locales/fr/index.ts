@@ -664,6 +664,8 @@ export const fr = {
       "updating": "Mise à jour de la liste",
       "expand": "Développer la liste de tâches",
       "collapse": "Réduire la liste de tâches",
+      "inProgressIdle": "En cours (pas en exécution)",
+      "updatedAt": "Dernière mise à jour : {{time}}",
       "status": { "pending": "En attente", "in_progress": "En cours", "completed": "Terminée", "cancelled": "Annulée" }
     },
     "queuedPrompts": "Messages en file d'attente",
@@ -1863,6 +1865,8 @@ sklm: {
     "noResults": "Aucun paramètre correspondant",
     "enterToSend": "Entrez pour envoyer",
     "enterToSendDesc": "Désactivé : appuyez sur ⌘/Ctrl+Entrée pour envoyer.",
+    "todoProgressReminder": "Rappels de progression de la liste",
+    "todoProgressReminderDesc": "Si l’agent n’a pas mis à jour sa liste de tâches depuis plusieurs étapes ou minutes, il reçoit un rappel discret lors de la prochaine requête au modèle. La tâche en cours n’est pas interrompue et rien n’apparaît dans la conversation.",
     "infiniteProviderRetry": "Réessayer jusqu’à réussite",
     "infiniteProviderRetryDesc": "Réessaie les erreurs réseau et temporaires jusqu’à la réussite. Vous pouvez toujours arrêter le tour ; la consommation d’API peut continuer.",
     "smoothStreaming": "Streaming fluide",

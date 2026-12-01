@@ -6,7 +6,7 @@ import {
 import { DESKTOP_AGENT_IDENTITY } from "./agent-identity.js";
 import { resolveMcpToolSelection } from "./mcp-tool-selection.js";
 import { BatchPlanner, withBatchTurn } from "./batch-planner.js";
-import { TOOL_EXECUTION_SPECS, resolveBatchExecutionMode, toolExecutionMode, withDynamicTaskExecutionMode } from "./tool-execution-policy.js";
+import { TOOL_EXECUTION_SPECS, resolveBatchExecutionMode, toolExecutionMode, withDynamicBatchExecutionMode } from "./tool-execution-policy.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { TOOL_ACTIVATION_SECTION, toolDeclarationPolicy, toolActivationSection, restoredToolActivation, syncToolActivation, type ToolDeclarationPolicy } from "./fixed-tool-declarations.js";
 import { SystemTranscriptJournal } from "./system-transcript-journal.js";
@@ -18,6 +18,15 @@ import { readLocalRequestErrorDetails } from "./local-request-errors.js";
 import { isValidToolCall, recoverMalformedToolCalls } from "./tool-call-recovery.js";
 import { imageGenerationDescription, imageGenerationParameters } from "./image-generation/tool.js";
 import { todoWriteDescription, todoWriteParameters } from "./todo-tool.js";
+import {
+  confirmTodoReminder,
+  createTodoReminderState,
+  decideTodoReminder,
+  observeTodoBatch,
+  observeTodoToolCall,
+  startTodoReminderRun,
+  type TodoReminderState,
+} from "./todo-progress-reminder.js";
 import {
   PLAN_DEBATE_TOOL_NAME,
   planDebateDescription,
@@ -223,6 +232,7 @@ import {
   rebuildSystemTranscript,
   replaceSystemPrompt,
   systemPromptContent,
+  withTodoProgressNote,
 } from "./system-transcript.js";
 import {
   dedupeToolCallMessages,
@@ -948,6 +958,11 @@ export type AgentRuntimeOptions = {
    * session `/fast` switch and the model binding's opt-in (ADR 0334).
    */
   fastMode?: boolean;
+  /**
+   * Silent checklist progress reminder (ADR 0352). Omitted means on; only an
+   * explicit `false` turns it off.
+   */
+  todoProgressReminderEnabled?: boolean;
   /** TypeSafe Jev credential, resolved by Electron main only when enabled. */
   jevApiKey?: string;
   systemPrompt?: string;
@@ -1911,6 +1926,9 @@ export class DesktopAgentRuntime {
   /** Opt-in mode removes only the retry-count ceiling; abort and backoff stay intact. */
   private infiniteProviderRetry = false;
   private fastMode = false;
+  /** Silent checklist progress reminder (ADR 0352): its switch and tracker. */
+  private todoReminderEnabled = true;
+  private todoReminder: TodoReminderState = createTodoReminderState(Date.now());
   private jevApiKey?: string;
   private activeProviderRetryAttempt = 0;
   private providerRetryInProgress = false;
@@ -2022,6 +2040,7 @@ export class DesktopAgentRuntime {
     this.thinkingLevel = clampThinkingLevel(opts.provider, opts.thinkingLevel);
     this.infiniteProviderRetry = opts.infiniteProviderRetry === true;
     this.fastMode = opts.fastMode === true;
+    this.todoReminderEnabled = opts.todoProgressReminderEnabled !== false;
     this.jevApiKey = opts.jevApiKey;
     this.host = opts.host;
     this.batchPlanner = new BatchPlanner(this.host, this.sessionId);
@@ -2241,7 +2260,9 @@ export class DesktopAgentRuntime {
       prepareRequest: ({ context }) => this.prepareToolDeclarations(context),
       // Extensions see every provider request, including the first one of a
       // run, which `prepareNextTurn` never reaches (spec 16 §6, issue #1838).
-      transformContext: (messages) => this.extensionContext(messages),
+      // The checklist reminder rides the same seam, ahead of the extensions,
+      // so they see the request that is actually sent (ADR 0352).
+      transformContext: (messages) => this.extensionContext(this.withTodoProgressReminder(messages)),
       prepareNextTurnWithContext: (context, signal) =>
         this.prepareNextTurn(context, signal),
       afterToolCall: async (context) => this.afterToolCall(context),
@@ -2304,6 +2325,28 @@ export class DesktopAgentRuntime {
   setFastMode(enabled: boolean): void {
     if (this.disposed) throw new Error("runtime disposed");
     this.fastMode = enabled;
+  }
+
+  /** Turn the silent checklist reminder on or off from the next provider request. */
+  setTodoProgressReminder(enabled: boolean): void {
+    if (this.disposed) throw new Error("runtime disposed");
+    this.todoReminderEnabled = enabled;
+  }
+
+  /**
+   * Attach the silent checklist note when it is due, or revoke one an earlier
+   * request left in the folded system state (ADR 0352). Revocation depends on
+   * neither the switch nor the mode, so a note never outlives its request.
+   */
+  private withTodoProgressReminder(messages: AgentMessage[]): AgentMessage[] {
+    const decision = decideTodoReminder(this.todoReminder, {
+      enabled: this.todoReminderEnabled,
+      agentMode: this.mode === "agent",
+      messages,
+      now: Date.now(),
+    });
+    this.todoReminder = decision.state;
+    return withTodoProgressNote(messages, decision.note);
   }
 
   /** Refresh catalog instructions without changing the running session owner. */
@@ -2549,6 +2592,15 @@ export class DesktopAgentRuntime {
     context: AfterToolCallContext,
   ): Promise<AfterToolCallResult | undefined> {
     const own = this.resolveOwnToolOutcome(context);
+    // The tracker records the arguments of a write the host accepted and
+    // forgets the list on any failure. It trusts the host's verdict, not an
+    // extension's later report; `own` is reused because resolving the outcome
+    // again would drop a recorded host failure (ADR 0352).
+    this.todoReminder = observeTodoToolCall(this.todoReminder, {
+      name: context.toolCall.name,
+      args: context.args,
+      failed: context.isError || own?.isError === true,
+    }, Date.now());
     const fromExtensions = await this.extensionToolResult(context, own);
     if (!fromExtensions) return own;
     return { ...(own ?? {}), ...fromExtensions };
@@ -3926,7 +3978,9 @@ export class DesktopAgentRuntime {
       // pi runs a whole batch sequentially when it holds one sequential tool;
       // the batch-level policy also keeps Task mixed with any file tool
       // (Read/Glob/Grep/Write/Edit) sequential; only reads ordered after a
-      // writable Task wait for that delegate to settle.
+      // writable Task wait for that delegate to settle. A batch with two or
+      // more TodoWrite calls runs sequentially too, so the last write commits
+      // last (ADR 0352).
       // The provider-facing schema is settled here too, at the single origin of
       // every tool, so the session agent and a delegated `Task` run send the
       // same declaration (#864).
@@ -3940,7 +3994,7 @@ export class DesktopAgentRuntime {
       );
       // Batch ordering wraps the mode guard: a call the guard rejects must
       // still release the calls ordered behind it in its batch.
-      const catalogTool = withDynamicTaskExecutionMode(
+      const catalogTool = withDynamicBatchExecutionMode(
         builtin && TOOL_EXECUTION_SPECS[tool.name]?.file ? withBatchTurn(guarded, this.batchPlanner) : guarded,
         () => this.agent?.state.messages.at(-1),
       );
@@ -8699,6 +8753,8 @@ export class DesktopAgentRuntime {
     turn: PrepareNextTurnContext,
     _signal?: AbortSignal,
   ): Promise<AgentLoopTurnUpdate> {
+    // A batch that wrote the checklist does not count toward a reminder (ADR 0352).
+    this.todoReminder = observeTodoBatch(this.todoReminder, turn.toolResults?.length ?? 0);
     let context = this.rebuiltAgentContext();
     const budget = this.contextBudget(context.messages);
     const hardLimitReached = budget.tokens >= budget.hardLimit;
@@ -9994,6 +10050,10 @@ export class DesktopAgentRuntime {
           );
           const aborted = stopReason === "aborted" || localError?.causeName === "AbortError";
           const failed = !aborted && (stopReason === "error" || overflow);
+          // The checklist reminder counts only once the request that carried
+          // it succeeds; a retry after a failed response carries it again
+          // (ADR 0352).
+          if (!failed && !aborted) this.todoReminder = confirmTodoReminder(this.todoReminder);
           const errorMessage =
             failed &&
             typeof (event.message as any).errorMessage === "string" &&
@@ -10590,6 +10650,7 @@ export class DesktopAgentRuntime {
     this.gracefulStopRequested = false;
     this.runCancelled = false;
     this.resetRunRecoveryState();
+    this.todoReminder = startTodoReminderRun(this.todoReminder, Date.now());
     this.turnEpoch += 1;
     this.delegations.abortPreviousTurns(this.turnEpoch);
     this.currentAssistant = undefined;
@@ -10714,6 +10775,7 @@ export class DesktopAgentRuntime {
     this.pathInstructionClaims.clear();
     this.pendingUserMessageId = userMessageId;
     this.resetRunRecoveryState();
+    this.todoReminder = startTodoReminderRun(this.todoReminder, Date.now());
     this.autonomousExecution = false;
     const recovered = recoverMalformedToolCalls(this.agent.state.messages);
     if (recovered !== this.agent.state.messages) this.setAgentMessages(recovered);
@@ -11053,7 +11115,8 @@ export class DesktopAgentRuntime {
       mode: this.mode,
       provider: this.provider,
       thinkingLevel: this.thinkingLevel,
-      messages: structuredClone(next.messages),
+      // A side question never inherits a pending checklist note (ADR 0352).
+      messages: structuredClone(withTodoProgressNote(next.messages, undefined)),
       tools: next.tools,
       reasoningReplayIdentity: this.reasoningReplayIdentity(),
       mainTurnRunning: this.getStatus().isRunning,

@@ -3309,14 +3309,19 @@ reasoning-level control.
   chrome. Completed task text is struck through and muted; cancelled rows are
   muted; the in-progress row remains primary and medium-weight. Each status
   symbol has a localized accessible name, and each row renders plain text.
-- The only motion is a light band sweeping across the text of the step that is
-  currently working. It is painted into the text itself
-  (`-webkit-background-clip: text`), so no row changes shape, gains a fill, or
-  reserves space for it. Exactly one string carries it at a time: the collapsed
-  header's current-item line while collapsed, and the in-progress row while
-  expanded. The list stays mounted behind the disclosure, so the collapsed
-  state must not sweep the same text twice. A `prefers-reduced-motion` user
-  gets flat primary ink instead of a frozen band.
+- The working step spins only while its session's Agent turn runs (ADR 0352):
+  a 12px `currentColor` ring with a transparent right edge turns once a second
+  inside the glyph slot, so no row changes shape, gains a fill, or reserves
+  space for it. Exactly one spinner shows at a time: the in-progress row while
+  the checklist panel is on screen, and the header's symbol slot otherwise. A
+  Plan or Goal turn cannot write the checklist and never spins it. A step left
+  in progress after its turn drops its text to secondary ink beside a still
+  bullet whose accessible name is "In progress (not running)". A newer revision that moves a
+  row to completed or in progress plays one 200ms entrance on its glyph, and a
+  new current step fades in on the header line; changes that land while the
+  list is hidden are not replayed. Hovering the header's progress shows the
+  last update time. A `prefers-reduced-motion` user gets a still 6px dot
+  instead of the spinner, and no entrances.
 - Renderer snapshots are keyed by session id. A `todos.changed` event with an
   older or equal revision is ignored. Session activation and host recovery
   re-read the authoritative snapshot, including already cached checklists; a

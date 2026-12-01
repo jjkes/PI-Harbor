@@ -598,6 +598,16 @@ export function SettingsPage() {
                   />
                 </SettingsRow>
                 <SettingsRow
+                  title={t("settings.todoProgressReminder")}
+                  description={t("settings.todoProgressReminderDesc")}
+                >
+                  <SettingsToggle
+                    checked={settings.todoProgressReminderEnabled !== false}
+                    label={t("settings.todoProgressReminder")}
+                    onChange={() => void saveSettings({ todoProgressReminderEnabled: settings.todoProgressReminderEnabled === false })}
+                  />
+                </SettingsRow>
+                <SettingsRow
                   title={t("settings.smoothStreaming")}
                   description={t("settings.smoothStreamingDesc")}
                 >

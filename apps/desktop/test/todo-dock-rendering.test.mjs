@@ -55,7 +55,7 @@ test("TodoDock renders bounded session progress and cancelled state", async () =
     assert.match(html, /class="[^"]*todo-dock-toggle[^"]*"[^>]*aria-label="Expand checklist"/);
     assert.match(html, /aria-expanded="false"/);
     assert.match(html, /aria-controls="[^"]+"/);
-    assert.match(html, /class="todo-dock-header-current todo-dock-shimmer"[^>]*>second<\/span>/);
+    assert.match(html, /class="todo-dock-header-current"[^>]*>second<\/span>/);
     assert.match(html, /class="todo-dock-content" aria-hidden="true"/);
     assert.match(html, /class="todo-dock-content" aria-hidden="true"><div class="todo-dock-clip">/);
     assert.match(html, /extra-0/);
@@ -70,15 +70,41 @@ test("TodoDock renders bounded session progress and cancelled state", async () =
       /<svg(?=[^>]*class="[^"]*lucide-chevron-up")(?=[^>]*width="18")(?=[^>]*height="18")[^>]*>/,
     );
     assert.match(html, /lucide-check/);
-    // The sweep rides the text of the working step only, and only once: while
-    // collapsed it is the header's current-item line, because the list stays
-    // mounted behind the disclosure and would otherwise sweep the same text.
-    assert.equal((html.match(/todo-dock-shimmer/g) ?? []).length, 1, "one shimmer at a time");
-    assert.match(html, /class="todo-dock-header-current todo-dock-shimmer" title="second"/);
+    // Nothing moves while the session is not running: the step left in
+    // progress keeps a still bullet labelled as not running, and neither the
+    // header nor the list holds a spinner.
+    assert.doesNotMatch(html, /todo-dock-shimmer/);
+    assert.doesNotMatch(html, /todo-spinner/);
+    assert.match(html, /class="todo-dock-header-current" title="second"/);
     assert.match(html, /class="todo-dock-row-content" title="second"/);
+    // Hovering the progress names when the checklist last changed.
+    assert.match(html, /class="todo-dock-header-text" title="Updated [^"]+"/);
     // The marker is a glyph, not a bordered box: the completed row keeps the
     // check icon and the working row keeps the bullet, with no extra chrome.
-    assert.match(html, /todo-dock-row-in_progress" role="listitem"><span class="todo-dock-row-symbol" role="img" aria-label="In progress"[^>]*>•<\/span>/);
+    assert.match(html, /todo-dock-row-in_progress is-idle" role="listitem"><span class="todo-dock-row-symbol" role="img" aria-label="In progress \(not running\)"[^>]*>•<\/span>/);
+
+    // A running agent turn spins the working step once: in the header while
+    // the list is closed, because the list stays mounted behind the
+    // disclosure and its row keeps the still bullet.
+    Object.assign(useAppStore.getInitialState(), {
+      runningSessions: { "session-todo-test": true },
+      sessions: [{ id: "session-todo-test", mode: "agent" }],
+    });
+    const running = render();
+    assert.equal((running.match(/class="todo-spinner"/g) ?? []).length, 1, "one spinner at a time");
+    assert.match(
+      running,
+      /<span class="todo-dock-header-symbol" aria-hidden="true"><span class="todo-spinner" aria-hidden="true"><\/span><\/span>/,
+    );
+    assert.match(running, /class="todo-dock-header-current is-live" title="second"/);
+    assert.match(running, /todo-dock-row-in_progress is-live" role="listitem"><span class="todo-dock-row-symbol" role="img" aria-label="In progress"[^>]*>•<\/span>/);
+
+    // A Plan or Goal turn cannot write the checklist, so its step never spins.
+    Object.assign(useAppStore.getInitialState(), {
+      sessions: [{ id: "session-todo-test", mode: "plan" }],
+    });
+    assert.doesNotMatch(render(), /todo-spinner/);
+    Object.assign(useAppStore.getInitialState(), { runningSessions: {}, sessions: [] });
 
     Object.assign(useAppStore.getInitialState(), {
       sessionTodos: {
@@ -120,13 +146,25 @@ test("TodoDock uses a quiet disclosure animation and state surfaces", async () =
   assert.match(css, /\.todo-dock-row-completed\s*\{[\s\S]*?color:\s*var\(--ds-text-muted\);/);
   assert.match(css, /\.todo-dock-row-in_progress\s*\{[\s\S]*?font-weight:/);
   assert.doesNotMatch(css, /\.todo-dock-row(?:-completed|-in_progress)?\s*\{[^}]*background:/);
-  // The shimmer is the only motion and it rides the text itself.
-  assert.match(css, /\.todo-dock-shimmer\s*\{[\s\S]*?background-clip:\s*text;/);
-  assert.match(css, /\.todo-dock-shimmer\s*\{[\s\S]*?background-size:\s*200% 100%;/);
-  assert.match(css, /@keyframes todo-dock-shimmer-sweep\s*\{[\s\S]*?background-position:\s*100% 0;/);
+  // The spinner is the one looping motion (ADR 0352): it rides the glyph
+  // slot, loops within the design system's 1s limit, and becomes a still dot
+  // under reduced motion. The text sweep is gone.
+  assert.doesNotMatch(css, /todo-dock-shimmer/);
   assert.match(
     css,
-    /@media \(prefers-reduced-motion: reduce\)[\s\S]*?\.todo-dock-shimmer\s*\{[\s\S]*?animation:\s*none;[\s\S]*?background-image:\s*none;/,
+    /\.todo-spinner\s*\{[^}]*border-right-color:\s*transparent;[^}]*animation:\s*todo-spin 1s linear infinite;/,
+  );
+  assert.match(css, /@keyframes todo-spin\s*\{[\s\S]*?rotate\(360deg\)/);
+  assert.match(
+    css,
+    /@media \(prefers-reduced-motion: reduce\)[\s\S]*?\.todo-spinner\s*\{\s*width:\s*6px;[^}]*background:\s*currentColor;[^}]*animation:\s*none;/,
+  );
+  // Each entrance plays once per revision and switches directly under
+  // reduced motion.
+  assert.match(css, /@keyframes todo-glyph-in\s*\{[\s\S]*?scale\(0\.6\)/);
+  assert.match(
+    css,
+    /@media \(prefers-reduced-motion: reduce\)[\s\S]*?\.todo-dock-row\.is-entering \.todo-dock-row-symbol,[\s\S]*?animation:\s*none;/,
   );
   // The expanded list is the scrollport (#1319): bounded height, internal
   // scroll, no chaining into the transcript, and reachable from the keyboard.

@@ -21,6 +21,9 @@ import {
   systemTranscriptCheckpoint,
   systemPromptContent,
   removeTrailingAssistantMessages,
+  TODO_PROGRESS_SECTION,
+  todoProgressActive,
+  withTodoProgressNote,
 } from "./system-transcript.js";
 
 const read: Tool = { name: "Read", description: "Read text", parameters: Type.Object({ path: Type.String() }) };
@@ -205,5 +208,33 @@ describe("system transcript helpers", () => {
     expect(requests[0]?.filter((message) => message.role === "system")).toEqual(prefix);
     expect(getCurrentTools(requests[0]!)).toEqual([toToolDeclaration(tool)]);
     expect(agent.state.messages.filter((message) => message.role === "system")).toEqual(prefix);
+  });
+});
+
+describe("checklist progress note (ADR 0352)", () => {
+  const note = "<todo_progress_reminder>stale</todo_progress_reminder>";
+
+  it("attaches the note to one request without rewriting the prefix", () => {
+    const attached = withTodoProgressNote([initial, assistant], note);
+    expect(attached.slice(0, 2)).toEqual([initial, assistant]);
+    expect(attached.at(-1)).toMatchObject({ role: "system", sections: { [TODO_PROGRESS_SECTION]: note } });
+    expect(todoProgressActive(attached)).toBe(true);
+  });
+
+  it("revokes a persisted note by name, as after a restart, and then leaves the request alone", () => {
+    // A rebuilt transcript still folds the persisted note into its system state.
+    const reminder: SystemMessage = {
+      role: "system", content: "", timestamp: 3_000, sections: { [TODO_PROGRESS_SECTION]: note },
+    };
+    const restored: AgentMessage[] = [initial, assistant, reminder];
+    const revoked = withTodoProgressNote(restored, undefined);
+    expect(revoked.slice(0, 3)).toEqual(restored);
+    expect(revoked.at(-1)).toMatchObject({ role: "system", sections: { [TODO_PROGRESS_SECTION]: null } });
+    expect(revoked.at(-1)!.timestamp).toBeGreaterThan(reminder.timestamp);
+    expect(todoProgressActive(revoked)).toBe(false);
+    expect(getCurrentSystemMessage(revoked)?.sections).toEqual(initial.sections);
+    // Nothing is active any more, so later requests go out unchanged.
+    expect(withTodoProgressNote(revoked, undefined)).toBe(revoked);
+    expect(withTodoProgressNote([initial, assistant], undefined)).toEqual([initial, assistant]);
   });
 });

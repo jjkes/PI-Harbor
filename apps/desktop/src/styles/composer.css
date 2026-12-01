@@ -970,41 +970,75 @@
   white-space: nowrap;
 }
 
-/* The one moving part: a light band travelling across the text of the step
-   that is currently running. It is painted into the text itself
-   (`background-clip: text`), so nothing changes shape and no row gains a fill.
-   Geometry that makes it actually loop:
-     · `background-size: 200%` makes the image twice the text width
-     · `background-position` runs 100% → 0%, which keeps the visible window
-       inside the image at every frame (the band never leaves and stalls) and
-       slides the peak from the right edge to the left
-     · both outer stops are equal, so the restart is invisible
-   Both ink stops are `--ds-*` tokens, so light and dark each keep their own
-   contrast and a contributed theme can still move them. */
-.todo-dock-shimmer {
-  color: transparent;
-  background-image: linear-gradient(
-    90deg,
-    var(--ds-text-secondary) 0%,
-    var(--ds-text-secondary) 38%,
-    var(--ds-text-primary) 50%,
-    var(--ds-text-secondary) 62%,
-    var(--ds-text-secondary) 100%
-  );
-  background-size: 200% 100%;
-  background-repeat: no-repeat;
-  -webkit-background-clip: text;
-  background-clip: text;
-  animation: todo-dock-shimmer-sweep 2.6s linear infinite;
+/* The one looping motion: a spinner in the working step's glyph slot, shown
+   only while the session's agent turn runs (ADR 0352). It stays inside the
+   glyph slot, so nothing changes shape and no row gains a fill. The row
+   carries it while the list is on screen and the header otherwise, so one
+   step never spins twice. */
+.todo-spinner {
+  display: block;
+  width: 12px;
+  height: 12px;
+  border: 1.5px solid currentColor;
+  border-right-color: transparent;
+  border-radius: var(--radius-round);
+  animation: todo-spin 1s linear infinite;
 }
 
-@keyframes todo-dock-shimmer-sweep {
-  from {
-    background-position: 100% 0;
-  }
-
+@keyframes todo-spin {
   to {
-    background-position: 0% 0;
+    transform: rotate(360deg);
+  }
+}
+
+/* A running turn lifts the working step's glyph to primary ink; a step left
+   in progress after its turn drops to secondary ink beside a still bullet. */
+.todo-dock-row-in_progress.is-live .todo-dock-row-symbol {
+  color: var(--ds-text-primary);
+}
+
+.todo-dock-row-in_progress.is-idle {
+  color: var(--ds-text-secondary);
+}
+
+.dock-header-current.is-live,
+.todo-dock-header-current.is-live {
+  color: var(--ds-text-secondary);
+}
+
+/* One-shot entrances, played once when a newer revision changes a row or the
+   header's current step in front of the user. Each change has its own
+   keyframes, so a row that changes again on the next revision replays. */
+.todo-dock-row-completed.is-entering .todo-dock-row-symbol {
+  animation: todo-glyph-in var(--motion-duration-normal) var(--motion-ease-out);
+}
+
+.todo-dock-row-in_progress.is-entering .todo-dock-row-symbol {
+  animation: todo-fade-in var(--motion-duration-normal) var(--motion-ease-out);
+}
+
+.dock-header-current.is-entering,
+.todo-dock-header-current.is-entering {
+  animation: todo-current-in var(--motion-duration-normal) var(--motion-ease-out);
+}
+
+@keyframes todo-glyph-in {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+}
+
+@keyframes todo-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes todo-current-in {
+  from {
+    opacity: 0;
+    transform: translateY(2px);
   }
 }
 
@@ -1020,12 +1054,21 @@
     transition: none;
   }
 
-  /* A frozen sweep would strand the text on one gradient stop, so the reduced
-     state drops the band entirely and paints flat primary ink instead. */
-  .todo-dock-shimmer {
+  /* A frozen spinner reads as a broken one, so the reduced state shows a
+     still dot: solid and larger than the bullet a step keeps after its turn,
+     so running and stopped still read apart. Entrances switch directly. */
+  .todo-spinner {
+    width: 6px;
+    height: 6px;
+    border: 0;
+    background: currentColor;
     animation: none;
-    background-image: none;
-    color: var(--ds-text-primary);
+  }
+
+  .todo-dock-row.is-entering .todo-dock-row-symbol,
+  .dock-header-current.is-entering,
+  .todo-dock-header-current.is-entering {
+    animation: none;
   }
 }
 

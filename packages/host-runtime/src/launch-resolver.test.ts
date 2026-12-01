@@ -75,6 +75,7 @@ describe("createHeadlessLaunchResolver", () => {
     expect(launch.sidecarParams.projectMemory).toBe("remember me");
     expect(launch.sidecarParams.commandShell).toMatchObject({ id: "bash" });
     expect(launch.sidecarParams.infiniteProviderRetry).toBe(false);
+    expect(launch.sidecarParams.todoProgressReminderEnabled).toBe(true);
     expect(calls.some((call) => call.method === "providers.getSecret")).toBe(true);
   });
 
@@ -115,6 +116,17 @@ describe("createHeadlessLaunchResolver", () => {
       { defaultMode: "agent", infiniteProviderRetry: true },
     );
     expect(launch.sidecarParams.infiniteProviderRetry).toBe(true);
+  });
+
+  it("keeps the checklist reminder on unless the settings turn it off", async () => {
+    const { host } = hostWith([provider], { p1: "sk-test" });
+    const resolver = createHeadlessLaunchResolver({ getHost: () => host, dataDir: "/data", log: () => undefined });
+    const launch = await resolver.resolve(
+      "s1",
+      { providerId: "p1", modelId: "gpt-a" },
+      { defaultMode: "agent", todoProgressReminderEnabled: false },
+    );
+    expect(launch.sidecarParams.todoProgressReminderEnabled).toBe(false);
   });
 
   it("falls back to the default provider and refuses a provider without a secret", async () => {

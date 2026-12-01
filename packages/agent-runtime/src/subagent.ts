@@ -22,7 +22,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { toolExecutionMode, withDynamicTaskExecutionMode } from "./tool-execution-policy.js";
+import { toolExecutionMode, withDynamicBatchExecutionMode } from "./tool-execution-policy.js";
 import { DESKTOP_AGENT_IDENTITY } from "./agent-identity.js";
 import { initialSystemTranscript, replaceSystemPrompt } from "./system-transcript.js";
 import {
@@ -357,7 +357,7 @@ export class SubagentRun {
         // Preserve the parent's provenance decision; a same-name extension must
         // not inherit the builtin allowlist. Also reject unproven parallel hints.
         tools: opts.tools.map((tool) =>
-          withDynamicTaskExecutionMode(
+          withDynamicBatchExecutionMode(
             {
               ...tool,
               executionMode:

@@ -6,7 +6,7 @@ import { getCurrentTools, type SystemMessage } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { orderSystemRows, readSystemMessage, SystemTranscriptJournal } from "./system-transcript-journal.js";
 import { buildSessionContext } from "./session-context.js";
-import { CONTEXT_BUDGET_SECTION, syncSystemSections, systemTranscriptCheckpoint } from "./system-transcript.js";
+import { CONTEXT_BUDGET_SECTION, TODO_PROGRESS_SECTION, syncSystemSections, systemTranscriptCheckpoint } from "./system-transcript.js";
 
 const tool = { name: "Read", description: "Read", parameters: Type.Object({ path: Type.String() }) };
 const initial: SystemMessage = { role: "system", content: "", sections: { runtime: "Instructions", skills: "First skill" }, toolsAdded: [tool], timestamp: 1 };
@@ -125,6 +125,20 @@ describe("model system journal", () => {
     }]);
     expect(checkpoint?.sections).toEqual(initial.sections);
     expect(checkpoint?.toolsAdded).toEqual(initial.toolsAdded);
+  });
+
+  it("expires a checklist note at compaction, alone or beside a budget reminder (ADR 0352)", () => {
+    const note = "<todo_progress_reminder>stale</todo_progress_reminder>";
+    const both = systemTranscriptCheckpoint([initial, user, {
+      role: "system", content: "", timestamp: 3,
+      sections: { [CONTEXT_BUDGET_SECTION]: "Old window is nearly full", [TODO_PROGRESS_SECTION]: note },
+    }]);
+    expect(both?.sections).toEqual(initial.sections);
+    const alone = systemTranscriptCheckpoint([initial, user, {
+      role: "system", content: "", timestamp: 3, sections: { [TODO_PROGRESS_SECTION]: note },
+    }]);
+    expect(alone?.sections).toEqual(initial.sections);
+    expect(alone?.toolsAdded).toEqual(initial.toolsAdded);
   });
 
   it("recognizes a restored checkpoint with text blocks without adding durable rows", async () => {

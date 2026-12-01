@@ -664,6 +664,8 @@ export const es = {
       "updating": "Actualizando lista",
       "expand": "Expandir lista de tareas",
       "collapse": "Contraer lista de tareas",
+      "inProgressIdle": "En curso (no se está ejecutando)",
+      "updatedAt": "Última actualización: {{time}}",
       "status": { "pending": "Pendiente", "in_progress": "En curso", "completed": "Completada", "cancelled": "Cancelada" }
     },
     "queuedPrompts": "Mensajes en cola",
@@ -1863,6 +1865,8 @@ sklm: {
     "noResults": "No hay configuraciones coincidentes",
     "enterToSend": "Ingresar para enviar",
     "enterToSendDesc": "Desactivado: presione ⌘/Ctrl+Entrar para enviar.",
+    "todoProgressReminder": "Recordatorios de progreso de la lista",
+    "todoProgressReminderDesc": "Si el agente lleva varios pasos o minutos sin actualizar su lista de tareas, se le recuerda de forma discreta en la siguiente solicitud al modelo. La tarea actual no se interrumpe y no aparece nada en la conversación.",
     "infiniteProviderRetry": "Reintentar hasta tener éxito",
     "infiniteProviderRetryDesc": "Reintenta los errores de red y temporales hasta que la solicitud tenga éxito. Puedes detener el turno; el uso de la API puede continuar.",
     "smoothStreaming": "Transmisión suave",

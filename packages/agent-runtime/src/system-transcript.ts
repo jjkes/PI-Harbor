@@ -35,6 +35,16 @@ function currentSystemMessage(messages: readonly AgentMessage[]): SystemMessage 
 /** Desktop-owned sections retain their order ahead of extension sections. */
 export const CONTEXT_BUDGET_SECTION = "context_budget";
 
+/**
+ * The silent checklist reminder (ADR 0352). It lives in one request's current
+ * system state only: the next request revokes it by name, and a compaction
+ * checkpoint drops it like the budget reminder.
+ */
+export const TODO_PROGRESS_SECTION = "todo_progress";
+
+/** Reminders a compaction checkpoint lets expire instead of carrying over. */
+const CHECKPOINT_EXPIRED_SECTIONS: readonly string[] = [CONTEXT_BUDGET_SECTION, TODO_PROGRESS_SECTION];
+
 function desktopSectionNames(sections: Record<string, unknown>): string[] {
   return ["runtime", TOOL_ACTIVATION_SECTION, "skills", ...Object.keys(sections)
     .filter((name) => name.startsWith(SKILL_SECTION_PREFIX))
@@ -62,6 +72,27 @@ export function syncSystemSections(
   }
   if (Object.keys(sections).length === 0) return messages;
   return [...messages, { role: "system", content: "", sections, timestamp: nextSystemTimestamp(messages) }];
+}
+
+/** True while the folded system state still carries the checklist reminder. */
+export function todoProgressActive(messages: readonly AgentMessage[]): boolean {
+  return typeof getCurrentSystemMessage(messages)?.sections?.[TODO_PROGRESS_SECTION] === "string";
+}
+
+/** Append a system-state update that sets one named section, or removes it with `null`. */
+export function appendSystemSection(messages: AgentMessage[], name: string, value: string | null): AgentMessage[] {
+  return [...messages, {
+    role: "system", content: "", sections: { [name]: value }, timestamp: nextSystemTimestamp(messages),
+  }];
+}
+
+/**
+ * Attach the checklist reminder to one request, or revoke the one an earlier
+ * request carried; without either, the messages pass through unchanged.
+ */
+export function withTodoProgressNote(messages: AgentMessage[], note: string | undefined): AgentMessage[] {
+  if (note !== undefined) return appendSystemSection(messages, TODO_PROGRESS_SECTION, note);
+  return todoProgressActive(messages) ? appendSystemSection(messages, TODO_PROGRESS_SECTION, null) : messages;
 }
 
 export function initialSystemTranscript(
@@ -113,9 +144,14 @@ export function systemTranscriptCheckpoint(messages: readonly AgentMessage[]): S
   // Use the journal's durable shape, including extension-provided text blocks.
   const checkpoint: SystemMessage = { ...current, content: contentText(current.content),
     ...(current.toolsAdded ? { toolsAdded: current.toolsAdded.map(toToolDeclaration) } : {}) };
-  if (!checkpoint.sections || !(CONTEXT_BUDGET_SECTION in checkpoint.sections)) return checkpoint;
-  const { [CONTEXT_BUDGET_SECTION]: _expired, ...sections } = checkpoint.sections;
-  return { ...checkpoint, sections };
+  const sections = checkpoint.sections;
+  if (!sections || !CHECKPOINT_EXPIRED_SECTIONS.some((name) => name in sections)) return checkpoint;
+  return {
+    ...checkpoint,
+    sections: Object.fromEntries(
+      Object.entries(sections).filter(([name]) => !CHECKPOINT_EXPIRED_SECTIONS.includes(name)),
+    ),
+  };
 }
 
 /** Recovery discards failed trailing responses even after a prompt cleanup delta. */

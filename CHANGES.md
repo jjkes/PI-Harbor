@@ -7,6 +7,21 @@ LGPL-3.0 section 5(a). Dates are the date the change was committed.
 Fork point: `vastsa/PI-Desktop` @ `1ddfd7203fe58cd970fc6f929218253369706de7`
 (version `0.21.0-beta.7`).
 
+## 2026-12-01 - The checklist shows which step is running and stays current
+
+The session checklist animated its in-progress step whether or not the agent
+was still working, so a step left behind by a stopped or finished turn looked
+the same as one being worked on. The step now spins only while its Agent turn
+runs, a step left behind reads "In progress (not running)", a change plays a
+short entrance, and hovering the header shows when the list last changed.
+
+The list also lagged the work because the model rarely updated it. The Agent
+prompt and the TodoWrite description now ask for an update as each step starts
+and is verified, TodoWrite can share a batch with other tools, and when the
+list goes eight tool steps (or three minutes) without an update the runtime
+adds one hidden reminder to the next model request. The reminder is on by
+default and can be turned off under Settings, Defaults. See ADR 0352.
+
 ## 2026-11-25 - Plan debates stay with their session; remote sessions get a terminal
 
 Plan-debate artifacts were read from the project-wide legacy directory, so a

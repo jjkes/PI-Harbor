@@ -687,6 +687,8 @@ export const en = {
       updating: "Updating checklist",
       expand: "Expand checklist",
       collapse: "Collapse checklist",
+      inProgressIdle: "In progress (not running)",
+      updatedAt: "Updated {{time}}",
       status: {
         pending: "Pending",
         in_progress: "In progress",
@@ -1900,6 +1902,8 @@ sklm: {
     noResults: "No matching settings",
     enterToSend: "Enter to send",
     enterToSendDesc: "Off: press ⌘/Ctrl+Enter to send.",
+    todoProgressReminder: "Checklist progress reminders",
+    todoProgressReminderDesc: "When the agent has not updated its checklist for several steps or minutes, quietly remind it on the next model request. The current task is not interrupted and nothing appears in the conversation.",
     infiniteProviderRetry: "Retry until success",
     infiniteProviderRetryDesc: "Keep retrying network and transient provider failures until the request succeeds. You can still stop the turn; API usage may continue while enabled.",
     smoothStreaming: "Smooth streaming",

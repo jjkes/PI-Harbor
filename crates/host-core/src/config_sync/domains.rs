@@ -43,6 +43,7 @@ pub(crate) const PORTABLE_APPLICATION_FIELDS: &[&str] = &[
     "defaultModelId",
     "defaultMode",
     "infiniteProviderRetry",
+    "todoProgressReminderEnabled",
     "keybindings",
     "linkOpenTarget",
     "contextUsageDisplay",
@@ -637,6 +638,8 @@ mod tests {
         assert!(PORTABLE_APPLICATION_FIELDS.contains(&"transcriptDisplayMode"));
         assert!(PORTABLE_APPLICATION_FIELDS.contains(&"thinkingDisplayMode"));
         assert!(PORTABLE_APPLICATION_FIELDS.contains(&"keepCommandsExpanded"));
+        // The checklist reminder switch travels with the other run defaults.
+        assert!(PORTABLE_APPLICATION_FIELDS.contains(&"todoProgressReminderEnabled"));
         let application = adapter_for(DOMAIN_APPLICATION).expect("application adapter");
         assert!(application.exportable_fields.contains(&"showThinking"));
         assert!(application

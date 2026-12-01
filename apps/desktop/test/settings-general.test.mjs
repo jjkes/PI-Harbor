@@ -141,6 +141,9 @@ test("Basics and AI tabs expose their respective app and AI controls", () => {
   assert.match(aiSource, /CommandShellRow/);
   assert.match(aiSource, /enterToSend: !settings\.enterToSend/);
   assert.match(aiSource, /infiniteProviderRetry: settings\.infiniteProviderRetry !== true/);
+  // The checklist reminder is on unless the user turned it off (ADR 0352).
+  assert.match(aiSource, /checked=\{settings\.todoProgressReminderEnabled !== false\}/);
+  assert.match(aiSource, /todoProgressReminderEnabled: settings\.todoProgressReminderEnabled === false/);
   assert.match(aiSource, /LargePasteThresholdRow/);
   assert.match(aiSource, /ContextUsageDisplayRow/);
   assert.doesNotMatch(aiSource, /PromptEnhancementCard|promptEnhancement/);
@@ -155,6 +158,8 @@ test("Basics and AI tabs expose their respective app and AI controls", () => {
     "settings.contextUsageDisplayUsed",
     "settings.infiniteProviderRetry",
     "settings.infiniteProviderRetryDesc",
+    "settings.todoProgressReminder",
+    "settings.todoProgressReminderDesc",
   ]) {
     assert.match(settingsSearchSource, new RegExp(key.replaceAll(".", "\\.")));
     assert.match(enLocaleSource, new RegExp(`${key.split(".").at(-1)}:`));
@@ -163,6 +168,7 @@ test("Basics and AI tabs expose their respective app and AI controls", () => {
   }
   assert.match(sharedTypesSource, /contextUsageDisplay\?: ContextUsageDisplay/);
   assert.match(sharedTypesSource, /infiniteProviderRetry\?: boolean/);
+  assert.match(sharedTypesSource, /todoProgressReminderEnabled\?: boolean/);
   assert.match(sharedTypesSource, /ContextUsageDisplay = "remaining" \| "used"/);
   assert.match(sharedTypesSource, /chatContentMaxWidth\?: number/);
   assert.match(settingsPageSource, /largePasteThreshold/);

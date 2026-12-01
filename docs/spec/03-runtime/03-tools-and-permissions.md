@@ -17,9 +17,12 @@ used to classify a remote path.
 Task-only fan-out is unchanged. Task mixed with any file tool remains a whole-
 batch sequential boundary. Reads/searches ordered after a writable Task wait
 for the delegate to settle; writes only wait for the Task call to return its
-started notice. Bash, TodoWrite, unknown, plugin and MCP tools keep their
-existing sequential policy. Only the selected builtin executor receives native
-preparation and file-batch bindings; same-name dynamic tools remain sequential.
+started notice. TodoWrite is a parallel candidate because it changes only the
+session checklist through Host; a batch with two or more TodoWrite calls stays
+sequential so the last write lands last (ADR 0352). Bash, unknown, plugin and
+MCP tools keep their existing sequential policy. Only the selected builtin
+executor receives native preparation and file-batch bindings; same-name dynamic
+tools remain sequential.
 
 For an eligible parallel batch, preparation validates arguments and loads path
 instructions in source order, then registers each file call with Host. A record
@@ -129,7 +132,7 @@ Let the agent get things done, but stay under control by default.
 | `Edit` | high | Modify files through line-anchored ops against a verified `tag` ([18](18-line-anchored-edit-contract.md)) |
 | `Bash` | high | Execute commands |
 | `asktool` | low | Ask one or more user questions and return the submitted answers as tool output |
-| `TodoWrite` | low | Replace the current Agent session checklist; host validates and persists the full ordered snapshot |
+| `TodoWrite` | low | Replace the current Agent session checklist; host validates and persists the full ordered snapshot; the runtime may add one hidden progress reminder when the list goes stale (ADR 0352) |
 
 > Names may be fine-tuned during implementation, but semantics stay consistent.
 

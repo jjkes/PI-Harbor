@@ -1,0 +1,618 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>任务列表实时更新 · UI 原型</title>
+<!--
+  任务列表实时更新：静态 UI 原型。
+  设计文档：docs/任务列表实时更新/设计文档.md
+
+  颜色 token 沿用 docs/design/session-progress-report.html 的取值；Dock 专用 token、
+  Dock 头部与清单行样式取自 apps/desktop/src/styles/tokens.css 与
+  apps/desktop/src/styles/composer.css（基线 6faf7a4a2）。面板高度、开关外观为示意值。
+  本文件不是产品代码：实现必须使用真实 CSS token、components/ui.tsx 原语和 i18n key。
+  “减少动态效果”按钮的初始状态跟随系统的 prefers-reduced-motion。
+-->
+<style>
+  :root, :root[data-theme="dark"] {
+    color-scheme: dark;
+    --page-bg: #0f0f0f;
+    --ds-bg-primary: #181818;
+    --ds-bg-composer: color-mix(in oklab, #212121 96%, transparent);
+    --ds-bg-hover: color-mix(in oklab, #fff 6%, transparent);
+    --ds-bg-chip: color-mix(in oklab, #fff 6%, transparent);
+    --ds-bg-dock-raised: transparent;
+    --ds-text-primary: #ffffff;
+    --ds-text-secondary: color-mix(in oklab, #fff 70%, transparent);
+    --ds-text-muted: color-mix(in oklab, #fff 52%, transparent);
+    --ds-text-faint: color-mix(in oklab, #fff 38%, transparent);
+    --ds-accent: #ffffff;
+    --ds-border-default: color-mix(in oklab, #fff 8%, transparent);
+    --ds-border-subtle: color-mix(in oklab, #fff 5%, transparent);
+    --ds-success: #40c977;
+    --ds-warning: #ff8549;
+  }
+  :root[data-theme="light"] {
+    color-scheme: light;
+    --page-bg: #ececec;
+    --ds-bg-primary: #ffffff;
+    --ds-bg-composer: #ffffff;
+    --ds-bg-hover: color-mix(in oklab, #1a1c1f 5%, transparent);
+    --ds-bg-chip: color-mix(in oklab, #1a1c1f 4%, transparent);
+    --ds-bg-dock-raised: #ffffff;
+    --ds-text-primary: #1a1c1f;
+    --ds-text-secondary: color-mix(in oklab, #1a1c1f 74%, transparent);
+    --ds-text-muted: #5d5d5d;
+    --ds-text-faint: #afafaf;
+    --ds-accent: #1a1c1f;
+    --ds-border-default: color-mix(in oklab, #1a1c1f 8%, transparent);
+    --ds-border-subtle: color-mix(in oklab, #1a1c1f 5%, transparent);
+    --ds-success: #00a240;
+    --ds-warning: #e25507;
+  }
+  :root {
+    --ds-focus: var(--ds-accent);
+    --radius-sm: 10px; --radius-md: 12px; --radius-full: 9999px; --radius-round: 50%;
+    --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, "PingFang SC",
+      "Microsoft YaHei", sans-serif;
+    --font-mono: ui-monospace, "SFMono-Regular", "SF Mono", Menlo, Consolas, monospace;
+    --text-xs: 11px; --text-sm: 12px; --text-md: 13px; --text-base: 14px; --text-lg: 16px;
+    --font-weight-medium: 500; --leading-none: 1; --leading-body: 1.45;
+    --motion-duration-fast: 150ms; --motion-duration-normal: 200ms;
+    --motion-ease-out: cubic-bezier(.22, 1, .36, 1);
+  }
+
+  /* —— 页面框架 —— */
+  * { box-sizing: border-box; }
+  html { background: var(--page-bg); }
+  body {
+    margin: 0; color: var(--ds-text-primary);
+    font: var(--text-base)/var(--leading-body) var(--font-sans); -webkit-font-smoothing: antialiased;
+  }
+  button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+  button:focus-visible { outline: 2px solid var(--ds-focus); outline-offset: 2px; }
+  code { font-family: var(--font-mono); font-size: .92em; padding: 1px 5px; border-radius: 6px; background: var(--ds-bg-chip); }
+  .page-head {
+    position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 16px;
+    padding: 14px 28px; border-bottom: 1px solid var(--ds-border-subtle);
+    background: color-mix(in oklab, var(--page-bg) 88%, transparent); backdrop-filter: blur(12px);
+  }
+  .page-head h1 { margin: 0; font-size: var(--text-lg); font-weight: 600; }
+  .page-head p { margin: 2px 0 0; color: var(--ds-text-muted); font-size: var(--text-sm); }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
+  .seg { display: inline-flex; padding: 2px; border-radius: var(--radius-full); background: var(--ds-bg-chip); }
+  .seg button, .pill { padding: 4px 12px; border-radius: var(--radius-full); color: var(--ds-text-secondary); font-size: var(--text-sm); }
+  .pill { background: var(--ds-bg-chip); }
+  .seg button[aria-pressed="true"], .pill[aria-pressed="true"] { background: var(--ds-bg-primary); color: var(--ds-text-primary); }
+  main { max-width: 1120px; margin: 0 auto; padding: 8px 28px 64px; }
+  section.block { margin-top: 36px; }
+  section.block > h2 { margin: 0 0 6px; font-size: var(--text-base); font-weight: 600; }
+  .lead { max-width: 820px; margin: 0 0 16px; color: var(--ds-text-secondary); font-size: var(--text-md); }
+  .grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
+  .card { padding: 14px 16px 16px; border: 1px solid var(--ds-border-default); border-radius: var(--radius-md); background: var(--ds-bg-primary); }
+  .card h3 { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 4px; font-size: var(--text-md); font-weight: 600; }
+  .card h3.sub { margin-top: 20px; }
+  .card .note { margin: 0 0 12px; color: var(--ds-text-muted); font-size: var(--text-sm); }
+  .tag { padding: 1px 8px; border-radius: var(--radius-full); background: var(--ds-bg-chip); color: var(--ds-text-secondary); font-size: var(--text-xs); font-weight: 500; }
+  .tag.bad { color: var(--ds-warning); }
+  .tag.good { color: var(--ds-success); }
+  .composer { padding: 10px; border: 1px solid var(--ds-border-subtle); border-radius: var(--radius-md); background: var(--ds-bg-composer); }
+  .composer-input { padding: 6px 8px; color: var(--ds-text-faint); font-size: var(--text-sm); }
+  .stack { display: grid; gap: 8px; }
+
+  /* —— Dock：对照 composer.css 的 .dock / .dock-header / .todo-dock-row —— */
+  .dock { margin-bottom: 8px; overflow: hidden; border: 1px solid var(--ds-border-subtle); border-radius: var(--radius-md); background: var(--ds-bg-dock-raised); }
+  .stack .dock, .demo-docks .dock { margin-bottom: 0; }
+  .dock-header { display: flex; width: 100%; min-width: 0; min-height: 44px; align-items: center; gap: 8px; padding: 4px 8px 4px 6px; }
+  .dock.is-expanded .dock-header { border-bottom: 1px solid var(--ds-border-subtle); }
+  .dock-header-main {
+    display: flex; min-width: 0; flex: 1 1 auto; align-items: center; gap: 10px; padding: 4px 4px 4px 6px;
+    border-radius: var(--radius-sm); text-align: left; transition: background var(--motion-duration-fast) var(--motion-ease-out);
+  }
+  .dock-header-main:hover { background: var(--ds-bg-hover); }
+  .dock-header-main:focus-visible { outline: 2px solid var(--ds-focus); outline-offset: -2px; }
+  .dock-header-symbol { display: grid; flex: 0 0 auto; width: 18px; height: 18px; place-items: center; color: var(--ds-text-secondary); font-size: var(--text-sm); }
+  .dock-header-copy { display: flex; min-width: 0; flex: 1; align-items: center; gap: 10px; }
+  .dock-header-text { flex: 0 0 auto; font-size: var(--text-sm); white-space: nowrap; }
+  .dock-header-current { min-width: 0; flex: 1; overflow: hidden; color: var(--ds-text-muted); font-size: var(--text-sm); text-overflow: ellipsis; white-space: nowrap; }
+  .dock-header-current.is-live { color: var(--ds-text-secondary); }
+  .dock-chevron { display: grid; flex: 0 0 auto; width: 24px; height: 24px; place-items: center; color: var(--ds-text-muted); transition: transform var(--motion-duration-fast) var(--motion-ease-out); }
+  .dock.is-expanded .dock-chevron { transform: rotate(180deg); }
+  .dock-panel { max-height: 188px; overflow-y: auto; padding: 6px 12px 8px; }
+  .todo-dock-row { display: flex; min-width: 0; align-items: center; gap: 10px; min-height: 24px; padding: 4px 2px; color: var(--ds-text-secondary); font-size: var(--text-sm); transition: color var(--motion-duration-fast) var(--motion-ease-out); }
+  .todo-dock-row-symbol { display: inline-flex; flex: 0 0 auto; width: 16px; align-items: center; justify-content: center; color: var(--ds-text-muted); font-size: var(--text-xs); line-height: var(--leading-none); }
+  .todo-dock-row-completed { color: var(--ds-text-muted); }
+  .todo-dock-row-completed .todo-dock-row-content { text-decoration: line-through; }
+  .todo-dock-row-in_progress { color: var(--ds-text-primary); font-weight: var(--font-weight-medium); }
+  .todo-dock-row-in_progress.is-live .todo-dock-row-symbol { color: var(--ds-text-primary); }
+  .todo-dock-row-in_progress.is-idle { color: var(--ds-text-secondary); }
+  .todo-dock-row-cancelled { color: var(--ds-text-muted); opacity: .72; }
+  .todo-dock-row-content { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  /* —— 新增：运行门控的转圈，替换扫光 —— */
+  .todo-spinner {
+    display: inline-block; width: 12px; height: 12px; border: 1.5px solid currentColor;
+    border-right-color: transparent; border-radius: var(--radius-round); animation: todo-spin 1s linear infinite;
+  }
+  @keyframes todo-spin { to { transform: rotate(360deg); } }
+  /* 一次性过渡：只在同一会话收到更大的 revision 时出现 */
+  .is-entering { animation: todo-glyph-in var(--motion-duration-normal) var(--motion-ease-out); }
+  @keyframes todo-glyph-in { from { opacity: 0; transform: scale(.6); } }
+  .dock-header-current.is-entering { animation-name: todo-current-in; }
+  @keyframes todo-current-in { from { opacity: 0; transform: translateY(2px); } }
+
+  /* —— 现状：扫光（composer.css .todo-dock-shimmer），仅用于对比 —— */
+  .todo-dock-shimmer {
+    color: transparent;
+    background-image: linear-gradient(90deg, var(--ds-text-secondary) 0%, var(--ds-text-secondary) 38%,
+      var(--ds-text-primary) 50%, var(--ds-text-secondary) 62%, var(--ds-text-secondary) 100%);
+    background-size: 200% 100%; background-repeat: no-repeat;
+    -webkit-background-clip: text; background-clip: text;
+    animation: todo-dock-shimmer-sweep 2.6s linear infinite;
+  }
+  @keyframes todo-dock-shimmer-sweep { from { background-position: 100% 0; } to { background-position: 0% 0; } }
+
+  /* —— 减少动态效果：转圈变为静态实心点，一次性过渡关闭，扫光改为平涂 —— */
+  .rm .todo-spinner { width: 6px; height: 6px; border: 0; background: currentColor; animation: none; }
+  .rm .is-entering { animation: none; }
+  .rm .todo-dock-shimmer { animation: none; background-image: none; color: var(--ds-text-primary); }
+  .rm .todo-dock-row, .rm .dock-header-main, .rm .dock-chevron { transition: none; }
+
+  /* —— 实时更新演示 —— */
+  .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
+  .btn { padding: 5px 12px; border: 1px solid var(--ds-border-default); border-radius: var(--radius-full); font-size: var(--text-sm); }
+  .btn:hover:not(:disabled) { background: var(--ds-bg-hover); }
+  .btn:disabled { opacity: .45; cursor: default; }
+  .btn[aria-pressed="true"] { background: var(--ds-bg-chip); }
+  .session-chip { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; color: var(--ds-text-secondary); font-size: var(--text-sm); }
+  .session-chip .dot { width: 6px; height: 6px; border-radius: var(--radius-round); background: var(--ds-text-faint); }
+  .session-chip.is-running .dot { background: var(--ds-success); }
+  .demo { display: grid; gap: 16px; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); align-items: start; }
+  @media (max-width: 860px) { .demo { grid-template-columns: 1fr; } }
+  .demo-docks { display: grid; gap: 12px; }
+  .demo-label { margin: 0 0 4px; color: var(--ds-text-muted); font-size: var(--text-xs); }
+  .log { max-height: 300px; margin: 0; padding: 0; overflow: auto; list-style: none; font-size: var(--text-sm); }
+  .log li { display: flex; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--ds-border-subtle); color: var(--ds-text-secondary); }
+  .log time, .log .rev { flex: 0 0 auto; color: var(--ds-text-faint); font-family: var(--font-mono); font-size: var(--text-xs); line-height: 1.8; }
+  .log .rev { color: var(--ds-text-muted); }
+
+  /* —— 设置（外观为示意，实现使用 SettingsRow + SettingsToggle） —— */
+  .settings { max-width: 640px; }
+  .settings-row { display: flex; align-items: center; gap: 16px; padding: 12px 0; border-top: 1px solid var(--ds-border-subtle); }
+  .settings h3 + .settings-row { border-top: 0; }
+  .settings-copy { min-width: 0; flex: 1; }
+  .settings-title { display: flex; align-items: center; gap: 8px; font-size: var(--text-md); }
+  .settings-desc { margin-top: 2px; color: var(--ds-text-muted); font-size: var(--text-sm); }
+  .switch { position: relative; flex: 0 0 auto; width: 32px; height: 18px; border: 1px solid var(--ds-border-default); border-radius: var(--radius-full); background: var(--ds-bg-chip); }
+  .switch::after {
+    content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: var(--radius-round);
+    background: var(--ds-text-secondary); transition: transform var(--motion-duration-fast) var(--motion-ease-out);
+  }
+  .switch[aria-checked="true"] { border-color: transparent; background: var(--ds-text-primary); }
+  .switch[aria-checked="true"]::after { transform: translateX(14px); background: var(--ds-bg-primary); }
+  .settings-status { margin: 10px 0 0; color: var(--ds-text-muted); font-size: var(--text-sm); }
+
+  /* —— 提醒时机 —— */
+  .track { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0 4px; }
+  .b { display: inline-grid; min-width: 30px; height: 26px; padding: 0 6px; place-items: center; border: 1px solid var(--ds-border-default); border-radius: 7px; color: var(--ds-text-secondary); font-family: var(--font-mono); font-size: var(--text-xs); }
+  .b.w { border-color: var(--ds-success); color: var(--ds-success); }
+  .b.wide { min-width: 52px; }
+  .b.long { min-width: 110px; }
+  .r { display: inline-flex; height: 26px; align-items: center; padding: 0 8px; border: 1px dashed var(--ds-warning); border-radius: 7px; color: var(--ds-warning); font-size: var(--text-xs); }
+  .track-end { color: var(--ds-text-muted); font-size: var(--text-xs); }
+  .track-note { margin: 0 0 6px; color: var(--ds-text-muted); font-size: var(--text-sm); }
+  .track-note .b, .track-note .r { margin: 0 2px; vertical-align: middle; }
+  .reqs { display: grid; gap: 6px; margin-top: 8px; font-family: var(--font-mono); font-size: var(--text-xs); }
+  .req { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--ds-text-muted); }
+  .req-name { width: 72px; color: var(--ds-text-secondary); }
+  .msg { padding: 2px 6px; border-radius: 6px; background: var(--ds-bg-chip); }
+  .msg.rem { border: 1px dashed var(--ds-warning); background: none; color: var(--ds-warning); }
+  .msg.rem.past { opacity: .55; }
+  .msg.revoke { border: 1px dashed var(--ds-text-faint); background: none; color: var(--ds-text-muted); }
+  .footnote { margin: 14px 0 0; color: var(--ds-text-faint); font-size: var(--text-xs); }
+</style>
+</head>
+<body>
+<header class="page-head">
+  <div>
+    <h1>任务列表实时更新 · UI 原型</h1>
+    <p>配套设计文档：<code>docs/任务列表实时更新/设计文档.md</code></p>
+  </div>
+  <div class="toolbar">
+    <div class="seg" role="group" aria-label="主题">
+      <button type="button" data-theme-btn="dark" aria-pressed="true">深色</button>
+      <button type="button" data-theme-btn="light" aria-pressed="false">浅色</button>
+    </div>
+    <button type="button" class="pill" id="btn-rm" aria-pressed="false">减少动态效果</button>
+  </div>
+</header>
+
+<main>
+  <section class="block" aria-labelledby="h-cmp">
+    <h2 id="h-cmp">1. 现状与新设计</h2>
+    <p class="lead">清单停在第 3 项。现状下，无论会话是否还在运行，进行中的文字都在扫光，用户分不清 Agent 是在做还是已经停下。新设计只在会话真正运行时转圈，回合结束后转为静态。</p>
+    <div class="grid">
+      <div class="card">
+        <h3>现状 · 会话运行中 <span class="tag">扫光</span></h3>
+        <p class="note">当前任务文字循环扫光，一轮 2.6 秒。</p>
+        <div class="composer"><div data-slot="cmp-old-run"></div><div class="composer-input">输入消息…</div></div>
+      </div>
+      <div class="card">
+        <h3>现状 · 回合已结束 <span class="tag bad">仍在扫光</span></h3>
+        <p class="note">运行已经停止，显示却和上一张完全相同。</p>
+        <div class="composer"><div data-slot="cmp-old-idle"></div><div class="composer-input">输入消息…</div></div>
+      </div>
+      <div class="card">
+        <h3>新设计 · 会话运行中 <span class="tag good">转圈</span></h3>
+        <p class="note">头部符号位转圈，当前任务文字提亮一级。</p>
+        <div class="composer"><div data-slot="cmp-new-run"></div><div class="composer-input">输入消息…</div></div>
+      </div>
+      <div class="card">
+        <h3>新设计 · 回合已结束 <span class="tag">静态</span></h3>
+        <p class="note">不再转圈，头部恢复静态符号，当前任务为弱色；展开后该行显示静态圆点。</p>
+        <div class="composer"><div data-slot="cmp-new-idle"></div><div class="composer-input">输入消息…</div></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="block" aria-labelledby="h-states">
+    <h2 id="h-states">2. 状态一览</h2>
+    <p class="lead">点击头部可展开或收起。同一时刻最多一个转圈：清单面板可见时转圈在进行中的那一行，面板不可见时（折叠，或展开后停在其他标签）转圈在头部符号位。悬停头部进度文字可以看到最近更新时间。</p>
+    <div class="grid">
+      <div class="card">
+        <h3>S1 · 运行中，有进行项</h3>
+        <p class="note">会话正在运行（Agent 模式）。用户最常看到的状态。</p>
+        <div class="stack"><div data-slot="s1-c"></div><div data-slot="s1-e"></div></div>
+      </div>
+      <div class="card">
+        <h3>S2 · 运行中，暂无进行项</h3>
+        <p class="note">刚完成一步、下一步还没标记。头部保持静态 ◐，不显示当前任务；运行状态由对话末尾的实时活动行说明。</p>
+        <div class="stack"><div data-slot="s2-c"></div><div data-slot="s2-e"></div></div>
+      </div>
+      <div class="card">
+        <h3>S3 · 未在运行，仍有进行项</h3>
+        <p class="note">回合被停止、出错，或 Agent 没有收尾。不转圈，当前任务为弱色，行符号为静态 •，悬停显示“进行中（未在运行）”。</p>
+        <div class="stack"><div data-slot="s3-c"></div><div data-slot="s3-e"></div></div>
+      </div>
+      <div class="card">
+        <h3>S4 · 全部完成</h3>
+        <p class="note">与现状一致，头部显示 ✓。</p>
+        <div class="stack"><div data-slot="s4"></div></div>
+      </div>
+      <div class="card">
+        <h3>S5 · 全部取消</h3>
+        <p class="note">与现状一致，头部显示 ⊘ 和“已取消”。</p>
+        <div class="stack"><div data-slot="s5"></div></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="block" aria-labelledby="h-demo">
+    <h2 id="h-demo">3. 实时更新演示</h2>
+    <p class="lead">模拟 Agent 依次调用 TodoWrite。每次写入推送一条 <code>todos.changed</code>，Dock 在同一帧更新：状态变化的那一行播放一次符号入场（✓ 缩放淡入、转圈淡入），头部的当前任务淡入切换。首次渲染、切换会话、展开或收起都不播放。</p>
+    <div class="controls">
+      <button type="button" class="btn" id="btn-step">下一次写入</button>
+      <button type="button" class="btn" id="btn-play" aria-pressed="false">自动播放</button>
+      <button type="button" class="btn" id="btn-run">模拟停止</button>
+      <button type="button" class="btn" id="btn-reset">重置</button>
+      <span class="session-chip is-running" id="session-chip"><span class="dot" aria-hidden="true"></span><span id="session-chip-text">会话运行中</span></span>
+    </div>
+    <div class="demo">
+      <div class="card">
+        <div class="demo-docks">
+          <div><p class="demo-label">折叠</p><div data-slot="demo-c"></div></div>
+          <div><p class="demo-label">展开</p><div data-slot="demo-e"></div></div>
+        </div>
+      </div>
+      <div class="card">
+        <h3>推送记录</h3>
+        <ul class="log" id="demo-log" aria-live="polite"></ul>
+      </div>
+    </div>
+  </section>
+
+  <section class="block" aria-labelledby="h-settings">
+    <h2 id="h-settings">4. 设置开关</h2>
+    <p class="lead">新开关放在“设置 → 默认项”卡片，紧挨“无尽重试”。默认开启；关闭后运行时不再附加提醒，清单显示与转圈不变。改动从下一次发送消息起生效，不影响正在运行的回合。</p>
+    <div class="card settings">
+      <h3>默认项</h3>
+      <div class="settings-row">
+        <div class="settings-copy">
+          <div class="settings-title">无尽重试</div>
+          <div class="settings-desc">网络或临时服务故障会一直重试直到成功。仍可随时停止，但开启后可能持续消耗 API 用量。</div>
+        </div>
+        <button type="button" class="switch" role="switch" aria-checked="false" aria-label="无尽重试"></button>
+      </div>
+      <div class="settings-row">
+        <div class="settings-copy">
+          <div class="settings-title">任务清单进度提醒 <span class="tag good">新增</span></div>
+          <div class="settings-desc">Agent 连续多步或几分钟没有更新任务清单时，在下一次模型请求里静默提醒它同步清单。不打断当前任务，不显示在对话里。</div>
+        </div>
+        <button type="button" class="switch" id="sw-reminder" role="switch" aria-checked="true" aria-label="任务清单进度提醒"></button>
+      </div>
+      <p class="settings-status" id="reminder-status">已开启：清单久未更新时，运行时会在下一次模型请求前静默附加提醒。</p>
+    </div>
+  </section>
+
+  <section class="block" aria-labelledby="h-timing">
+    <h2 id="h-timing">5. 静默提醒的时机（运行时行为，界面不可见）</h2>
+    <p class="lead">提醒只在运行中两次模型请求之间判断，附加在下一次请求的末尾，不打断正在执行的工具，也不显示在对话里。它按现有规则记成一条隐藏的模型 system 行，只对附加它的那一次请求生效，下一次请求就撤销。界面上唯一能看到的结果，是 Agent 随后调用 TodoWrite 带来的那次清单更新。</p>
+    <div class="card">
+      <p class="track-note">图例：<span class="b">1</span>工具批次（一次模型回复及其工具结果）　<span class="b w">写</span>含成功 TodoWrite 的批次　<span class="r">提醒</span>附加在下一次请求末尾的静默提醒</p>
+
+      <h3 class="sub">A · 按步数：距上次写入满 8 个批次</h3>
+      <div class="track" role="img" aria-label="写入后连续 8 个工具批次没有更新清单，下一次请求附加提醒；模型随后调用 TodoWrite，计数清零">
+        <span class="b w">写</span><span class="b">1</span><span class="b">2</span><span class="b">3</span><span class="b">4</span><span class="b">5</span><span class="b">6</span><span class="b">7</span><span class="b">8</span><span class="r">提醒</span><span class="b w">写</span><span class="b">1</span><span class="b">2</span>
+      </div>
+      <p class="track-note">第 8 个批次结束后，下一次请求附加提醒；模型在下一次回复里调用 TodoWrite（可以和下一步工具放在同一批），计数清零。</p>
+
+      <h3 class="sub">B · 按时间：满 3 分钟且至少 2 个批次</h3>
+      <div class="track" role="img" aria-label="写入后第一个批次是 4 分钟的构建，此时只有 1 个批次，不提醒；第 2 个批次后两个条件都满足，下一次请求附加提醒">
+        <span class="b w">写</span><span class="b long">1 · 构建 4 分钟</span><span class="b">2</span><span class="r">提醒</span><span class="b w">写</span>
+      </div>
+      <p class="track-note">长构建结束时只有 1 个批次，清单多半还准确，不提醒；再过一个批次，时间和批次两个条件都满足，下一次请求附加提醒。</p>
+
+      <h3 class="sub">C · 忽略上限：连续 2 次提醒没有换来写入，本次运行不再提醒</h3>
+      <div class="track" role="img" aria-label="第 1 次提醒后模型没有写入；再过 8 个批次出现第 2 次提醒，仍未写入，本次运行不再提醒">
+        <span class="b w">写</span><span class="b wide">1–8</span><span class="r">提醒 1</span><span class="b wide">1–8</span><span class="r">提醒 2</span><span class="b wide">1–8</span><span class="b wide">…</span><span class="track-end">本次运行不再提醒</span>
+      </div>
+      <p class="track-note">模型判断清单已经准确时可以不调用 TodoWrite。连续两次都这样，直到下一次成功写入或新的一次运行开始前不再提醒。</p>
+
+      <h3 class="sub">提醒只对一次请求生效</h3>
+      <div class="reqs" role="img" aria-label="请求 N 的末尾附加提醒；请求 N+1 的末尾追加同名 null，撤销提醒；用户看到的对话里既没有提醒，也没有撤销">
+        <div class="req"><span class="req-name">请求 N</span><span class="msg">…</span><span class="msg">工具结果 · 第 8 批</span><span class="msg rem">system · todo_progress</span></div>
+        <div class="req"><span class="req-name">请求 N+1</span><span class="msg">…</span><span class="msg">工具结果 · 第 8 批</span><span class="msg rem past">旧提醒（原位）</span><span class="msg">回复：TodoWrite + Read</span><span class="msg">工具结果</span><span class="msg revoke">todo_progress: null</span></div>
+        <div class="req"><span class="req-name">用户可见</span><span class="msg">…</span><span class="msg">第 8 批的工具行</span><span class="msg">清单已更新</span><span class="msg">Read</span></div>
+      </div>
+      <p class="track-note">支持对话中途 system 消息的模型，在请求 N+1 里会看到原位的旧提醒，以及末尾的“Removed system prompt section”说明；不支持的模型会把 system 消息合并进开头一条，撤销后的合并结果与提醒出现前相同。两种情况下，用户看到的对话里都没有这些内容。</p>
+      <p class="footnote">数值是运行时的默认常量（设计文档 §7.2），不提供用户设置。</p>
+    </div>
+  </section>
+</main>
+
+<script>
+(() => {
+  "use strict";
+  const STATUS = { pending: "待办", in_progress: "进行中", completed: "已完成", cancelled: "已取消" };
+  const IDLE_LABEL = "进行中（未在运行）";
+  const CHECK = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  const CHEVRON = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  const SPIN = '<span class="todo-spinner" aria-hidden="true"></span>';
+  const $ = (selector) => document.querySelector(selector);
+  const esc = (value) => String(value).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+  const clock = (ms) => new Date(ms).toLocaleTimeString("zh-CN", { hour12: false });
+  const keyOf = (todo, index) => `${index}:${todo.content}`;
+
+  /** Same arithmetic as todoProgress() in TodoDock.tsx. */
+  function progress(todos) {
+    const completed = todos.filter((t) => t.status === "completed").length;
+    const cancelled = todos.filter((t) => t.status === "cancelled").length;
+    const total = todos.length - cancelled;
+    const allCancelled = todos.length > 0 && cancelled === todos.length;
+    const finished = todos.every((t) => t.status === "completed" || t.status === "cancelled");
+    return {
+      label: allCancelled ? STATUS.cancelled : `已完成 ${completed} 个任务（共 ${total} 个）`,
+      symbol: allCancelled ? "\u2298" : finished ? "\u2713" : "\u25d0",
+      current: todos.find((t) => t.status === "in_progress"),
+    };
+  }
+
+  /** Row keys whose status changed between two revisions of the same session. */
+  function changedKeys(prev, next) {
+    const out = new Set();
+    if (!prev) return out;
+    const before = new Map(prev.map((t, i) => [keyOf(t, i), t.status]));
+    next.forEach((t, i) => {
+      const key = keyOf(t, i);
+      if (before.has(key) && before.get(key) !== t.status) out.add(key);
+    });
+    return out;
+  }
+
+  function rowHTML(todo, index, o, changed) {
+    const live = o.running && !o.legacy;
+    const st = todo.status;
+    const modern = st === "in_progress" && !o.legacy;
+    let glyph = "";
+    if (st === "completed") glyph = CHECK;
+    else if (st === "cancelled") glyph = "\u2212";
+    else if (st === "in_progress") glyph = live ? SPIN : "\u2022";
+    const label = modern && !live ? IDLE_LABEL : STATUS[st];
+    const cls = `todo-dock-row todo-dock-row-${st}${modern ? (live ? " is-live" : " is-idle") : ""}`;
+    const enter = changed.has(keyOf(todo, index)) ? " is-entering" : "";
+    const sweep = o.legacy && st === "in_progress" ? " todo-dock-shimmer" : "";
+    return `<div class="${cls}" role="listitem">` +
+      `<span class="todo-dock-row-symbol${enter}" role="img" aria-label="${label}" title="${label}">${glyph}</span>` +
+      `<span class="todo-dock-row-content${sweep}" title="${esc(todo.content)}">${esc(todo.content)}</span></div>`;
+  }
+
+  function dockHTML(o) {
+    const todos = o.todos;
+    const p = progress(todos);
+    const live = o.running && !o.legacy;
+    const cur = p.current;
+    const changed = changedKeys(o.prev, todos);
+    const prevCur = o.prev ? progress(o.prev).current : undefined;
+    const symbol = live && cur && !o.expanded ? SPIN : p.symbol;
+    let curCls = "dock-header-current";
+    if (o.legacy) {
+      if (!o.expanded) curCls += " todo-dock-shimmer";
+    } else {
+      if (live) curCls += " is-live";
+      if (o.prev && cur && (!prevCur || prevCur.content !== cur.content)) curCls += " is-entering";
+    }
+    const fresh = o.legacy ? "" : ` title="最近更新 ${clock(o.updatedAt)}"`;
+    const header =
+      `<div class="dock-header"><button type="button" class="dock-header-main" data-toggle aria-expanded="${o.expanded}" aria-label="${o.expanded ? "收起" : "展开"}${p.label}">` +
+      `<span class="dock-header-symbol" aria-hidden="true">${symbol}</span>` +
+      `<span class="dock-header-copy"><span class="dock-header-text"${fresh}>${p.label}</span>` +
+      (cur ? `<span class="${curCls}" title="${esc(cur.content)}">${esc(cur.content)}</span>` : "") +
+      `</span></button><span class="dock-chevron" aria-hidden="true">${CHEVRON}</span></div>`;
+    const panel = o.expanded
+      ? `<div class="dock-panel" role="list">${todos.map((t, i) => rowHTML(t, i, o, changed)).join("")}</div>`
+      : "";
+    return `<div class="dock${o.expanded ? " is-expanded" : ""}">${header}${panel}</div>`;
+  }
+
+  // —— 静态示例 ——
+  const NAMES = ["梳理 TodoDock 数据流", "实现运行门控的转圈", "加入静默进度提醒", "补充渲染端交互测试", "更新规范与 ADR"];
+  const make = (statuses) => statuses.map((status, i) => ({ content: NAMES[i], status }));
+  const MID = make(["completed", "completed", "in_progress", "pending", "pending"]);
+  const GAP = make(["completed", "completed", "pending", "pending", "pending"]);
+  const DONE = make(["completed", "completed", "completed", "completed", "completed"]);
+  const STOPPED = make(["cancelled", "cancelled", "cancelled", "cancelled", "cancelled"]);
+  const AT = new Date(2026, 11, 1, 14, 32, 5).getTime();
+  const slots = {
+    "cmp-old-run": { todos: MID, running: true, legacy: true, expanded: false },
+    "cmp-old-idle": { todos: MID, running: false, legacy: true, expanded: false },
+    "cmp-new-run": { todos: MID, running: true, expanded: false },
+    "cmp-new-idle": { todos: MID, running: false, expanded: false },
+    "s1-c": { todos: MID, running: true, expanded: false },
+    "s1-e": { todos: MID, running: true, expanded: true },
+    "s2-c": { todos: GAP, running: true, expanded: false },
+    "s2-e": { todos: GAP, running: true, expanded: true },
+    "s3-c": { todos: MID, running: false, expanded: false },
+    "s3-e": { todos: MID, running: false, expanded: true },
+    "s4": { todos: DONE, running: false, expanded: true },
+    "s5": { todos: STOPPED, running: false, expanded: false },
+  };
+  Object.values(slots).forEach((o) => { o.updatedAt = AT; o.prev = null; });
+
+  /** Render one slot; transitions play once per revision, never on re-render. */
+  function paint(id) {
+    const host = document.querySelector(`[data-slot="${id}"]`);
+    if (host) host.innerHTML = dockHTML(slots[id]);
+    slots[id].prev = null;
+  }
+
+  // —— 实时更新演示 ——
+  const DEMO_NAMES = ["读取 TodoDock 与 TaskDock", "实现运行门控的转圈", "补充渲染端测试", "运行类型检查与测试"];
+  const SCRIPT = [
+    { s: ["in_progress", "pending", "pending", "pending"], note: "建立清单，第 1 项开始" },
+    { s: ["completed", "in_progress", "pending", "pending"], note: "第 1 项完成，第 2 项开始" },
+    { s: ["completed", "completed", "in_progress", "pending"], note: "第 2 项完成，第 3 项开始" },
+    { s: ["completed", "completed", "completed", "in_progress"], note: "第 3 项完成，第 4 项开始" },
+    { s: ["completed", "completed", "completed", "completed"], note: "全部完成，Agent 给出最终答复" },
+  ];
+  const DEMO_SLOTS = ["demo-c", "demo-e"];
+  const snap = (i) => SCRIPT[i].s.map((status, k) => ({ content: DEMO_NAMES[k], status }));
+  const demo = { step: 0, rev: 1, running: true, timer: 0 };
+  slots["demo-c"] = { todos: snap(0), running: true, expanded: false, prev: null, updatedAt: Date.now() };
+  slots["demo-e"] = { todos: snap(0), running: true, expanded: true, prev: null, updatedAt: Date.now() };
+  const logList = $("#demo-log");
+
+  function log(text, rev) {
+    const li = document.createElement("li");
+    li.innerHTML = `<time>${clock(Date.now())}</time>${rev ? `<span class="rev">r${rev}</span>` : ""}<span>${esc(text)}</span>`;
+    logList.prepend(li);
+  }
+
+  function paintDemo() {
+    DEMO_SLOTS.forEach((id) => { slots[id].running = demo.running; paint(id); });
+    $("#session-chip").classList.toggle("is-running", demo.running);
+    $("#session-chip-text").textContent = demo.running ? "会话运行中" : "会话未在运行";
+    const atEnd = demo.step >= SCRIPT.length - 1;
+    $("#btn-step").disabled = !demo.running || atEnd;
+    $("#btn-play").disabled = !demo.running || atEnd;
+    $("#btn-run").disabled = atEnd;
+    $("#btn-run").textContent = demo.running ? "模拟停止" : "继续运行";
+  }
+
+  function stopAuto() {
+    clearInterval(demo.timer);
+    demo.timer = 0;
+    $("#btn-play").setAttribute("aria-pressed", "false");
+    $("#btn-play").textContent = "自动播放";
+  }
+
+  function startAuto() {
+    if (demo.timer) return;
+    demo.timer = setInterval(advance, 1600);
+    $("#btn-play").setAttribute("aria-pressed", "true");
+    $("#btn-play").textContent = "暂停播放";
+  }
+
+  function advance() {
+    if (!demo.running || demo.step >= SCRIPT.length - 1) return;
+    demo.step += 1;
+    demo.rev += 1;
+    const next = snap(demo.step);
+    DEMO_SLOTS.forEach((id) => {
+      slots[id].prev = slots[id].todos;
+      slots[id].todos = next;
+      slots[id].updatedAt = Date.now();
+    });
+    log(`todos.changed · ${SCRIPT[demo.step].note}`, demo.rev);
+    if (demo.step === SCRIPT.length - 1) {
+      demo.running = false;
+      stopAuto();
+      log("回合结束，清单已全部完成");
+    }
+    paintDemo();
+  }
+
+  $("#btn-step").addEventListener("click", advance);
+  $("#btn-play").addEventListener("click", () => (demo.timer ? stopAuto() : startAuto()));
+  $("#btn-run").addEventListener("click", () => {
+    demo.running = !demo.running;
+    if (demo.running) {
+      log("新的回合开始：进行中的一项恢复转圈");
+    } else {
+      stopAuto();
+      log("用户停止回合：进行中的一项保留，转圈变为静态");
+    }
+    paintDemo();
+  });
+  $("#btn-reset").addEventListener("click", () => {
+    stopAuto();
+    Object.assign(demo, { step: 0, rev: 1, running: true });
+    DEMO_SLOTS.forEach((id) => Object.assign(slots[id], { todos: snap(0), prev: null, updatedAt: Date.now() }));
+    logList.innerHTML = "";
+    log(`todos.changed · ${SCRIPT[0].note}`, 1);
+    paintDemo();
+  });
+
+  // —— 头部展开与收起（不播放过渡） ——
+  document.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-toggle]");
+    const host = button && button.closest("[data-slot]");
+    if (!host) return;
+    const id = host.dataset.slot;
+    slots[id].expanded = !slots[id].expanded;
+    paint(id);
+    const again = host.querySelector("[data-toggle]");
+    if (again) again.focus();
+  });
+
+  // —— 主题与减少动态效果 ——
+  document.querySelectorAll("[data-theme-btn]").forEach((button) => button.addEventListener("click", () => {
+    document.documentElement.dataset.theme = button.dataset.themeBtn;
+    document.querySelectorAll("[data-theme-btn]").forEach((b) => b.setAttribute("aria-pressed", String(b === button)));
+  }));
+  const rmButton = $("#btn-rm");
+  const setReducedMotion = (on) => {
+    document.documentElement.classList.toggle("rm", on);
+    rmButton.setAttribute("aria-pressed", String(on));
+  };
+  setReducedMotion(window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  rmButton.addEventListener("click", () => setReducedMotion(rmButton.getAttribute("aria-pressed") !== "true"));
+
+  // —— 设置开关 ——
+  document.querySelectorAll(".switch").forEach((sw) => sw.addEventListener("click", () => {
+    const on = sw.getAttribute("aria-checked") !== "true";
+    sw.setAttribute("aria-checked", String(on));
+    if (sw.id === "sw-reminder") {
+      $("#reminder-status").textContent = on
+        ? "已开启：清单久未更新时，运行时会在下一次模型请求前静默附加提醒。"
+        : "已关闭：不再附加提醒，清单显示与转圈不变。";
+    }
+  }));
+
+  Object.keys(slots).forEach((id) => paint(id));
+  log(`todos.changed · ${SCRIPT[0].note}`, 1);
+  paintDemo();
+})();
+</script>
+</body>
+</html>
