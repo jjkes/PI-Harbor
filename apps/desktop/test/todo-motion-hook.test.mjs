@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
 
 /*
- * `useTodoTransitions` across renders that commit (ADR 0352).
+ * `useTodoTransitions` across renders that commit (ADR 0355).
  *
  * A static render is always a first mount, so it cannot show what the hook
  * remembers from one render to the next. This drives the production hook with a

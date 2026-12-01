@@ -309,7 +309,7 @@ Settings is a **full-window page** that replaces the app sidebar + main chrome (
   and the setting may continue API usage while enabled. The checklist progress
   reminder is on by default: when the agent goes several steps or minutes
   without updating its checklist, the next model request quietly reminds it
-  (ADR 0352). Link open destination uses the Work panel browser by default
+  (ADR 0355). Link open destination uses the Work panel browser by default
   and routes chat, transcript, and plugin HTTP(S) clicks to the system
   browser when set to Default OS browser. Plugin/settings clicks that want
   the work panel return to chat first so the dock is visible, without

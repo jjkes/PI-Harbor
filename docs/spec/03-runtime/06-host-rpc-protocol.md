@@ -831,7 +831,11 @@ Additive `worktree.*` methods; no protocol version bump. Failures use code
   `workspaceRoot`, so agent-runtime asks for a delegate worktree for it too and
   treats only this code as "run the delegate in the session's own root". Any
   other error fails the subagent, so returning a different code here would
-  silently fail every `Write`/`Edit` delegate of a workspace session.
+  silently fail every `Write`/`Edit` delegate of a workspace session. Both
+  methods reach host-core through the agent sidecar's `host.proxy` gate, so
+  both are listed in `SIDECAR_HOST_PROXY_METHODS` (`packages/shared`); the gate
+  refuses any other method with -32601 before host-core sees it, and that
+  refusal fails the delegate the same way.
 
 ### Project workspaces (ADR 0340)
 

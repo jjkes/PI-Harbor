@@ -176,6 +176,9 @@ import {
   type ProposalKind,
   type SubagentPermission,
   GEN_UI_SKILL_ID,
+  BROWSER_PLAN_SAFE_ACTIONS,
+  BROWSER_ACTIONS,
+  browserActionClass,
 } from "@pi-harbor/shared";
 import { createStreamCoalescer, type StreamCoalescer } from "./stream-coalescer.js";
 import {
@@ -300,6 +303,11 @@ import {
   type SubagentChildrenPort,
   type SubagentToolOutcome,
 } from "./subagent.js";
+import {
+  type SubagentFallbackModel,
+  withCoordinatorFallback,
+} from "./subagent-recovery.js";
+import { PATH_ARG_ALIASES } from "./tool-path-args.js";
 import {
   composeModeSystemPrompt,
   DEFAULT_RUNTIME_SYSTEM_PROMPT,
@@ -959,10 +967,16 @@ export type AgentRuntimeOptions = {
    */
   fastMode?: boolean;
   /**
-   * Silent checklist progress reminder (ADR 0352). Omitted means on; only an
+   * Silent checklist progress reminder (ADR 0355). Omitted means on; only an
    * explicit `false` turns it off.
    */
   todoProgressReminderEnabled?: boolean;
+  /**
+   * Browser approval mode resolved by main (ADR 0353 section 9.2). `manual`
+   * marks every page-mutating action as confirmation-class, so host-core asks
+   * even under Auto; the default keeps today's loopback-only behaviour.
+   */
+  browserApproval?: "manual" | "allowlist" | "auto";
   /** TypeSafe Jev credential, resolved by Electron main only when enabled. */
   jevApiKey?: string;
   systemPrompt?: string;
@@ -1263,22 +1277,10 @@ const MAX_COMMAND_TIMEOUT_SECONDS = 21_600;
 const MAX_ACCEPTED_COMMAND_TIMEOUT = 100_000_000;
 /**
  * Argument names models reach for instead of ours, mapped to the canonical
- * name. Every strong model has `file_path`/`query` burned in from pretraining
- * and sends them regardless of what the schema says, so the schema accepts both
- * spellings and {@link normalizeToolParams} folds the alias away before the
- * host sees the call (D273). Weaker models — issue #454 pinned longcat 2.0 —
- * reach for `filepath` / `filename` / `filePath` / `file` instead; folding
- * those the same way rescues the turn before the model gives up on the tool
- * and silently falls back to Bash.
+ * name and folded away by {@link normalizeToolParams} before the host sees the
+ * call (D273). Strong models send `query` for `Glob` / `Grep` the way they send
+ * `file_path`; the path aliases and why they exist are in `tool-path-args.ts`.
  */
-const PATH_ARG_ALIASES = {
-  file_path: "path",
-  filepath: "path",
-  filePath: "path",
-  filename: "path",
-  fileName: "path",
-  file: "path",
-} as const;
 const TOOL_PARAM_ALIASES: Record<string, Record<string, string>> = {
   Read: { ...PATH_ARG_ALIASES },
   Write: { ...PATH_ARG_ALIASES },
@@ -1661,11 +1663,20 @@ export type DelegateWorktreeSettlement =
   | { result: "notMerged"; reason: string }
   | { result: "kept" };
 
-/** The line appended to a delegate's report about its worktree. */
-export function delegateWorktreeNote(settlement: DelegateWorktreeSettlement, resume: string): string {
+/**
+ * The line appended to a delegate's report about its worktree. `runFailed`
+ * marks a failed Team run whose changes were merged anyway (ADR 0352).
+ */
+export function delegateWorktreeNote(
+  settlement: DelegateWorktreeSettlement,
+  resume: string,
+  runFailed = false,
+): string {
   switch (settlement.result) {
     case "merged":
-      return `Isolated worktree: merged ${settlement.commits} commit(s) into the session workspace.`;
+      return runFailed
+        ? `Isolated worktree: the run failed, but the changes it made before failing were merged into the session workspace (${settlement.commits} commit(s)). Review them, then continue the remaining work from there.`
+        : `Isolated worktree: merged ${settlement.commits} commit(s) into the session workspace.`;
     case "noChanges":
       return "Isolated worktree: no file changes; the worktree was removed.";
     case "conflict":
@@ -1926,9 +1937,10 @@ export class DesktopAgentRuntime {
   /** Opt-in mode removes only the retry-count ceiling; abort and backoff stay intact. */
   private infiniteProviderRetry = false;
   private fastMode = false;
-  /** Silent checklist progress reminder (ADR 0352): its switch and tracker. */
+  /** Silent checklist progress reminder (ADR 0355): its switch and tracker. */
   private todoReminderEnabled = true;
   private todoReminder: TodoReminderState = createTodoReminderState(Date.now());
+  private browserApproval: "manual" | "allowlist" | "auto" = "auto";
   private jevApiKey?: string;
   private activeProviderRetryAttempt = 0;
   private providerRetryInProgress = false;
@@ -2041,6 +2053,7 @@ export class DesktopAgentRuntime {
     this.infiniteProviderRetry = opts.infiniteProviderRetry === true;
     this.fastMode = opts.fastMode === true;
     this.todoReminderEnabled = opts.todoProgressReminderEnabled !== false;
+    this.browserApproval = opts.browserApproval ?? "auto";
     this.jevApiKey = opts.jevApiKey;
     this.host = opts.host;
     this.batchPlanner = new BatchPlanner(this.host, this.sessionId);
@@ -2261,7 +2274,7 @@ export class DesktopAgentRuntime {
       // Extensions see every provider request, including the first one of a
       // run, which `prepareNextTurn` never reaches (spec 16 §6, issue #1838).
       // The checklist reminder rides the same seam, ahead of the extensions,
-      // so they see the request that is actually sent (ADR 0352).
+      // so they see the request that is actually sent (ADR 0355).
       transformContext: (messages) => this.extensionContext(this.withTodoProgressReminder(messages)),
       prepareNextTurnWithContext: (context, signal) =>
         this.prepareNextTurn(context, signal),
@@ -2335,7 +2348,7 @@ export class DesktopAgentRuntime {
 
   /**
    * Attach the silent checklist note when it is due, or revoke one an earlier
-   * request left in the folded system state (ADR 0352). Revocation depends on
+   * request left in the folded system state (ADR 0355). Revocation depends on
    * neither the switch nor the mode, so a note never outlives its request.
    */
   private withTodoProgressReminder(messages: AgentMessage[]): AgentMessage[] {
@@ -2595,7 +2608,7 @@ export class DesktopAgentRuntime {
     // The tracker records the arguments of a write the host accepted and
     // forgets the list on any failure. It trusts the host's verdict, not an
     // extension's later report; `own` is reused because resolving the outcome
-    // again would drop a recorded host failure (ADR 0352).
+    // again would drop a recorded host failure (ADR 0355).
     this.todoReminder = observeTodoToolCall(this.todoReminder, {
       name: context.toolCall.name,
       args: context.args,
@@ -3233,6 +3246,32 @@ export class DesktopAgentRuntime {
       if (toolName === "GenerateImages") return imageGenerationDescription;
       if (scheduledToolDescriptions[toolName]) return scheduledToolDescriptions[toolName];
       switch (toolName) {
+        case "Computer":
+          return (
+            "Drive the desktop through the native computer-use controller (1-4 actions per call, executed in order): " +
+            "screenshot, move, click, drag, scroll, type, keypress, wait, press_element, set_value, focus_element, " +
+            "select_row, list_windows, focus_window, launch_app. Observe before acting, address elements by their " +
+            "snapshot id (press_element/set_value) instead of coordinates when the accessibility tree provides one, " +
+            "and re-observe after each batch. Every action is judged by the controller: sensitive applications, " +
+            "password fields, and consequential actions (submit, purchase, delete, install, sign-in) are refused or " +
+            "need confirmation, and a result with `handoff.userTookOver` means the user took the machine back — stop " +
+            "and wait instead of re-sending the action. The tool is unavailable when the build has no native " +
+            "controller or the OS permissions were not granted; for web pages prefer the Browser tool."
+          );
+        case "Browser":
+          return (
+            "Drive the session's work-panel browser page over CDP. `action` is required and is one of " +
+            `${BROWSER_ACTIONS.join(", ")}. ` +
+            "Call navigate (url, or a workspace-relative path) first when no page is connected; the first page " +
+            "opens its Browser tab automatically. For a workspace HTML file, call BrowserPreview instead so the " +
+            "page live-reloads. Then snapshot for the accessibility tree: every entry carries a stable `eN` uid " +
+            "that stays valid only until the next snapshot, and click/fill/hover address elements by that uid " +
+            "rather than by coordinates. Use back/forward/reload for history, press_key for shortcuts " +
+            "(\"CTRL+ENTER\" or [\"CTRL\",\"C\"]), scroll (optionally at a uid), and wait_for to wait for " +
+            "load, a selector, page text, or a URL fragment before the next snapshot. The page stays usable " +
+            "while its panel is hidden or another session is visible; background actions never take focus, " +
+            "so do not ask the user to open the Browser panel."
+          );
         case "BrowserPreview":
           return "Open an HTML file in PI-Harbor Desktop's built-in browser panel. `path` may be relative to a project folder or this session's scratch directory, or an absolute path inside those roots. No project is required for scratch previews. The preview live-reloads on later edits to the file or its sibling assets, so call once per page.";
         case "Read":
@@ -3297,6 +3336,169 @@ export class DesktopAgentRuntime {
         ),
         limit: Type.Optional(
           Type.Number({ minimum: 1, description: "Maximum lines to return; defaults to 2000." }),
+        ),
+      },
+      Computer: {
+        actions: Type.Array(
+          Type.Object(
+            {
+              type: Type.String({
+                description: "screenshot, move, click, drag, scroll, type, keypress, wait, press_element, set_value, focus_element, select_row, list_windows, focus_window, launch_app.",
+              }),
+            },
+            { additionalProperties: true },
+          ),
+          {
+            minItems: 1,
+            maxItems: 4,
+            description: "Actions executed in order against one observation.",
+          },
+        ),
+        surface: Type.Optional(
+          Type.Union([Type.Literal("app"), Type.Literal("desktop")], {
+            description: "app (default) uses the focused window and its accessibility tree; desktop uses the whole screen.",
+          }),
+        ),
+        displayIndex: Type.Optional(
+          Type.Number({ minimum: 0, description: "Display to act on; defaults to the focused window's display." }),
+        ),
+        windowId: Type.Optional(
+          Type.String({ description: "Pin the target window from a previous observation." }),
+        ),
+        observation: Type.Optional(
+          Type.Union(
+            [
+              Type.Literal("auto"),
+              Type.Literal("ax"),
+              Type.Literal("pixels"),
+              Type.Literal("none"),
+            ],
+            { description: "What the result should carry; defaults to auto." },
+          ),
+        ),
+      },
+      Browser: {
+        action: Type.String({
+          description: "One of navigate, snapshot, screenshot, click, fill, evaluate, console, cdp.",
+        }),
+        url: Type.Optional(
+          Type.String({ description: "http(s) URL for action=navigate." }),
+        ),
+        path: Type.Optional(
+          Type.String({
+            description: "Workspace-relative HTML file for action=navigate.",
+          }),
+        ),
+        uid: Type.Optional(
+          Type.String({
+            description: "Snapshot uid (e1, e2, ...) for click/fill; valid until the next snapshot.",
+          }),
+        ),
+        text: Type.Optional(
+          Type.String({ description: "Text to enter for action=fill." }),
+        ),
+        expression: Type.Optional(
+          Type.String({ description: "JavaScript source for action=evaluate." }),
+        ),
+        method: Type.Optional(
+          Type.String({ description: "Allowlisted CDP method for action=cdp." }),
+        ),
+        params: Type.Optional(
+          Type.Object({}, { additionalProperties: true, description: "CDP parameters for action=cdp." }),
+        ),
+        fullPage: Type.Optional(
+          Type.Boolean({ description: "Capture the full page for action=screenshot." }),
+        ),
+        limit: Type.Optional(
+          Type.Number({
+            minimum: 1,
+            maximum: 500,
+            description: "Maximum console or network log lines to return.",
+          }),
+        ),
+        offset: Type.Optional(
+          Type.Number({
+            minimum: 0,
+            description: "Line offset into the console or network log.",
+          }),
+        ),
+        since: Type.Optional(
+          Type.Number({
+            minimum: 0,
+            description:
+              "Console message sequence or network line index to resume from; pass the `since` of the previous result.",
+          }),
+        ),
+        level: Type.Optional(
+          Type.String({
+            description: "Console level filter: all, log, info, warn, error, or debug.",
+          }),
+        ),
+        key: Type.Optional(
+          Type.String({
+            description: "Chord for action=press_key, for example \"CTRL+ENTER\".",
+          }),
+        ),
+        keys: Type.Optional(
+          Type.Array(Type.String(), {
+            description: "Key tokens for action=press_key, for example [\"CTRL\", \"C\"].",
+          }),
+        ),
+        deltaX: Type.Optional(
+          Type.Number({ description: "Horizontal scroll delta for action=scroll." }),
+        ),
+        deltaY: Type.Optional(
+          Type.Number({ description: "Vertical scroll delta for action=scroll." }),
+        ),
+        unit: Type.Optional(
+          Type.Union([Type.Literal("px"), Type.Literal("page")], {
+            description: "Scroll unit for action=scroll; defaults to px.",
+          }),
+        ),
+        until: Type.Optional(
+          Type.String({
+            description: "Condition for action=wait_for: load, selector, text, or url.",
+          }),
+        ),
+        checked: Type.Optional(
+          Type.Boolean({
+            description: "Target state for action=set_checked.",
+          }),
+        ),
+        panel: Type.Optional(
+          Type.Union([Type.Literal("computed"), Type.Literal("matched")], {
+            description:
+              "Style panel for action=styles: computed properties, or the selectors of matching rules too.",
+          }),
+        ),
+        tabId: Type.Optional(
+          Type.String({
+            description:
+              "Tab id from action=tabs; every other action defaults to the session's active tab.",
+          }),
+        ),
+        value: Type.Optional(
+          Type.String({
+            description: "Selector, page text, or URL fragment the wait_for condition tests.",
+          }),
+        ),
+        tabAction: Type.Optional(
+          Type.Union(
+            [
+              Type.Literal("list"),
+              Type.Literal("new"),
+              Type.Literal("select"),
+              Type.Literal("close"),
+            ],
+            { description: "Sub-action for action=tabs; defaults to list." },
+          ),
+        ),
+        timeoutMs: Type.Optional(
+          Type.Number({
+            minimum: 50,
+            maximum: 15000,
+            description: "Upper bound for action=wait_for; defaults to 5000.",
+          }),
         ),
       },
       BrowserPreview: {
@@ -3572,6 +3774,9 @@ export class DesktopAgentRuntime {
                       ? { runInBackground: true }
                       : {}),
                   }
+                : {}),
+              ...(toolName === "Browser"
+                ? this.browserPermissionParams(params)
                 : {}),
               ...(toolName.startsWith("plugin_")
                 ? (() => {
@@ -3865,10 +4070,12 @@ export class DesktopAgentRuntime {
             "Glob",
             "Grep",
             "BrowserPreview",
+            "Browser",
+            "Computer",
             "PluginCheck",
             "TodoWrite",
           ]
-        : ["Read", "Glob", "Grep", "BrowserPreview", "Bash", "Write", "Edit"];
+        : ["Read", "Glob", "Grep", "BrowserPreview", "Browser", "Bash", "Write", "Edit"];
     if (this.mode === "agent") {
       tools.push("PluginScaffold", "PluginPack", "GenerateImages", ...Object.keys(scheduledToolParameters));
     }
@@ -3980,7 +4187,7 @@ export class DesktopAgentRuntime {
       // (Read/Glob/Grep/Write/Edit) sequential; only reads ordered after a
       // writable Task wait for that delegate to settle. A batch with two or
       // more TodoWrite calls runs sequentially too, so the last write commits
-      // last (ADR 0352).
+      // last (ADR 0355).
       // The provider-facing schema is settled here too, at the single origin of
       // every tool, so the session agent and a delegated `Task` run send the
       // same declaration (#864).
@@ -4042,6 +4249,34 @@ export class DesktopAgentRuntime {
     return this.declarationPolicy?.tools ?? this.activeTools();
   }
 
+  /**
+   * Contract-mode admission for the builtin Browser tool (ADR 0353 section
+   * 9.2). Host-core admits `Browser` in Plan/Goal only when the runtime
+   * forwards the read-only action it is about to run, so this decision has to
+   * stay per call rather than per tool. The declaration also raises the
+   * permission card for the two actions that execute page-supplied script.
+   */
+  private browserPermissionParams(params: unknown): {
+    planSafeActions?: string[];
+    declaredRisk?: "high";
+  } {
+    const action =
+      isRecord(params) && typeof params.action === "string" ? params.action : "";
+    const planSafe = BROWSER_PLAN_SAFE_ACTIONS.some((name) => name === action);
+    // `manual` asks for every action that can change the page, whichever
+    // permission mode is in force; host-core keeps the card unless the session
+    // already granted this tool.
+    const requiresConfirmation =
+      this.browserApproval === "manual" && browserActionClass(action) !== "low";
+    const declaredRisk =
+      action === "evaluate" || action === "cdp" ? "high" : undefined;
+    return {
+      ...(planSafe ? { planSafeActions: [action] } : {}),
+      ...(declaredRisk ? { declaredRisk } : {}),
+      ...(requiresConfirmation ? { requiresConfirmation: true } : {}),
+    };
+  }
+
   private isPlanSafePluginTool(name: string): boolean {
     return this.pluginTools.some(
       (def) =>
@@ -4065,6 +4300,7 @@ export class DesktopAgentRuntime {
       "Glob",
       "Grep",
       "BrowserPreview",
+      "Browser",
       "Bash",
       ASK_TOOL_NAME,
       CONTEXT_COMPACTION_TOOL_NAME,
@@ -5842,6 +6078,7 @@ export class DesktopAgentRuntime {
       ...(planDebate ? { planDebate } : {}),
       delegateSessionId: chain.delegateSessionId,
       ...(worktreeKey ? { worktreeKey } : {}),
+      ...(teamMode ? { mergeFailedRun: true } : {}),
       ...(resumedChain ? { resumedFrom: resume } : {}),
       ...(modelChangedFrom ? { modelChangedFrom } : {}),
     };
@@ -5884,10 +6121,9 @@ export class DesktopAgentRuntime {
         provider,
         infiniteProviderRetry: this.infiniteProviderRetry,
         thinkingLevel,
-        fallbackModels: (definition.fallbackModels ?? []).map((pin) => ({
-          key: subagentModelKey(pin),
-          provider: this.subagentProviders[subagentModelKey(pin)],
-        })),
+        fallbackModels: this.delegateFallbackModels(definition, provider, teamMode),
+        recoverFailures: teamMode,
+        resumable: ownerDelegationId === null,
         inheritedThinkingLevel: this.thinkingLevel,
         onModelChange: (next, level) => {
           record.modelId = next.modelId;
@@ -6150,18 +6386,28 @@ export class DesktopAgentRuntime {
 
   /**
    * Settle a delegate's worktree before its report is published: a completed
-   * run is merged back into the session worktree, anything else is kept for a
-   * resume. The outcome is appended to the report the parent reads.
+   * run is merged back into the session worktree, and so is a failed Team run
+   * (ADR 0352), so its caller continues from the changes it made. Anything
+   * else is kept for a resume. The outcome is appended to the report the
+   * parent reads.
    */
   private async finishDelegation(
     record: DelegationRecord,
     result: SubagentRunResult,
   ): Promise<void> {
     if (record.worktreeKey && record.ownsWorktree && record.status === "running") {
+      // A run that rejects after a Stop still reads as failed; only a run that
+      // failed on its own merges its changes (ADR 0352).
+      const failedMerge =
+        result.status === "failed" &&
+        record.mergeFailedRun === true &&
+        !record.stopRequested &&
+        record.parentErrorInterrupted !== true;
       const note = await this.settleDelegateWorktree(
         record.worktreeKey,
-        result.status === "completed",
+        result.status === "completed" || failedMerge,
         record.delegationId,
+        failedMerge,
       );
       if (note) result = { ...result, report: result.report ? `${result.report}\n\n${note}` : note };
     }
@@ -6173,6 +6419,7 @@ export class DesktopAgentRuntime {
     worktreeKey: string,
     merge: boolean,
     delegationId: string,
+    runFailed = false,
   ): Promise<string> {
     const resume = `Task(resume: "${delegationId}")`;
     try {
@@ -6180,12 +6427,30 @@ export class DesktopAgentRuntime {
         "worktree.delegate.settle",
         { sessionId: this.sessionId, delegationId: worktreeKey, merge },
       );
-      return delegateWorktreeNote(settlement, resume);
+      return delegateWorktreeNote(settlement, resume, runFailed);
     } catch (error) {
       return `Isolated worktree: merge-back failed (${
         error instanceof Error ? error.message : String(error)
       }); the subagent's changes are kept. Continue with ${resume} to retry.`;
     }
+  }
+
+  /**
+   * A delegate's fallback chain: the definition's own pins, then, for a Team
+   * delegate, the coordinator's model (ADR 0352).
+   */
+  private delegateFallbackModels(
+    definition: SubagentDefinition,
+    primary: RuntimeProviderConfig,
+    teamMode: boolean,
+  ): SubagentFallbackModel[] {
+    const configured = (definition.fallbackModels ?? []).map((pin) => ({
+      key: subagentModelKey(pin),
+      provider: this.subagentProviders[subagentModelKey(pin)],
+    }));
+    return teamMode
+      ? withCoordinatorFallback(primary, configured, this.provider)
+      : configured;
   }
 
   /** Records a settled run and wakes every TaskWait waiting on it. */
@@ -8753,7 +9018,7 @@ export class DesktopAgentRuntime {
     turn: PrepareNextTurnContext,
     _signal?: AbortSignal,
   ): Promise<AgentLoopTurnUpdate> {
-    // A batch that wrote the checklist does not count toward a reminder (ADR 0352).
+    // A batch that wrote the checklist does not count toward a reminder (ADR 0355).
     this.todoReminder = observeTodoBatch(this.todoReminder, turn.toolResults?.length ?? 0);
     let context = this.rebuiltAgentContext();
     const budget = this.contextBudget(context.messages);
@@ -10052,7 +10317,7 @@ export class DesktopAgentRuntime {
           const failed = !aborted && (stopReason === "error" || overflow);
           // The checklist reminder counts only once the request that carried
           // it succeeds; a retry after a failed response carries it again
-          // (ADR 0352).
+          // (ADR 0355).
           if (!failed && !aborted) this.todoReminder = confirmTodoReminder(this.todoReminder);
           const errorMessage =
             failed &&
@@ -11115,7 +11380,7 @@ export class DesktopAgentRuntime {
       mode: this.mode,
       provider: this.provider,
       thinkingLevel: this.thinkingLevel,
-      // A side question never inherits a pending checklist note (ADR 0352).
+      // A side question never inherits a pending checklist note (ADR 0355).
       messages: structuredClone(withTodoProgressNote(next.messages, undefined)),
       tools: next.tools,
       reasoningReplayIdentity: this.reasoningReplayIdentity(),

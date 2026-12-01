@@ -36,7 +36,7 @@ function currentSystemMessage(messages: readonly AgentMessage[]): SystemMessage 
 export const CONTEXT_BUDGET_SECTION = "context_budget";
 
 /**
- * The silent checklist reminder (ADR 0352). It lives in one request's current
+ * The silent checklist reminder (ADR 0355). It lives in one request's current
  * system state only: the next request revokes it by name, and a compaction
  * checkpoint drops it like the budget reminder.
  */

@@ -118,8 +118,10 @@ type RuntimeParams = {
   infiniteProviderRetry?: boolean;
   /** Session `/fast` switch AND the model's opt-in, resolved by main (ADR 0334). */
   fastMode?: boolean;
-  /** Silent checklist progress reminder (ADR 0352); absent means on. */
+  /** Silent checklist progress reminder (ADR 0355); absent means on. */
   todoProgressReminderEnabled?: boolean;
+  /** Browser approval mode, resolved by main from app settings (ADR 0353). */
+  browserApproval?: "manual" | "allowlist" | "auto";
   /** Opt-in TypeSafe classifier credential resolved by Electron main. */
   jevApiKey?: string;
   provider: RuntimeProviderConfig;
@@ -366,6 +368,10 @@ async function runtimeForUnlocked(
     infiniteProviderRetry: params.infiniteProviderRetry === true,
     fastMode: params.fastMode === true,
     todoProgressReminderEnabled: params.todoProgressReminderEnabled !== false,
+    browserApproval:
+      params.browserApproval === "manual" || params.browserApproval === "allowlist"
+        ? params.browserApproval
+        : "auto",
     jevApiKey: params.jevApiKey,
     history,
     compaction,

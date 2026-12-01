@@ -941,7 +941,9 @@
   `03-runtime/06-host-rpc-protocol.md`; `04-ux/01-ui-ia.md` §3.2; ADR 0329.
 - **Coverage:** host-core `session_worktrees` tests (create, merge, conflict,
   removal, link safety, reconcile, delegates), worktree IPC contract tests,
-  renderer `worktree-ui` tests, and agent-runtime delegate tests. The Windows
+  renderer `worktree-ui` tests, agent-runtime delegate tests, and the
+  host-runtime `sidecar-host-proxy` test, which carries both delegate methods
+  through the sidecar's `host.proxy` gate and the real `ParentHostProxy`. The Windows
   checks run as host-core tests on a Windows host: junction removal
   (`remove::tests`), the replaced-root link (`lifecycle::tests`), and the deep
   path and locked-file delete through the RPC user path
@@ -9094,7 +9096,17 @@ must keep splitting are covered by `markdown-blocks.test.mjs`.
   Focused shared, host, Main, runtime, persistence, roster, member sheet,
   composer mode menu, and dock-tree tests cover the remaining policy matrix.
   These are required selections, not a claimed run result.
-- **Specs linked**: ADR 0338; ADR 0339; ADR 0343;
+- **Failure recovery (ADR 0354)**: A member whose locked model keeps failing is
+  retried on that model when the failure may clear, then switched to the
+  session model, and its report records each failed attempt. A failed or
+  stopped member's report includes the progress the runtime recorded. In an
+  isolated session a failed writing member's changes are merged into the
+  session worktree, while a stopped member's stay unmerged. The Electron
+  journey does not inject provider failures yet;
+  `packages/agent-runtime/src/subagent-recovery.test.ts`,
+  `subagent-progress.test.ts`, and `runtime.test.ts` cover this path over a
+  local HTTP transport and the real runtime wiring.
+- **Specs linked**: ADR 0338; ADR 0339; ADR 0343; ADR 0354;
   `03-runtime/02-agent-runtime.md` §5f.0;
   `03-runtime/03-tools-and-permissions.md` §10.2a;
   `04-ux/01-ui-ia.md` (Team mode in the composer dock);
@@ -11399,7 +11411,7 @@ must keep splitting are covered by `markdown-blocks.test.mjs`.
   RACP v1 has no Todo snapshot operation.
 - **Specs**: `03-runtime/03-tools-and-permissions.md`,
   `03-runtime/04-data-storage.md`, `03-runtime/06-host-rpc-protocol.md`,
-  `04-ux/08-component-spec.md`, ADR 0312, ADR 0352.
+  `04-ux/08-component-spec.md`, ADR 0312, ADR 0355.
 - **Acceptance**: C / E / F / Quality / Security.
 - **Milestone**: M6+.
 - **Automation**: `pnpm test:e2e:todos` exercises the isolated Electron
@@ -20209,3 +20221,55 @@ their separate platform acceptance.
   `03-runtime/01-ipc-protocol.md` §5.9, `03-runtime/08-error-codes.md` §3.2,
   `04-ux/04-builtin-commands.md` §3/§7, `04-ux/08-component-spec.md` (BTW tab),
   `04-ux/09-interaction-patterns.md` §22, ADR 0346.
+
+### E2E-BROWSER-tool-promotion
+
+- Entry: `node --test apps/desktop/test/browser-agent-tool.test.mjs`,
+  `browser-preview-tool.test.mjs`, `bundled-plugins.test.mjs`, and
+  `packages/host-runtime/src/browser-tool-gate.test.ts`.
+- Verify the `Browser` tool is builtin (declared in Agent and contract-mode lists,
+  served by main through `setLocalTool`), that the bundled plugin registers no
+  tool, that a host decision precedes execution, and that a denied gate never runs
+  the handler.
+
+### E2E-BROWSER-interaction-actions
+
+- Entry: `node --test apps/desktop/test/browser-agent-tool.test.mjs`,
+  `browser-cdp-keys.test.mjs`, and `browser-preview-tool.test.mjs`.
+- Verify back/forward/reload, hover, scroll, press_key (chord parsing and modifier
+  bitmask), select_option/set_checked reporting the resulting state, and wait_for
+  conditions and timeouts.
+
+### E2E-BROWSER-log-pipeline
+
+- Entry: `node --test apps/desktop/test/browser-logs.test.mjs`,
+  `browser-cdp-capture.test.mjs`.
+- Verify one console record per line with escaped separators, a sequence that
+  resumes after a restart, one-generation rotation, cursors and level filters,
+  network entries folded from the CDP event stream, failed requests recorded with
+  their error, detach dropping in-flight requests, and a torn JSON line skipped.
+
+### E2E-BROWSER-tabs-partitions-downloads
+
+- Entry: `node --test apps/desktop/test/browser-agent-tool.test.mjs`,
+  `browser-partition.test.mjs`, `browser-downloads.test.mjs`.
+- Verify tab list/new/select/close route through the owning session, project
+  sessions get a stable opaque partition, scratch sessions an ephemeral one, and a
+  download is cancelled once per partition.
+
+### E2E-BROWSER-origin-policy
+
+- Entry: `node --test apps/desktop/test/browser-origin-policy.test.mjs`,
+  `browser-agent-tool.test.mjs`.
+- Verify loopback is admitted on any port, lookalike hosts and userinfo URLs are
+  refused, a mutating action on an unadmitted origin never reaches the host, and
+  read-only inspection still works on that page.
+
+### E2E-COMPUTER-controller
+
+- Entry: `node --test apps/desktop/test/computer-use-controller.test.mjs`,
+  `computer-use-tool.test.mjs`, and `cargo test -p computer-use --locked`.
+- Verify the NDJSON handshake, serialized calls, error envelopes with code and
+  hint, timeout with helper replacement, crash rejecting in-flight calls, the
+  missing-binary and fixture gating, action-batch validation, and observation
+  images becoming image blocks.

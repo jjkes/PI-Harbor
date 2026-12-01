@@ -1,4 +1,4 @@
-# ADR 0352: Checklist motion follows the run, and a stale checklist gets one hidden reminder
+# ADR 0355: Checklist motion follows the run, and a stale checklist gets one hidden reminder
 
 - Status: Accepted
 - Date: 2026-12-01

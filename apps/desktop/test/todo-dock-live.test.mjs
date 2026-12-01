@@ -9,7 +9,7 @@ import { createServer } from "vite";
 import { fileURLToPath } from "node:url";
 
 /*
- * The checklist's run-gated motion (ADR 0352), rendered through the real
+ * The checklist's run-gated motion (ADR 0355), rendered through the real
  * container, store and locale; only the background-task registry is stubbed,
  * as in the container's other render tests.
  *

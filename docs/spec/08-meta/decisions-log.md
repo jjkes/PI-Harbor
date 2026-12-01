@@ -8377,7 +8377,7 @@ must keep splitting are covered by `markdown-blocks.test.mjs`.
   `04-ux/08-component-spec.md` §4.4 and §9.10, and
   `04-ux/07-ui-design-system.md`'s surface table.
 
-## 2026-12-01 — Checklist motion follows the run, and a stale checklist gets one hidden reminder (D684)
+## 2026-12-01 — Checklist motion follows the run, and a stale checklist gets one hidden reminder (D686)
 
 - The TodoDock's working step spins in its glyph slot only while the session's
   Agent turn runs (`runningSessions[sessionId]` with session mode `agent`). The
@@ -8412,5 +8412,47 @@ must keep splitting are covered by `markdown-blocks.test.mjs`.
   `todo-dock-rendering.test.mjs`, `todo-progress-reminder.test.ts`,
   `tool-execution-policy.test.ts`, `runtime-todos.test.ts`, the
   `system-transcript` tests, the settings tests, and the host-core settings and
-  config sync tests. See ADR 0352, `04-ux/08-component-spec.md` §11.3a, and
+  config sync tests. See ADR 0355, `04-ux/08-component-spec.md` §11.3a, and
   `03-runtime/03-tools-and-permissions.md`.
+
+## 2026-12-01 — Native desktop control is a host capability (D684)
+
+- **Decision:** `Computer` is a builtin, high-risk, Agent-only tool executed by a
+  separate native helper (`pi-harbor-computer-use`) over line-delimited JSON;
+  host-core authorizes every call before main executes it, and a build without a
+  platform backend reports `COMPUTER_DISABLED` instead of degrading silently. The
+  deterministic fixture desk only runs with `PI_DESKTOP_COMPUTER_USE_FIXTURE=1`.
+- **Why:** capture, accessibility walks, and synthetic input block, and a crash in
+  a native backend must be a retryable tool error rather than a host restart. The
+  Screen Recording and Accessibility grants belong to the smallest possible
+  binary. Authorization stays where every other tool's authorization lives.
+- **Observation model:** accessibility tree with stable `eN` ids plus a bounded
+  screenshot; element-addressed actions (`press_element`, `set_value`) are the
+  reliability primitive, pixel coordinates the fallback. The coordinate contract
+  is a declared grid mapped to physical points, with out-of-range and stale
+  snapshots rejected rather than clamped.
+- **Consequences:** one controller per machine, serialized calls, and a closed
+  action vocabulary with no shell or AppleScript escape hatch. See ADR 0352.
+
+## 2026-12-01 — The agent browser is builtin, gated, and origin-scoped (D685)
+
+- **Decision:** the `Browser` tool moves from the bundled `pi.browser` plugin to a
+  builtin tool served by main and authorized by host-core, keeping its name and
+  its existing action names as a subset. The plugin keeps the chrome and stops
+  registering an agent tool. `Browser` is medium risk, high for `evaluate`/`cdp`,
+  and Plan/Goal admit it only when the runtime forwards the read-only action being
+  called.
+- **Why:** a plugin-registered tool bypasses the host permission gate, cannot be
+  audited, and disappears when a UI plugin is disabled. Cursor's Browser is a
+  product capability, not an extension.
+- **Logs:** console and network output are appended to `browser/console.log` and
+  `browser/network.jsonl` under the session scratch directory with sequence
+  cursors, previews, one-generation rotation, and 200-line pages; the model reads
+  them with `Read`/`Grep` instead of receiving them inline.
+- **Storage and origins:** a project session gets `persist:browser-<project hash>`,
+  a scratch session an `ephemeral:` partition. Page-mutating actions are judged per
+  action against the page's current origin; loopback is admitted by default,
+  user-added rules extend that set, and a URL with no usable origin is refused.
+  Downloads are denied. Tab ids are capabilities scoped to the owning session.
+- **Consequences:** browser actions now have a permission decision and an owner;
+  existing global cookies do not migrate to project partitions. See ADR 0353.

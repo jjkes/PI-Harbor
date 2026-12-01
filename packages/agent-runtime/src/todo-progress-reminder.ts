@@ -1,7 +1,7 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 
 /**
- * Silent checklist progress reminder (ADR 0352).
+ * Silent checklist progress reminder (ADR 0355).
  *
  * The session checklist moves only when the agent calls TodoWrite. When a run
  * goes several tool batches, or a few minutes and at least two batches,

@@ -1256,6 +1256,29 @@ track the effective alternative, including after settlement and reload. If all
 alternatives fail, the result remains `failed` with the final provider error.
 See [ADR subagent-model-fallback](../../adr/subagent-model-fallback.md).
 
+**Team recovery (ADR 0354).** A Team delegate, at either depth and including the
+review gates and plan-debate seats the runtime starts, gets two more steps. A
+rate limit or transient transport or gateway failure that outlasts the provider
+retry budget is retried on the same model up to 2 more times, after 10 s and
+then 30 s, each time with a fresh budget and the completed tool calls kept;
+each attempt is an error row in the child transcript and a line in the report.
+A failure that would repeat (authorization, quota, bad request, missing model,
+context overflow, or a provider error naming a status below 500) moves straight
+to the next model. The chain then ends on the coordinator's current session
+model unless that model is already the primary or listed, so a card-pinned
+member can still switch to it, visibly.
+
+Every delegation's `failed` or `aborted` report carries the progress the
+runtime recorded from the run's own tool executions: tool-call counts, the
+files a `Write` or `Edit` call completed on, the most recent commands and their
+outcomes, the other tools, and the last message when the report body does not
+already show it, labelled as unchecked model text. Recorded paths and commands
+are clipped and their credentials masked. A failed report adds an instruction
+to continue from there and, for a root delegation, the `Task(resume: …)` call.
+The section is capped at 4,000 characters inside the report's existing bound,
+and a body that no longer fits is saved whole to session scratch. A Team run
+that fails in an isolated session also merges its worktree back (see below).
+
 **Context budget and compaction (ADR 0299, D623).** A delegate has the same
 window protection the session has, derived the same way. The budget comes
 from the model the run actually resolved — a `Task.model` override, a
@@ -1316,9 +1339,10 @@ tools include `Write` or `Edit` gets its own worktree before its first turn
 delegate reuses it), and its `tools.execute` calls carry that id as
 `delegationId`. When the run ends the runtime calls
 `worktree.delegate.settle` before publishing the report: a completed run is
-merged back into the session worktree, a failed or stopped run keeps its
-changes, and the outcome (merged, no changes, conflict with files, not merged
-with reason, or kept) is appended to the report so the parent knows whether to
+merged back into the session worktree, and so is a failed Team run (ADR 0354),
+so the coordinator continues from its changes. Any other failed or stopped run
+keeps its changes. The outcome (merged, no changes, conflict with files, not
+merged with reason, or kept) is appended to the report so the parent knows whether to
 resume the delegate. Host-core briefly holds the session's own tools while it
 commits and merges in the session worktree, waiting at most a few seconds for
 tools already running. Read-only and Bash-only delegates, and every delegate
@@ -1359,7 +1383,10 @@ Disabling Team or switching a member off does not stop existing delegates.
 
 The effective model priority is Team card pin (the member's session model) →
 definition pin → session model. A card pin clears the definition's fallback
-list so the user's locked choice cannot silently degrade. A session thinking
+list so the user's locked choice cannot silently degrade; the runtime still ends
+every Team delegate's chain on the coordinator's model, which a locked member
+reaches only after its own model keeps failing, with the switch recorded in its
+report (ADR 0354). A session thinking
 level is still clamped to the model at spawn. Team Task schemas omit `model`;
 supplying it is an error, and Main does not pass AI-delegation override keys
 for a Team launch. An empty effective roster provides no Task family.

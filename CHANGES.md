@@ -20,7 +20,57 @@ prompt and the TodoWrite description now ask for an update as each step starts
 and is verified, TodoWrite can share a batch with other tools, and when the
 list goes eight tool steps (or three minutes) without an update the runtime
 adds one hidden reminder to the next model request. The reminder is on by
-default and can be turned off under Settings, Defaults. See ADR 0352.
+default and can be turned off under Settings, Defaults. See ADR 0355.
+
+## 2026-12-01 - Writing subagents start in isolated and workspace sessions
+
+A subagent that can write files never started in an isolated session or a
+project-workspace session. The runtime asks host-core for the subagent's own
+worktree (`worktree.delegate.create`) before its first turn and settles it
+afterwards (`worktree.delegate.settle`), but the agent sidecar's `host.proxy`
+allowlist never listed either method, so the call was refused before it
+reached host-core ("host method not allowed from sidecar") and `Task` returned
+"No work was started". A project-workspace session never got the
+`WORKTREE_NOT_ISOLATED` answer that sends the subagent to the session's own
+folder, so it failed the same way.
+
+The allowlist now lives in `packages/shared` as `SIDECAR_HOST_PROXY_METHODS`
+and includes both worktree methods. The same list types the agent runtime's
+host client, so a host call the gate would refuse no longer compiles.
+
+## 2026-12-01 - A failing Team member retries, switches models, and hands back its progress
+
+When a delegated Team member's provider kept failing, its work was lost: the
+failure report carried only the error, a member with a locked model had no
+model to switch to, and a failed writing member's worktree stayed unmerged, so
+the coordinator could not see what was already done.
+
+A Team member whose failure may clear is now retried on the same model twice
+more after the provider retries, and its model chain ends on the coordinator's
+model, so a locked member can still switch once its own model keeps failing.
+Every failed or stopped delegation's report includes the progress the runtime
+recorded from its tool calls (files written, commands run, last message) and
+how to continue. In an isolated session a failed Team member's changes are
+merged back for review instead of staying in its worktree. See ADR 0354.
+
+## 2026-12-01 - Native desktop control and a builtin agent browser
+
+Added two host capabilities as builtin, host-gated tools. `Computer` drives the
+desktop through a separate native helper (`pi-harbor-computer-use`) over
+line-delimited JSON: a closed action vocabulary, an accessibility tree with stable
+element ids plus a bounded screenshot, and a coordinate contract that rejects
+out-of-range or stale input. No platform backend ships yet, so the tool reports
+`COMPUTER_DISABLED`; the deterministic fixture desk only runs with
+`PI_DESKTOP_COMPUTER_USE_FIXTURE=1`.
+
+`Browser` moved from the bundled `pi.browser` plugin to a builtin tool, so every
+page action now passes the host-core permission gate; the plugin keeps the chrome.
+The tool gained history navigation, hover, scroll, key chords, select/check,
+wait-for, console and network logs written to the session scratch directory, tab
+management scoped to the owning session, per-project storage partitions, a
+download guard, dev-server discovery, and an origin policy that judges every
+page-mutating action against the page's current origin (loopback admitted by
+default). Existing cookies in the legacy global partition do not migrate.
 
 ## 2026-11-25 - Plan debates stay with their session; remote sessions get a terminal
 

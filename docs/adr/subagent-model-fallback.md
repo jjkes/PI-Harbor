@@ -46,7 +46,9 @@ Failed attempts remain visible in child transcript diagnostics and in the
 bounded parent report. Lifecycle snapshots retain the final effective model,
 thinking, and additive `modelFailures` diagnostics. Exhausting the chain
 returns `failed` with the final provider error; it never selects an unlisted
-model or silently inherits the parent as recovery.
+model or silently inherits the parent as recovery. A Team delegate is the one
+exception (ADR 0354): the runtime lists the coordinator's model as the last
+alternative of its chain, and that switch is recorded like any other.
 
 ## Settings example
 

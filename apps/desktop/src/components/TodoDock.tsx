@@ -20,7 +20,7 @@ import { useAppStore } from "../stores/app-store";
  * Keeping the summary in `todoProgress` means the collapsed header and the list
  * can never disagree about progress.
  *
- * Motion follows the run, not the dock (ADR 0352): the working step spins only
+ * Motion follows the run, not the dock (ADR 0355): the working step spins only
  * while the session's agent turn runs, in its row while the list is on screen
  * and in the header otherwise, so at most one spinner shows at a time. A step
  * left in progress after its turn keeps a still bullet labelled as not running.

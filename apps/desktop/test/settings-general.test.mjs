@@ -141,7 +141,7 @@ test("Basics and AI tabs expose their respective app and AI controls", () => {
   assert.match(aiSource, /CommandShellRow/);
   assert.match(aiSource, /enterToSend: !settings\.enterToSend/);
   assert.match(aiSource, /infiniteProviderRetry: settings\.infiniteProviderRetry !== true/);
-  // The checklist reminder is on unless the user turned it off (ADR 0352).
+  // The checklist reminder is on unless the user turned it off (ADR 0355).
   assert.match(aiSource, /checked=\{settings\.todoProgressReminderEnabled !== false\}/);
   assert.match(aiSource, /todoProgressReminderEnabled: settings\.todoProgressReminderEnabled === false/);
   assert.match(aiSource, /LargePasteThresholdRow/);

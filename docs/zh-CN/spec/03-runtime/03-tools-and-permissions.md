@@ -18,7 +18,7 @@ sidecar 不查询本机文件系统来判断远程路径。
 仅含 Task 的批次保留扇出；Task 与任何文件工具混批仍整批串行。可写 Task 之后的
 读取或搜索等待委托落定；写只等待 Task 返回启动通知。TodoWrite 只经 Host 修改会话
 清单，是并行候选；一批里有两次以上 TodoWrite 时整批串行，保证最后一次写入最后落地
-（ADR 0352）。Bash、未知、插件、MCP 工具保留原有串行策略。只有选中的内建执行器接受
+（ADR 0355）。Bash、未知、插件、MCP 工具保留原有串行策略。只有选中的内建执行器接受
 原生预处理与批次绑定；同名动态工具仍为串行。
 
 符合条件的并行批次按源序校验参数、加载路径指令，再向 Host 登记每个文件调用。
@@ -97,6 +97,8 @@ ToolBudget 一次授予全部资源和容量；等待前驱或资源不占槽位
 | `Glob` | 低 | 按模式列出文件 |
 | `Grep` | 低 | 内容搜索；本机有 `rg` 时优先用，否则进程内搜索；为每个文件生成 `tag` |
 | `BrowserPreview` | 低 | 在随应用打包的浏览器插件中打开与工作区相关的预览（若 `pi.browser` 被禁用则失败） |
+| `Browser` | 中（`evaluate`/`cdp` 为高） | 通过受允许清单约束的 CDP 接口操作本会话的浏览器页面（[25](25-browser-agent.md)）；内建并由主机校验，Plan 仅在只读操作时放行 |
+| `Computer` | 高 | 通过原生 computer-use 控制器操作桌面（[24](24-computer-use.md)）；仅 Agent 可用，没有平台后端时返回 `COMPUTER_DISABLED` |
 | `EnterPlanMode` | 低 | 主机验证后，将相同的 Agent 从 Agent 移动到 Plan |
 | `SubmitPlan` | 低 | 在新的 `.pi/plan/*.md` 工件中保留精确的 Markdown 字节并请求批准 |
 | `EnterGoalMode` | 低 | 主机验证后，将相同的 Agent 从 Agent 移动到 Goal |
@@ -105,7 +107,7 @@ ToolBudget 一次授予全部资源和容量；等待前驱或资源不占槽位
 | `Edit` | 高 | 通过针对已校验 `tag` 的行锚定操作修改文件（[18](18-line-anchored-edit-contract.md)） |
 | `Bash` | 高 | 执行命令 |
 | `asktool` | 低 | 询问一个或多个用户问题并将提交的答案作为工具输出返回 |
-| `TodoWrite` | 低 | 替换当前 Agent 会话清单；由主机校验并持久化完整有序快照；清单过期时运行时可附加一次隐藏的进度提醒（ADR 0352） |
+| `TodoWrite` | 低 | 替换当前 Agent 会话清单；由主机校验并持久化完整有序快照；清单过期时运行时可附加一次隐藏的进度提醒（ADR 0355） |
 
 > 名称可以在实现过程中进行微调，但语义保持一致。
 

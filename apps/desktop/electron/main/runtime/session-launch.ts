@@ -875,11 +875,17 @@ export function createSessionLaunchRuntime({
         ...(overrides.turnId ? { turnId: overrides.turnId } : {}),
         thinkingLevel,
         infiniteProviderRetry: settings.infiniteProviderRetry === true,
-        // Absent means on; only an explicit false turns the reminder off (ADR 0352).
+        // Absent means on; only an explicit false turns the reminder off (ADR 0355).
         todoProgressReminderEnabled: settings.todoProgressReminderEnabled !== false,
         // The session `/fast` switch only reaches a model the user allowed it
         // for in model settings (ADR 0334).
         fastMode: session.fastMode === true && storedModel?.fastModeAllowed === true,
+        // Browser approval mode (ADR 0353 §9.2). An absent or unknown value is
+        // today's behaviour: the origin policy decides, no extra cards.
+        browserApproval:
+          settings.browserApproval === "manual" || settings.browserApproval === "allowlist"
+            ? settings.browserApproval
+            : "auto",
         ...(jevApiKey ? { jevApiKey } : {}),
         commandShell,
         scratchDir: join(dataDir, "scratch", sessionId),

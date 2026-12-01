@@ -48,6 +48,11 @@ export type DelegationRecord = {
    * worktree in an isolated session (ADR 0329); absent otherwise.
    */
   worktreeKey?: string;
+  /**
+   * Team runs (ADR 0352): a failed run still merges its worktree back, so the
+   * caller continues from the changes it made. A stopped run never does.
+   */
+  mergeFailedRun?: boolean;
   /** Original Task transcript snapshot, available after its immediate result. */
   taskMessage?: UiMessage;
   taskTurnId?: string;

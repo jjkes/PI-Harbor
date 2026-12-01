@@ -136,7 +136,7 @@ export function TaskDock({
   });
   // The checklist is on screen only while the container is open on its tab:
   // the working step spins in its row then and in the header otherwise, so
-  // one spinner shows at a time (ADR 0352).
+  // one spinner shows at a time (ADR 0355).
   const todoListVisible = hasTodo && !collapsed && activeTab === "todo";
   const todoLive = useTodoLive(sessionId);
   const todoMarks = useTodoTransitions(sessionId, localTools ? snapshot : undefined, todoListVisible);

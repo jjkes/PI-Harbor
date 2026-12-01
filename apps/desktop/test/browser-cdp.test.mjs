@@ -66,7 +66,12 @@ test("CDP allowlist denies cookies, storage, and target methods", () => {
   assert.doesNotMatch(cdpSource, /Storage\./);
   assert.doesNotMatch(cdpSource, /"Target\./);
   assert.doesNotMatch(cdpSource, /Fetch\./);
-  assert.doesNotMatch(cdpSource, /Page\.navigate/);
+  // Navigation by URL stays a host-policy decision (`navigate` goes through
+  // BrowserHost). Only stepping through the page's own history entries is in
+  // the allowlist, because it cannot introduce a URL the policy never saw.
+  assert.doesNotMatch(cdpSource, /"Page\.navigate"/);
+  assert.doesNotMatch(cdpSource, /Page\.navigate\(/);
+  assert.match(cdpSource, /"Page\.navigateToHistoryEntry"/);
   assert.match(cdpSource, /CDP method not allowed/);
 });
 

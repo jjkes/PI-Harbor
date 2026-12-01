@@ -82,7 +82,7 @@ export type AppSettings = {
   infiniteProviderRetry?: boolean;
   /**
    * Silently remind the agent when the session checklist goes stale
-   * (ADR 0352). Absent means enabled.
+   * (ADR 0355). Absent means enabled.
    */
   todoProgressReminderEnabled?: boolean;
   /** Allow Agent mode to call TypeSafe Jev for explicit structured classifications. */
@@ -91,6 +91,13 @@ export type AppSettings = {
   keepAwakeWhileRunning?: boolean;
   /** Enable scheduled task UI, tools and new runs. Absent means enabled. */
   scheduledTasksEnabled?: boolean;
+  /**
+   * How the builtin Browser tool treats page-mutating actions (ADR 0353 §9.2).
+   * `manual` asks for every mutating action even under Auto; `allowlist` keeps
+   * the origin allowlist and asks otherwise; absent or unknown reads as `auto`,
+   * which is today's loopback-only behaviour.
+   */
+  browserApproval?: "manual" | "allowlist" | "auto";
   /** Configured command shell for the agent Bash protocol tool. */
   defaultCommandShell?: CommandShellId;
   /** @deprecated Retained for one-time migration into pi.prompt-enhancement. */

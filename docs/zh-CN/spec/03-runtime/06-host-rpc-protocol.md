@@ -573,6 +573,9 @@ off | minimal | low | medium | high | xhigh | max
   同样有 `workspaceRoot`，因此 agent-runtime 也会为它申请委托 worktree，并且只把
   这一个代码当作「在会话自己的根目录中运行该委托」。其他任何错误都会让子代理
   失败，所以在这里返回别的代码会静默地让工作区会话的每个 `Write`/`Edit` 委托失败。
+  两个方法都经由 agent sidecar 的 `host.proxy` 检查到达 host-core，因此都列在
+  `packages/shared` 的 `SIDECAR_HOST_PROXY_METHODS` 中；检查会在 host-core 看到请求之前
+  以 -32601 拒绝其他任何方法，这种拒绝同样会让子代理失败。
 
 ### 项目工作区（ADR 0340，架构 v28）
  

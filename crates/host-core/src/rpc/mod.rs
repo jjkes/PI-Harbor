@@ -4634,6 +4634,7 @@ async fn handle_request(
                                 declared_risk: p.declared_risk.as_deref(),
                                 requires_external_path_permission: external_path_permission,
                                 plan_safe_actions: p.plan_safe_actions.as_deref(),
+                                requires_confirmation: p.requires_confirmation,
                             },
                         );
                     // Write/Edit targeting the session scratch dir (D114) or
@@ -5352,6 +5353,10 @@ async fn handle_request(
                     declared_risk,
                     requires_external_path_permission: external_path_permission,
                     plan_safe_actions: plan_safe_actions.as_deref(),
+                    requires_confirmation: params
+                        .get("requiresConfirmation")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
                 });
             Ok(json!({
                 "decision": decision,

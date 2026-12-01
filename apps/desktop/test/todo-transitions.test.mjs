@@ -7,7 +7,7 @@ import {
 } from "../src/features/chat/todos/todo-transitions.ts";
 
 /*
- * One-shot entrance marks for the session checklist (ADR 0352).
+ * One-shot entrance marks for the session checklist (ADR 0355).
  *
  * The container renders statically in tests, so every render is a fresh
  * mount; what plays across revisions is therefore pinned here, on the pure

@@ -289,6 +289,8 @@ pub async fn create_delegate_worktree(
 
     let _guard = repo_lock::lock(Path::new(&session.common_dir)).await;
 
+    // `short_id` keeps only ASCII letters and digits, so the chain id the
+    // agent sidecar sends cannot add path syntax to this folder name.
     let name = format!("{}-{}", short_id(session_id), short_id(delegation_id));
     let parent = Path::new(&session.path)
         .parent()
@@ -402,7 +404,8 @@ pub async fn create_delegate_worktree(
 }
 
 /// Settle a subagent's worktree when it ends. `merge` is true for a completed
-/// run; a failed or stopped run keeps changes for a resume.
+/// run and for a failed Team run (ADR 0352); any other failed or stopped run
+/// keeps changes for a resume.
 pub async fn settle_delegate_worktree(
     state: &SharedState,
     git: &GitRunner,

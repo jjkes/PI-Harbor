@@ -1,6 +1,6 @@
 # ADR 0329: Isolate parallel sessions of one project in git worktrees
 
-- Status: Accepted (nested delegate worktrees amended by ADR 0338)
+- Status: Accepted (nested delegate worktrees amended by ADR 0338; a failed Team run's worktree merges back per ADR 0354)
 - Date: 2026-10-12
 - Deciders: PI-Desktop maintainers
 - Related: ADR 0062 (parallel delegates), ADR 0089 (delegation tools),

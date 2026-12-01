@@ -60,7 +60,7 @@ describe("TodoWrite Agent user path", () => {
 });
 
 /*
- * The silent checklist reminder (ADR 0352) on the real runtime, with only the
+ * The silent checklist reminder (ADR 0355) on the real runtime, with only the
  * provider transport replaced. A run that goes eight tool batches without a
  * committed TodoWrite sends one hidden `todo_progress` note on its next
  * request; every later request, in the same run or the next, has it revoked.
@@ -146,7 +146,7 @@ const active = (requests: readonly Context[]) => requests.map((request) => todoP
 const noteIn = (request: Context | undefined) =>
   request ? getCurrentSystemMessage(request.messages)?.sections?.[TODO_PROGRESS_SECTION] : undefined;
 
-describe("silent checklist reminder (ADR 0352)", () => {
+describe("silent checklist reminder (ADR 0355)", () => {
   it("attaches one hidden note after eight unwritten batches and revokes it on every later request", async () => {
     const { runtime, requests, hostCall, events } = scriptedRuntime([
       search("discover"),
@@ -271,7 +271,7 @@ describe("silent checklist reminder (ADR 0352)", () => {
   }, 10_000);
 });
 
-describe("silent checklist reminder and side questions (ADR 0352)", () => {
+describe("silent checklist reminder and side questions (ADR 0355)", () => {
   it("keeps a recorded note out of a side question's snapshot", async () => {
     const { runtime, requests } = scriptedRuntime([search("discover"), write("write-open"), ...fillers("work", 9), "Done."]);
     const internals = runtime as unknown as {

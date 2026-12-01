@@ -13,8 +13,10 @@
   member settings and roster version 2, delegation-first steering, and the L0
   spawner boundary), ADR 0343 (dock-only Team presentation, delegation
   summary rows, and the session-wide two-level tree), ADR 0344 (Task
-  catalog access levels and prompt layering), and ADR 0351 (§5: a stored
-  roster change also reaches the turn that is already running)
+  catalog access levels and prompt layering), ADR 0351 (§5: a stored
+  roster change also reaches the turn that is already running), and ADR 0354
+  (§5: a failing member's chain ends on the coordinator's model; a failed
+  writing member's worktree is merged back)
 
 ## Context
 

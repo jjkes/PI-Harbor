@@ -10,7 +10,7 @@ export const TOOL_EXECUTION_SPECS: Readonly<Record<string, ToolExecutionSpec>> =
   Edit: { mode: "parallel", file: true },
   Task: { mode: "parallel" },
   // Writes only this session's checklist through Host and touches no file, so
-  // it can share a batch with the next step's tools (ADR 0352).
+  // it can share a batch with the next step's tools (ADR 0355).
   TodoWrite: { mode: "parallel" },
 };
 

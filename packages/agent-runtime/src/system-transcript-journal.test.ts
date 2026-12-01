@@ -127,7 +127,7 @@ describe("model system journal", () => {
     expect(checkpoint?.toolsAdded).toEqual(initial.toolsAdded);
   });
 
-  it("expires a checklist note at compaction, alone or beside a budget reminder (ADR 0352)", () => {
+  it("expires a checklist note at compaction, alone or beside a budget reminder (ADR 0355)", () => {
     const note = "<todo_progress_reminder>stale</todo_progress_reminder>";
     const both = systemTranscriptCheckpoint([initial, user, {
       role: "system", content: "", timestamp: 3,

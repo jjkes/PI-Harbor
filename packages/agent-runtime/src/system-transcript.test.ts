@@ -211,7 +211,7 @@ describe("system transcript helpers", () => {
   });
 });
 
-describe("checklist progress note (ADR 0352)", () => {
+describe("checklist progress note (ADR 0355)", () => {
   const note = "<todo_progress_reminder>stale</todo_progress_reminder>";
 
   it("attaches the note to one request without rewriting the prefix", () => {

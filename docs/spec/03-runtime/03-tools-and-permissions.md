@@ -19,7 +19,7 @@ batch sequential boundary. Reads/searches ordered after a writable Task wait
 for the delegate to settle; writes only wait for the Task call to return its
 started notice. TodoWrite is a parallel candidate because it changes only the
 session checklist through Host; a batch with two or more TodoWrite calls stays
-sequential so the last write lands last (ADR 0352). Bash, unknown, plugin and
+sequential so the last write lands last (ADR 0355). Bash, unknown, plugin and
 MCP tools keep their existing sequential policy. Only the selected builtin
 executor receives native preparation and file-batch bindings; same-name dynamic
 tools remain sequential.
@@ -100,10 +100,10 @@ See [ordered preparation](../../adr/parallel-read-batches.md) and
 | Topic | Decision |
 |---|---|
 | Default mode | Agent |
-| Agent tools | Read / Glob / Grep / Write / Edit / Bash + registered plugin tools + optional Jev classifier |
-| Plan tools | Read / Glob / Grep / BrowserPreview / Bash / SubmitPlan + plugin tools that declare plan-safe actions |
-| Goal tools | Read / Glob / Grep / BrowserPreview / Bash / SubmitGoal + plugin tools that declare plan-safe actions |
-| Plan and Goal hard deny | Write / Edit / plugin tools without `planSafeActions` / unknown tools / the other kind's submit tool |
+| Agent tools | Read / Glob / Grep / Write / Edit / Bash / Browser / Computer + registered plugin tools + optional Jev classifier |
+| Plan tools | Read / Glob / Grep / BrowserPreview / Bash / SubmitPlan + the read-only `Browser` actions + plugin tools that declare plan-safe actions |
+| Goal tools | Read / Glob / Grep / BrowserPreview / Bash / SubmitGoal + the read-only `Browser` actions + plugin tools that declare plan-safe actions |
+| Plan and Goal hard deny | Write / Edit / `Computer` / mutating `Browser` actions / plugin tools without `planSafeActions` / unknown tools / the other kind's submit tool |
 | Plugin `planSafeActions` | Non-empty array of `action` strings; runtime hides plugin tools without one in Plan/Goal, host admits listed tools, plugin-runtime rejects any action outside the list (ADR 0211) |
 | Local permission approval | No automatic deadline; explicit decision or cancellation required |
 | allow-session scope | toolName |
@@ -124,6 +124,8 @@ Let the agent get things done, but stay under control by default.
 | `Glob` | low | List files by pattern |
 | `Grep` | low | Content search; uses system `rg` when installed, else in-process; mints a per-file `tag` |
 | `BrowserPreview` | low | Open a workspace-relative preview in the bundled Browser plugin (fails if `pi.browser` is disabled) |
+| `Browser` | medium (high for `evaluate`/`cdp`) | Drive the session's browser page over the allowlisted CDP surface ([25](25-browser-agent.md)); builtin and host-gated, Plan-safe only per read-only action |
+| `Computer` | high | Drive the desktop through the native computer-use controller ([24](24-computer-use.md)); Agent-only, `COMPUTER_DISABLED` without a platform backend |
 | `EnterPlanMode` | low | Move the same Agent from Agent to Plan after host validation |
 | `SubmitPlan` | low | Preserve exact Markdown bytes in a new `.pi/plan/*.md` artifact and request approval |
 | `EnterGoalMode` | low | Move the same Agent from Agent to Goal after host validation |
@@ -132,7 +134,7 @@ Let the agent get things done, but stay under control by default.
 | `Edit` | high | Modify files through line-anchored ops against a verified `tag` ([18](18-line-anchored-edit-contract.md)) |
 | `Bash` | high | Execute commands |
 | `asktool` | low | Ask one or more user questions and return the submitted answers as tool output |
-| `TodoWrite` | low | Replace the current Agent session checklist; host validates and persists the full ordered snapshot; the runtime may add one hidden progress reminder when the list goes stale (ADR 0352) |
+| `TodoWrite` | low | Replace the current Agent session checklist; host validates and persists the full ordered snapshot; the runtime may add one hidden progress reminder when the list goes stale (ADR 0355) |
 
 > Names may be fine-tuned during implementation, but semantics stay consistent.
 
@@ -987,8 +989,9 @@ Inside an isolated session (§4e), a delegate whose tools include `Write` or
 session's pending edits are checkpointed; its `tools.execute` calls carry the
 delegation chain id as `delegationId`, which re-roots path rules and Bash to
 that worktree. A completed run is merged back with the same algorithm as
-"Merge into project"; a conflict, failure, or stop keeps the delegate branch
-and the report tells the parent to resume it. Read-only and Bash-only
+"Merge into project", and so is a failed Team run (ADR 0354); a conflict, any
+other failure, or a stop keeps the delegate branch and the report tells the
+parent to resume it. Read-only and Bash-only
 delegates, and every delegate of a non-isolated session, share the owning
 session's root unchanged.
 

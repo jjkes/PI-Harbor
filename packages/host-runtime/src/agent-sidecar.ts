@@ -1,6 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { DEFAULT_RPC_TIMEOUT_MS, IMAGE_BATCH_TIMEOUT_MS, imageGenerationPrompts, readNdjsonLines, rpcTimeoutMs, rpcErrorFromWire, rpcErrorToWire } from "@pi-harbor/shared";
+import { DEFAULT_RPC_TIMEOUT_MS, IMAGE_BATCH_TIMEOUT_MS, imageGenerationPrompts, readNdjsonLines, rpcTimeoutMs, rpcErrorFromWire, rpcErrorToWire, SIDECAR_HOST_PROXY_METHODS } from "@pi-harbor/shared";
 import type { ProcessExitHandler, StderrHandler } from "./host-process.js";
 
 // stderr lines kept per sidecar so an unexpected exit can be reported with the
@@ -42,46 +42,10 @@ export type VendorAuthResolver = (input: {
 }) => Promise<unknown>;
 
 // The sidecar runs model-directed code paths; it must not be able to pull
-// secrets or mutate configuration through the parent proxy. Tight allowlist
-// of host methods the agent loop legitimately needs.
-//
-// `provider.resolveAuth` is answered by the embedding host itself (never
-// forwarded to host-core) and only for a provider row bound to that same
-// session, so it cannot reach a credential the session was not launched with.
-const HOST_PROXY_ALLOWED = new Set([
-  "tools.execute",
-  "tools.fileBatchCapabilities",
-  "tools.fileBatchRegister",
-  "tools.fileBatchSeal",
-  "tools.fileBatchAbandon",
-  "tools.fileBatchClose",
-  "tools.abort",
-  "tools.list",
-  "session.get",
-  "session.appendMessage",
-  "session.appendCompaction",
-  "session.replaceMessages",
-  "workspace.get",
-  "plans.enter",
-  "plans.submit",
-  "plans.pending",
-  "plans.abort",
-  "project.instructions.resolve",
-  "provider.resolveAuth",
-  "provider.resolveSubagentModel",
-  "app.health",
-  // Trusted extensions (D387): answered by the embedding host, plus the
-  // session methods the ExtensionAPI reaches (spec 16 §10.1).
-  "extensions.commands.publish",
-  "extensions.ui.request",
-  "extensions.diagnostics.publish",
-  "extensions.model.configure",
-  "session.rename",
-  "session.create",
-  "session.fork",
-  "session.queuePush",
-  "session.queuePrioritize",
-]);
+// secrets or mutate configuration through the parent proxy. It reaches only
+// the host methods in `SIDECAR_HOST_PROXY_METHODS` (`@pi-harbor/shared`), which
+// says why each one is safe; any other method is refused with -32601 below.
+const HOST_PROXY_ALLOWED: ReadonlySet<string> = new Set<string>(SIDECAR_HOST_PROXY_METHODS);
 
 /** Host-side answers for the `extensions.*` proxy methods. */
 export type TrustedExtensionSidecarBridge = {
@@ -275,12 +239,19 @@ export class AgentSidecar {
     const controller = new AbortController();
     this.localToolControllers.set(key, controller);
     const imageGeneration = params.toolName === "GenerateImages";
+    // The Browser tool is host-gated for the same reason as image generation:
+    // a host-local tool otherwise runs with no permission decision at all, and
+    // the browser action classes (click/fill/evaluate) need the card.
+    const hostGated =
+      imageGeneration ||
+      params.toolName === "Browser" ||
+      params.toolName === "Computer";
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([
         (async () => {
-          if (imageGeneration) {
-            imageGenerationPrompts(input.args);
+          if (hostGated) {
+            if (imageGeneration) imageGenerationPrompts(input.args);
             if (!this.host) throw new Error("host unavailable");
             const gate = await this.host.call<LocalToolResult>("tools.execute", params);
             if (!gate.ok) return gate;
@@ -554,11 +525,14 @@ export class AgentSidecar {
         if (localTool) {
           const toolName = requestedToolName;
           // Local tools can bypass host-core's permission boundary. Plan mode
-          // therefore permits only the read-only BrowserPreview bridge; every
-          // other host-local tool fails closed even if a stale runtime asks for
-          // it directly.
+          // therefore permits only the read-only BrowserPreview bridge and the
+          // host-gated Browser tool, whose per-action Plan policy host-core
+          // enforces; every other host-local tool fails closed even if a stale
+          // runtime asks for it directly.
           const result =
-            params.mode === "plan" && toolName !== "BrowserPreview"
+            params.mode === "plan" &&
+            toolName !== "BrowserPreview" &&
+            toolName !== "Browser"
               ? {
                   ok: false,
                   isError: true,

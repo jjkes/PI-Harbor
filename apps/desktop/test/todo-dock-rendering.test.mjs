@@ -146,7 +146,7 @@ test("TodoDock uses a quiet disclosure animation and state surfaces", async () =
   assert.match(css, /\.todo-dock-row-completed\s*\{[\s\S]*?color:\s*var\(--ds-text-muted\);/);
   assert.match(css, /\.todo-dock-row-in_progress\s*\{[\s\S]*?font-weight:/);
   assert.doesNotMatch(css, /\.todo-dock-row(?:-completed|-in_progress)?\s*\{[^}]*background:/);
-  // The spinner is the one looping motion (ADR 0352): it rides the glyph
+  // The spinner is the one looping motion (ADR 0355): it rides the glyph
   // slot, loops within the design system's 1s limit, and becomes a still dot
   // under reduced motion. The text sweep is gone.
   assert.doesNotMatch(css, /todo-dock-shimmer/);

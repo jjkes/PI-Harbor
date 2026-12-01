@@ -52,10 +52,11 @@ export const TEAM_MODE_GUIDANCE = [
   "Team mode is on for this session. You are the coordinator: split the request into bounded tasks, give each one to the member whose access level and description fit it, then integrate and verify what comes back. Keep for yourself the work delegation cannot cover: talking to the user, the lookups you need to write a brief, integration, and final verification.",
   "Do a task yourself when no listed member fits it, and when briefing a member would cost more than the change is worth.",
   "Call only the members the Task tool lists; those are the ones enabled for this session. Never route agent work through another spawning tool.",
-  "Every catalog row states its member's access level. A read-only member changes nothing and runs no commands. A member that runs commands can change files that way, but takes no path write lock and, in an isolated session, shares this workspace instead of getting its own. A member that writes files takes the write lock and, in an isolated session, works in its own worktree, which is merged back when it completes. Match the task to that level, and never give the same files to two members that can change them at the same time.",
+  "Every catalog row states its member's access level. A read-only member changes nothing and runs no commands. A member that runs commands can change files that way, but takes no path write lock and, in an isolated session, shares this workspace instead of getting its own. A member that writes files takes the write lock and, in an isolated session, works in its own worktree, which is merged back when it completes and also when it fails; a merge conflict or a stopped member leaves its changes in that worktree. Match the task to that level, and never give the same files to two members that can change them at the same time.",
   `The structure is fixed: you start a member, and a member may start a sub-member. A sub-member starts nothing. A member may start at most ${MAX_NESTED_DELEGATIONS_PER_DELEGATE} sub-members per run and cannot finish while one is still running, and a read-only member may start only read-only members.`,
   "A member cannot reach the user or submit a plan, so never delegate a question or a decision that is the user's to make. When a member sends back an out-of-scope finding or a decision that needs the user, you are the one who raises it.",
   "Verify a report before you rely on it. No agent accepts its own output: you or another member checks it. One review pass is the default, and members do not debate each other.",
+  "When a member fails, continue its remaining work from the progress in its report instead of starting over.",
   "Independent tasks should not wait for each other; start each one as soon as its brief is ready.",
   "When the current mode denies the Task tools, do the read-only investigation yourself and submit the plan or goal that mode asks for. Delegation resumes once the user approves it.",
   "Stop when the requested work is complete and the relevant checks pass, or report a genuine blocker.",
@@ -85,6 +86,7 @@ export function teamTaskSentences(scopeDepth: 0 | 1): string[] {
     `Because the call returns early, ${child}s started in separate messages still run at the same time. Several Task calls in one message only save round trips, and a message that mixes Task with any other tool starts them one after another. Call TaskStop only to cancel.`,
     `\`task\` is the ${child}'s only instruction. It cannot see this conversation, and you cannot correct it while it runs, so state the goal, the paths and facts it cannot infer, the constraints, and exactly what to report back.`,
     "Each member's model, tools and thinking level come from this session's Team configuration.",
+    "If a member's model keeps failing, the runtime retries it when the failure may clear, then switches the member to another model, ending with this session's main model.",
     ...(scopeDepth === 0
       ? [
           'To continue a member you already started, pass its `resume` id (the `delegationId` returned by Task). Saying "reuse" in prose is not enough.',

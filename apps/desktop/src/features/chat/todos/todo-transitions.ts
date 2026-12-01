@@ -1,7 +1,7 @@
 import type { SessionTodo, SessionTodoSnapshot, TodoStatus } from "@pi-harbor/shared";
 
 /**
- * One-shot entrance marks for the session checklist (ADR 0352).
+ * One-shot entrance marks for the session checklist (ADR 0355).
  *
  * A row plays its entrance once, when a newer snapshot revision moves it into
  * `completed` or `in_progress`; the header's current step plays once when a

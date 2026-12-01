@@ -51,7 +51,8 @@ const electron = `data:text/javascript,${encodeURIComponent(`
         close: () => {},
         navigationHistory: { canGoBack: () => false, canGoForward: () => false },
         setWindowOpenHandler: () => {},
-        session: { setPermissionRequestHandler: () => {} },
+        // The real session also installs the download guard, which needs on().
+        session: { setPermissionRequestHandler: () => {}, on: () => {} },
       });
       WebContentsView.instances.push(this);
     }

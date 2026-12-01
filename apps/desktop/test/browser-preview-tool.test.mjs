@@ -140,42 +140,48 @@ test("agent runtime exposes BrowserPreview in every mode and prompts for it", ()
   assert.match(runtimeSource, /live-reloads/);
 });
 
-test("Browser tool uses its connected page without forcing the side panel open", async () => {
-  assert.match(browserPluginSource, /side panel is hidden or another session is visible/);
-  assert.match(browserPluginSource, /Background operations never take focus/);
-  assert.doesNotMatch(browserPluginSource, /await pi\.browser\.reveal\(\)/);
+test("Browser tool is builtin and served by main, not by the chrome plugin", () => {
+  // ADR 0353 D1: the plugin keeps the chrome and stops registering an agent
+  // tool, so every call passes the host-core permission gate.
+  assert.doesNotMatch(browserPluginSource, /registerTool/);
+  assert.doesNotMatch(browserPluginSource, /unregisterTool/);
+  // The builtin declaration carries the same operating rules the plugin tool
+  // used to state for the model.
+  const browserDescription = runtimeSource.slice(
+    runtimeSource.indexOf('case "Browser":'),
+    runtimeSource.indexOf('case "BrowserPreview":'),
+  );
+  assert.match(browserDescription, /panel is hidden or another session is visible/);
+  assert.match(browserDescription, /never take focus/);
+  assert.match(browserDescription, /stays valid only until the next snapshot/);
+  // Both declaration lists include it: Agent for every action, contract modes
+  // for the read-only actions host-core admits.
+  assert.match(runtimeSource, /"BrowserPreview",\n            "Browser",/);
+  assert.match(runtimeSource, /"BrowserPreview", "Browser", "Bash"/);
+  // Main serves it from the same BrowserHost the plugin chrome drives.
+  assert.match(
+    mainSource,
+    /s\.setLocalTool\(\s*"Browser",\s*createBrowserTool\(/,
+  );
+});
 
-  let registeredTool;
-  const calls = [];
-  const previousPi = globalThis.pi;
-  globalThis.pi = {
-    agent: {
-      registerTool: async (tool) => { registeredTool = tool; },
-      unregisterTool: async () => {},
-    },
-    browser: {
-      reveal: async () => { calls.push("reveal"); },
-      snapshot: async () => {
-        calls.push("snapshot");
-        return { tree: "- e1 WebArea", url: "https://fixture.invalid", title: "Fixture" };
-      },
-    },
-  };
-  try {
-    const plugin = await import("../resources/plugins/pi.browser/main.js");
-    await plugin.onLoad();
-    const result = await registeredTool.execute({ action: "snapshot" });
-    assert.deepEqual(calls, ["snapshot"]);
-    assert.deepEqual(result, {
-      ok: true,
-      action: "snapshot",
-      tree: "- e1 WebArea",
-      url: "https://fixture.invalid",
-      title: "Fixture",
-    });
-    await plugin.onUnload();
-  } finally {
-    if (previousPi === undefined) delete globalThis.pi;
-    else globalThis.pi = previousPi;
-  }
+test("Browser Plan-mode safety is host-owned and decided per action", () => {
+  // ADR 0353 §9.2: the builtin tool is one tool with mixed risk, so the
+  // runtime forwards the read-only action it is about to run and host-core
+  // admits the call only then. Evaluate/cdp raise the card to high risk.
+  const policy = runtimeSource.slice(
+    runtimeSource.indexOf("private browserPermissionParams("),
+    runtimeSource.indexOf("private isPlanSafePluginTool("),
+  );
+  assert.match(policy, /BROWSER_PLAN_SAFE_ACTIONS\.some/);
+  assert.match(policy, /planSafeActions: \[action\]/);
+  assert.match(policy, /action === "evaluate" \|\| action === "cdp" \? "high"/);
+  // ADR 0353 §9.2: `manual` marks mutating actions as confirmation-class, and
+  // host-core keeps the card even under Auto.
+  assert.match(policy, /this\.browserApproval === "manual"/);
+  assert.match(policy, /requiresConfirmation: true/);
+  assert.match(
+    runtimeSource,
+    /\.\.\.\(toolName === "Browser"\s*\? this\.browserPermissionParams\(params\)/,
+  );
 });

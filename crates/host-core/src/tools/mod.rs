@@ -679,6 +679,11 @@ pub struct ToolsExecuteParams {
     /// execute time.
     #[serde(default)]
     pub plan_safe_actions: Option<Vec<String>>,
+    /// Forces an explicit decision even under `auto` (ADR 0353 §9.2). The
+    /// calling surface sets it for actions that belong to a confirmation class;
+    /// a session grant on this tool still satisfies it.
+    #[serde(default)]
+    pub requires_confirmation: bool,
     /// Caller-requested narrowing of this call (ADR 0346). Absent leaves the
     /// call unchanged; `read-only` admits only Read, Glob, and Grep inside the
     /// session's contained roots. host-core validates the value.
@@ -1281,6 +1286,11 @@ pub async fn execute_tool_with_file_lease(
         // Authorize the desktop-owned image request through the normal host gate.
         // Only the trusted desktop runner performs the external call.
         "GenerateImages" => Ok(serde_json::json!({ "authorized": true })),
+        // The browser and computer-use tools are executed by the desktop runner
+        // (browser guest / native controller). This arm only records that the
+        // call passed the host gate; returning content here would report a
+        // result the runner never produced.
+        "Browser" | "Computer" => Ok(serde_json::json!({ "authorized": true })),
         "Read" | "Glob" | "Grep" | "Write" | "Edit" => {
             run_file_tool(
                 workspace,

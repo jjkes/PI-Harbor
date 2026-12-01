@@ -491,3 +491,24 @@ async fn refuses_a_delegate_worktree_outside_the_data_worktrees_dir() {
     siblings.sort();
     assert_eq!(siblings, vec!["feat".to_string()]);
 }
+
+#[tokio::test]
+async fn a_delegation_id_cannot_move_the_subagent_worktree() {
+    // The chain id reaches host-core from the agent sidecar through
+    // `worktree.delegate.create`, so path syntax in it must not change where
+    // the subagent's worktree is created.
+    let env = env().await;
+    for (delegation, suffix) in [
+        ("../../../escape", "-escape"),
+        ("..\\..\\..\\other", "-other"),
+    ] {
+        let root = env.create(delegation).await;
+        assert_eq!(root.parent(), env.session_root.parent(), "{delegation}");
+        let name = root.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(name.ends_with(suffix), "unexpected folder name: {name}");
+        assert!(
+            name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'),
+            "unexpected folder name: {name}"
+        );
+    }
+}

@@ -3309,7 +3309,7 @@ reasoning-level control.
   chrome. Completed task text is struck through and muted; cancelled rows are
   muted; the in-progress row remains primary and medium-weight. Each status
   symbol has a localized accessible name, and each row renders plain text.
-- The working step spins only while its session's Agent turn runs (ADR 0352):
+- The working step spins only while its session's Agent turn runs (ADR 0355):
   a 12px `currentColor` ring with a transparent right edge turns once a second
   inside the glyph slot, so no row changes shape, gains a fill, or reserves
   space for it. Exactly one spinner shows at a time: the in-progress row while

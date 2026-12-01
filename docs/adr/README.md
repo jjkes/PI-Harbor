@@ -20,6 +20,8 @@ Each ADR includes:
 
 | ID | Title | Status |
 |---|---|---|
+| computer-use-native-desktop-control | [Native desktop control as a host capability](0352-computer-use-native-desktop-control.md) | Accepted for implementation |
+| builtin-agent-browser-control | [The agent browser is a builtin capability](0353-builtin-agent-browser-control.md) | Accepted for implementation |
 | plugin-projects-list | [Read-only durable project enumeration for plugins](plugin-projects-list.md) | Accepted |
 | append-only-review-state | [Append-only review state](append-only-review-state.md) | Implemented candidate |
 | lossless-tool-image-storage | [Lossless tool-image storage and bounded history mutations](lossless-tool-image-storage.md) | Implemented candidate |
@@ -362,7 +364,7 @@ Each ADR includes:
 | 0309 | [Remove bundled macOS first-launch guidance](0309-remove-macos-first-launch-artifacts.md) | Accepted (D634; amends D457 / ADR 0296) |
 | 0310 | [Keep local permission approvals pending until resolved](0310-local-permission-approvals-without-deadline.md) | Accepted for implementation |
 | 0311 | [Recheck Live Work workspace identity at Host admission](0311-live-work-workspace-admission-guard.md) | Implemented candidate |
-| 0312 | [Session-scoped Todo checklist](0312-session-scoped-todo-checklist.md) | Accepted for implementation (amended by ADR 0352) |
+| 0312 | [Session-scoped Todo checklist](0312-session-scoped-todo-checklist.md) | Accepted for implementation (amended by ADR 0355) |
 | 0317 | [Preserve Windows resizing without the native frameless rim](0317-windows-borderless-window-resize.md) | Accepted (D637) |
 | 0313 | [Default Live Work to the Current Composer Session](0313-live-voice-default-session-target.md) | Accepted |
 | 0315 | [A spoken answer selects among an open asktool question's own options](0315-live-voice-spoken-asktool-answers.md) | Accepted for implementation (amends the Live Voice Work Session decision path for AskTool only) |
@@ -409,7 +411,8 @@ Each ADR includes:
 | 0349 | [Live tool output, and the settled result as its summary](0349-live-tool-output-and-final-result-summary.md) | Accepted (D682; extends ADR 0347's display-only rule to a running call's output) |
 | 0350 | [Session progress reports are read-only snapshots collected outside the turn](0350-session-progress-report.md) | Accepted (D681; read-only Composer snapshot, host-owned history, renderer-scheduled auto collection) |
 | 0351 | [A stored Team roster change reaches the turn that is running](0351-live-team-roster-updates.md) | Accepted (amends ADR 0338 §5, ADR 0339 §3 / §5, ADR 0343) |
-| 0352 | [Checklist motion follows the run, and a stale checklist gets one hidden reminder](0352-checklist-run-gated-motion-and-reminder.md) | Accepted (D684; amends ADR 0312) |
+| 0355 | [Checklist motion follows the run, and a stale checklist gets one hidden reminder](0355-checklist-run-gated-motion-and-reminder.md) | Accepted (D686; amends ADR 0312) |
+| 0354 | [A failing Team member retries, falls back to the coordinator's model, and hands back its progress](0354-team-delegate-failure-recovery.md) | Accepted (amends ADR 0338 §5, ADR 0329, ADR subagent-model-fallback) |
 
 
 | model-reasoning-effort-override | [Model reasoning effort override](model-reasoning-effort-override.md) | Proposed |
