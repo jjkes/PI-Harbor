@@ -114,7 +114,21 @@ nothing. The write is best effort: a failed audit must not fail the action.
 `BROWSER_PARTITION_UNAVAILABLE`, `BROWSER_DEV_SERVER_UNKNOWN`
 (`BROWSER_ERROR_CODES` in `packages/shared/src/browser-agent.ts`).
 
-## 9. Open items
+## 9. Approval modes
 
-Origin settings surface, the `manual`/`allowlist`/`auto` approval modes, request
-body capture, element picker and design mode, and `styles`/`pick` actions.
+`AppSettings.browserApproval` selects how page-mutating actions are admitted:
+
+| Value | Behaviour |
+|---|---|
+| absent / `auto` | today's behaviour: the origin policy decides, no extra cards |
+| `manual` | every mutating action (anything the shared contract classes above `low`) is marked `requiresConfirmation`, so host-core keeps the permission card even under Auto; a session grant on `Browser` is the standing answer |
+| `allowlist` | reserved: reads as `auto` until per-origin session grants exist |
+
+The mode is resolved by main at launch and rides the sidecar params; the runtime
+attaches it per call, and host-core decides. A stale runtime that omits the flag
+falls back to `auto`, which never widens what the origin policy already allows.
+
+## 10. Open items
+
+The Settings surface for the mode above and for origins, request-body capture,
+element picker and design mode, and the `pick` action.

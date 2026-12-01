@@ -83,6 +83,9 @@ pub struct PermissionEvaluationParams<'a> {
     pub declared_risk: Option<&'a str>,
     pub requires_external_path_permission: bool,
     pub plan_safe_actions: Option<&'a [String]>,
+    /// A confirmation-class action: ask unless the session already granted the
+    /// tool, regardless of the permission mode.
+    pub requires_confirmation: bool,
 }
 
 #[derive(Debug)]
@@ -181,6 +184,7 @@ impl PermissionManager {
             declared_risk: None,
             requires_external_path_permission: false,
             plan_safe_actions: None,
+            requires_confirmation: false,
         })
     }
 
@@ -209,6 +213,7 @@ impl PermissionManager {
             declared_risk,
             requires_external_path_permission,
             plan_safe_actions,
+            requires_confirmation,
         } = params;
         // The contract modes' tool allowlist is authoritative. This check
         // intentionally precedes low-risk classification, auto, grants, and
@@ -242,6 +247,20 @@ impl PermissionManager {
             } else {
                 return Some(PermissionDecision::Deny);
             }
+        }
+
+        // A confirmation-class action keeps its card in every permission mode,
+        // including `auto`: the caller already decided this effect is the kind a
+        // user wants to see. A session grant is the one standing answer.
+        if requires_confirmation {
+            if session_grants
+                .get(session_id)
+                .map(|g| g.iter().any(|t| t == tool_name))
+                .unwrap_or(false)
+            {
+                return Some(PermissionDecision::AllowSession);
+            }
+            return None;
         }
 
         if requires_external_path_permission {
@@ -664,6 +683,7 @@ mod tests {
                     declared_risk: None,
                     requires_external_path_permission: true,
                     plan_safe_actions: None,
+                    requires_confirmation: false,
                 },
             );
             assert_eq!(
@@ -681,6 +701,7 @@ mod tests {
                 declared_risk: None,
                 requires_external_path_permission: true,
                 plan_safe_actions: None,
+                requires_confirmation: false,
             });
         assert_eq!(auto, Some(PermissionDecision::AllowOnce));
     }
@@ -700,6 +721,7 @@ mod tests {
                 declared_risk: None,
                 requires_external_path_permission: true,
                 plan_safe_actions: None,
+                requires_confirmation: false,
             });
         assert_eq!(decision, Some(PermissionDecision::AllowSession));
     }
@@ -747,6 +769,7 @@ mod tests {
                         declared_risk: declared,
                         requires_external_path_permission: false,
                         plan_safe_actions: None,
+                        requires_confirmation: false,
                     });
                 assert!(
                     d.is_none(),
@@ -816,6 +839,7 @@ mod tests {
                 declared_risk: None,
                 requires_external_path_permission: false,
                 plan_safe_actions: None,
+                requires_confirmation: false,
             });
         assert_eq!(denied, Some(PermissionDecision::Deny));
 
@@ -830,6 +854,7 @@ mod tests {
                 declared_risk: None,
                 requires_external_path_permission: false,
                 plan_safe_actions: Some(&empty),
+                requires_confirmation: false,
             });
         assert_eq!(empty_denied, Some(PermissionDecision::Deny));
 
@@ -844,6 +869,7 @@ mod tests {
                 declared_risk: None,
                 requires_external_path_permission: false,
                 plan_safe_actions: Some(&actions),
+                requires_confirmation: false,
             });
         assert_eq!(admitted, Some(PermissionDecision::AllowOnce));
     }
@@ -861,6 +887,7 @@ mod tests {
                 declared_risk: None,
                 requires_external_path_permission: false,
                 plan_safe_actions: actions,
+                requires_confirmation: false,
             })
         };
         // A stale runtime that forwards no list must not admit plain page
@@ -932,6 +959,53 @@ mod tests {
                 "Computer must stay unavailable in {contract}"
             );
         }
+    }
+
+    #[test]
+    fn a_confirmation_class_action_asks_in_every_mode_until_granted() {
+        let pm = PermissionManager::default();
+        let evaluate = |grants: &HashMap<String, Vec<String>>, mode: &str| {
+            pm.evaluate_auto_with_permission_mode_and_risk_and_path(PermissionEvaluationParams {
+                session_id: "s",
+                tool_name: "Browser",
+                mode: "agent",
+                permission_mode: mode,
+                session_grants: grants,
+                declared_risk: None,
+                requires_external_path_permission: false,
+                plan_safe_actions: None,
+                requires_confirmation: true,
+            })
+        };
+        // Auto is the mode that would otherwise allow a medium-risk tool; a
+        // confirmation class still asks.
+        for mode in ["auto", "ask", "accept-edits"] {
+            assert_eq!(evaluate(&no_grants(), mode), None, "mode {mode} must ask");
+        }
+        // A session grant is the standing answer.
+        let mut grants = HashMap::new();
+        grants.insert("s".to_string(), vec!["Browser".to_string()]);
+        assert_eq!(
+            evaluate(&grants, "auto"),
+            Some(PermissionDecision::AllowSession)
+        );
+        // The contract modes' hard deny still wins: without a forwarded
+        // read-only action, Plan refuses the tool before the card is even a
+        // question. (A read-only action is never confirmation-class, so the
+        // two never combine in practice.)
+        let denied =
+            pm.evaluate_auto_with_permission_mode_and_risk_and_path(PermissionEvaluationParams {
+                session_id: "s",
+                tool_name: "Browser",
+                mode: "plan",
+                permission_mode: "auto",
+                session_grants: &no_grants(),
+                declared_risk: None,
+                requires_external_path_permission: false,
+                plan_safe_actions: None,
+                requires_confirmation: true,
+            });
+        assert_eq!(denied, Some(PermissionDecision::Deny));
     }
 
     #[test]

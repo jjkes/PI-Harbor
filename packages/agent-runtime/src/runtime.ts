@@ -169,6 +169,7 @@ import {
   GEN_UI_SKILL_ID,
   BROWSER_PLAN_SAFE_ACTIONS,
   BROWSER_ACTIONS,
+  browserActionClass,
 } from "@pi-harbor/shared";
 import { createStreamCoalescer, type StreamCoalescer } from "./stream-coalescer.js";
 import {
@@ -950,6 +951,12 @@ export type AgentRuntimeOptions = {
    * session `/fast` switch and the model binding's opt-in (ADR 0334).
    */
   fastMode?: boolean;
+  /**
+   * Browser approval mode resolved by main (ADR 0353 section 9.2). `manual`
+   * marks every page-mutating action as confirmation-class, so host-core asks
+   * even under Auto; the default keeps today's loopback-only behaviour.
+   */
+  browserApproval?: "manual" | "allowlist" | "auto";
   /** TypeSafe Jev credential, resolved by Electron main only when enabled. */
   jevApiKey?: string;
   systemPrompt?: string;
@@ -1913,6 +1920,7 @@ export class DesktopAgentRuntime {
   /** Opt-in mode removes only the retry-count ceiling; abort and backoff stay intact. */
   private infiniteProviderRetry = false;
   private fastMode = false;
+  private browserApproval: "manual" | "allowlist" | "auto" = "auto";
   private jevApiKey?: string;
   private activeProviderRetryAttempt = 0;
   private providerRetryInProgress = false;
@@ -2024,6 +2032,7 @@ export class DesktopAgentRuntime {
     this.thinkingLevel = clampThinkingLevel(opts.provider, opts.thinkingLevel);
     this.infiniteProviderRetry = opts.infiniteProviderRetry === true;
     this.fastMode = opts.fastMode === true;
+    this.browserApproval = opts.browserApproval ?? "auto";
     this.jevApiKey = opts.jevApiKey;
     this.host = opts.host;
     this.batchPlanner = new BatchPlanner(this.host, this.sessionId);
@@ -4198,11 +4207,17 @@ export class DesktopAgentRuntime {
     const action =
       isRecord(params) && typeof params.action === "string" ? params.action : "";
     const planSafe = BROWSER_PLAN_SAFE_ACTIONS.some((name) => name === action);
+    // `manual` asks for every action that can change the page, whichever
+    // permission mode is in force; host-core keeps the card unless the session
+    // already granted this tool.
+    const requiresConfirmation =
+      this.browserApproval === "manual" && browserActionClass(action) !== "low";
     const declaredRisk =
       action === "evaluate" || action === "cdp" ? "high" : undefined;
     return {
       ...(planSafe ? { planSafeActions: [action] } : {}),
       ...(declaredRisk ? { declaredRisk } : {}),
+      ...(requiresConfirmation ? { requiresConfirmation: true } : {}),
     };
   }
 

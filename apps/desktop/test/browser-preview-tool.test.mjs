@@ -176,6 +176,10 @@ test("Browser Plan-mode safety is host-owned and decided per action", () => {
   assert.match(policy, /BROWSER_PLAN_SAFE_ACTIONS\.some/);
   assert.match(policy, /planSafeActions: \[action\]/);
   assert.match(policy, /action === "evaluate" \|\| action === "cdp" \? "high"/);
+  // ADR 0353 §9.2: `manual` marks mutating actions as confirmation-class, and
+  // host-core keeps the card even under Auto.
+  assert.match(policy, /this\.browserApproval === "manual"/);
+  assert.match(policy, /requiresConfirmation: true/);
   assert.match(
     runtimeSource,
     /\.\.\.\(toolName === "Browser"\s*\? this\.browserPermissionParams\(params\)/,

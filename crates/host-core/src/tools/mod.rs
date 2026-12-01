@@ -679,6 +679,11 @@ pub struct ToolsExecuteParams {
     /// execute time.
     #[serde(default)]
     pub plan_safe_actions: Option<Vec<String>>,
+    /// Forces an explicit decision even under `auto` (ADR 0353 §9.2). The
+    /// calling surface sets it for actions that belong to a confirmation class;
+    /// a session grant on this tool still satisfies it.
+    #[serde(default)]
+    pub requires_confirmation: bool,
     /// Caller-requested narrowing of this call (ADR 0346). Absent leaves the
     /// call unchanged; `read-only` admits only Read, Glob, and Grep inside the
     /// session's contained roots. host-core validates the value.

@@ -118,6 +118,8 @@ type RuntimeParams = {
   infiniteProviderRetry?: boolean;
   /** Session `/fast` switch AND the model's opt-in, resolved by main (ADR 0334). */
   fastMode?: boolean;
+  /** Browser approval mode, resolved by main from app settings (ADR 0353). */
+  browserApproval?: "manual" | "allowlist" | "auto";
   /** Opt-in TypeSafe classifier credential resolved by Electron main. */
   jevApiKey?: string;
   provider: RuntimeProviderConfig;
@@ -362,6 +364,10 @@ async function runtimeForUnlocked(
     thinkingLevel,
     infiniteProviderRetry: params.infiniteProviderRetry === true,
     fastMode: params.fastMode === true,
+    browserApproval:
+      params.browserApproval === "manual" || params.browserApproval === "allowlist"
+        ? params.browserApproval
+        : "auto",
     jevApiKey: params.jevApiKey,
     history,
     compaction,
