@@ -1,0 +1,1196 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>账号中继与远程会话共享 · 原型图</title>
+<!--
+  Static UI prototype for docs/superpowers/specs/2026-12-01-account-relay-remote-sharing-detailed-design.zh-CN.md
+  (screen ids P-01..P-21, see §0.4 and §7 of that document). Behaviour rules come from the upstream design
+  docs/superpowers/specs/2026-12-01-account-relay-remote-sharing-design.zh-CN.md.
+  Token values are copied from apps/desktop/src/styles/tokens.css at commit 9bda2bdf5. Values marked
+  "approx" or "prototype-only" were not found in tokens.css. This file is not product code; labels are
+  zh-CN and all sample data is fictional.
+-->
+<style>
+:root,:root[data-theme="dark"]{
+  color-scheme:dark;
+  --ds-bg-primary:#181818;--ds-bg-secondary:#212121;--ds-bg-tertiary:#282828;--ds-bg-inset:#0d0d0d;
+  --ds-bg-sidebar:#000;--ds-bg-elevated-opaque:#282828;
+  --ds-bg-hover:color-mix(in oklab,#fff 6%,transparent);--ds-bg-active:color-mix(in oklab,#fff 10%,transparent);
+  --ds-bg-chip:color-mix(in oklab,#fff 6%,transparent);--ds-tile:color-mix(in oklab,#fff 3.5%,transparent);
+  --ds-text-primary:#fff;--ds-text-secondary:color-mix(in oklab,#fff 70%,transparent);
+  --ds-text-muted:color-mix(in oklab,#fff 52%,transparent);--ds-text-faint:color-mix(in oklab,#fff 38%,transparent);
+  --ds-border-default:color-mix(in oklab,#fff 8%,transparent);
+  --ds-border-subtle:color-mix(in oklab,#fff 5%,transparent); /* approx */
+  --ds-accent:#fff;--ds-focus:var(--ds-accent);
+  --ds-settings-field-bg:color-mix(in oklab,#fff 6%,transparent); /* approx */
+  --ds-settings-nav-active:color-mix(in oklab,#fff 10%,transparent); /* approx */
+  --ds-success:#40c977;--ds-warning:#ff8549;--ds-error:#ff6764;
+  --ds-scrim:color-mix(in oklab,#000 45%,transparent);
+  --ds-shadow-dialog:0 16px 48px rgba(0,0,0,.55);
+  --proto-on-accent:#181818; /* prototype-only */
+  --proto-page:#0d0d0d; /* prototype-only page backdrop */
+}
+:root[data-theme="light"]{
+  color-scheme:light;
+  --ds-bg-primary:#fff;--ds-bg-secondary:#f9f9f9;--ds-bg-tertiary:#f3f3f3;--ds-bg-inset:#ededed;
+  --ds-bg-sidebar:#f3f3f3;--ds-bg-elevated-opaque:#fff;
+  --ds-bg-hover:color-mix(in oklab,#1a1c1f 5%,transparent);--ds-bg-active:color-mix(in oklab,#1a1c1f 8%,transparent);
+  --ds-bg-chip:color-mix(in oklab,#1a1c1f 4%,transparent);--ds-tile:color-mix(in oklab,#1a1c1f 3.5%,transparent);
+  --ds-text-primary:#1a1c1f;--ds-text-secondary:color-mix(in oklab,#1a1c1f 74%,transparent);
+  --ds-text-muted:#5d5d5d;--ds-text-faint:#afafaf;
+  --ds-border-default:color-mix(in oklab,#1a1c1f 8%,transparent);--ds-border-subtle:color-mix(in oklab,#1a1c1f 5%,transparent);
+  --ds-accent:#1a1c1f;
+  --ds-settings-field-bg:#fff;--ds-settings-nav-active:color-mix(in oklab,#1a1c1f 12%,#fff);
+  --ds-success:#00a240;--ds-warning:#e25507;--ds-error:#e02e2a;
+  --ds-scrim:color-mix(in oklab,#1a1c1f 28%,transparent);
+  --ds-shadow-dialog:0 16px 48px rgba(0,0,0,.12);
+  --proto-on-accent:#fff;
+  --proto-page:#ededed;
+}
+:root{
+  --radius-xs:8px;--radius-sm:10px;--radius-md:12px;--radius-md-plus:14px;--radius-lg:16px;--radius-lg-plus:18px;--radius-full:9999px;
+  --font-sans:-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,"PingFang SC","Microsoft YaHei",sans-serif; /* CJK fallbacks are prototype-only */
+  --font-mono:ui-monospace,"SFMono-Regular","SF Mono",Menlo,Consolas,"Liberation Mono",monospace;
+  --text-xs:11px;--text-sm:12px;--text-md:13px;--text-md-plus:13.5px;--text-base:14px;--text-lg:16px;--text-xl:20px;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--proto-page);color:var(--ds-text-primary);font:var(--text-md)/1.5 var(--font-sans);-webkit-font-smoothing:antialiased}
+button,input,select{font:inherit;color:inherit}
+code,.mono{font-family:var(--font-mono);font-size:.92em}
+a{color:inherit}
+:focus-visible{outline:2px solid var(--ds-focus);outline-offset:2px}
+.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+[hidden]{display:none!important}
+
+.layout{display:grid;grid-template-columns:232px minmax(0,1fr);min-height:100vh}
+.toc{position:sticky;top:0;height:100vh;overflow:auto;padding:20px 12px;border-right:1px solid var(--ds-border-default);background:var(--ds-bg-secondary)}
+.toc h2{margin:0 8px 10px;font-size:var(--text-sm);font-weight:500;color:var(--ds-text-muted)}
+.toc ol{list-style:none;margin:0;padding:0;display:grid;gap:1px}
+.toc a{display:flex;gap:8px;padding:5px 8px;border-radius:var(--radius-xs);text-decoration:none;color:var(--ds-text-secondary);font-size:var(--text-sm)}
+.toc a:hover{background:var(--ds-bg-hover)}
+.toc a.on{background:var(--ds-bg-active);color:var(--ds-text-primary)}
+.toc a b{font-family:var(--font-mono);font-weight:500;color:var(--ds-text-muted);flex:none}
+main{padding:28px 32px 80px;min-width:0}
+.page-head{display:flex;justify-content:space-between;align-items:flex-start;gap:24px;max-width:1080px;margin:0 auto 16px}
+.page-head h1{margin:0 0 6px;font-size:var(--text-xl);font-weight:600}
+.page-head p{margin:0;color:var(--ds-text-secondary);max-width:760px}
+.legend{max-width:1080px;margin:0 auto 32px;padding:12px 16px;border:1px solid var(--ds-border-default);border-radius:var(--radius-md);color:var(--ds-text-secondary);font-size:var(--text-sm)}
+.seg{display:inline-flex;gap:2px;padding:2px;border-radius:var(--radius-sm);background:var(--ds-bg-chip);flex-wrap:wrap}
+.seg button{border:0;background:none;padding:4px 10px;border-radius:var(--radius-xs);cursor:pointer;color:var(--ds-text-secondary);font-size:var(--text-sm)}
+.seg button[aria-pressed="true"]{background:var(--ds-bg-elevated-opaque);color:var(--ds-text-primary);box-shadow:0 1px 2px rgba(0,0,0,.2)}
+
+.screen{max-width:1080px;margin:0 auto 56px;scroll-margin-top:16px}
+.screen-head{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-bottom:12px}
+.screen-head h2{margin:0;font-size:var(--text-lg);font-weight:600}
+.pid{font-family:var(--font-mono);font-size:var(--text-sm);padding:2px 8px;border-radius:var(--radius-full);background:var(--ds-bg-chip);color:var(--ds-text-secondary)}
+.ref{color:var(--ds-text-muted);font-size:var(--text-sm)}
+.states{margin-left:auto}
+
+.frame{position:relative;display:flex;min-height:560px;border:1px solid var(--ds-border-default);border-radius:var(--radius-md);overflow:hidden;background:var(--ds-bg-primary)}
+.snav{width:220px;flex:none;background:var(--ds-bg-sidebar);padding:20px 10px 14px;display:flex;flex-direction:column;gap:12px}
+.snav-search{height:30px;border-radius:var(--radius-full);background:var(--ds-settings-field-bg);color:var(--ds-text-muted);font-size:var(--text-sm);display:flex;align-items:center;padding:0 12px}
+.snav-group{display:grid;gap:1px}
+.snav-label{padding:0 10px 4px;color:var(--ds-text-muted);font-size:var(--text-sm);font-weight:500}
+.snav-item{display:flex;align-items:center;gap:10px;padding:5px 10px;border-radius:var(--radius-sm);color:var(--ds-text-secondary)}
+.snav-item::before{content:"";width:14px;height:14px;border-radius:4px;background:currentColor;opacity:.2;flex:none} /* icon placeholder */
+.snav-item.active{background:var(--ds-settings-nav-active);color:var(--ds-text-primary)}
+.snav-item .new{margin-left:auto;font-size:10px;padding:0 6px;border-radius:var(--radius-full);background:var(--ds-bg-chip);color:var(--ds-text-muted)}
+.snav-back{margin-top:auto;padding:6px 10px;border-radius:var(--radius-sm);color:var(--ds-text-secondary)}
+.scontent{flex:1;min-width:0;padding:22px 28px 32px;display:flex;flex-direction:column;gap:22px}
+.stitle{margin:0;font-size:var(--text-xl);font-weight:600}
+
+.card{display:flex;flex-direction:column;gap:8px}
+.card-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.card-head h4{margin:0;font-size:var(--text-md-plus);font-weight:600}
+.panel{display:grid;gap:4px}
+.row{display:flex;justify-content:space-between;align-items:center;gap:24px;padding:12px 16px;border-radius:var(--radius-md-plus);background:var(--ds-tile)}
+.row.stack{flex-direction:column;align-items:stretch;gap:12px}
+.row-copy{min-width:0}
+.row-title{font-size:var(--text-md-plus);font-weight:500}
+.row-detail{margin-top:3px;font-size:var(--text-sm);color:var(--ds-text-secondary)}
+.row-control{display:flex;align-items:center;gap:8px;flex:none;justify-content:flex-end;flex-wrap:wrap;max-width:320px}
+.btnrow{display:flex;gap:8px;flex-wrap:wrap}
+
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:6px 12px;border-radius:var(--radius-sm);border:1px solid var(--ds-border-default);background:var(--ds-bg-chip);font-size:var(--text-md);cursor:pointer;white-space:nowrap}
+.btn:hover{background:var(--ds-bg-active)}
+.btn:active{transform:scale(.98)}
+.btn-primary{background:var(--ds-accent);color:var(--proto-on-accent);border-color:transparent}
+.btn-primary:hover{background:var(--ds-accent);opacity:.9}
+.btn-danger{color:var(--ds-error);border-color:color-mix(in oklab,var(--ds-error) 35%,transparent);background:transparent}
+.btn-ghost{background:transparent;border-color:transparent}
+.btn[disabled]{opacity:.45;cursor:not-allowed;transform:none}
+.link{border:0;background:none;padding:0;text-decoration:underline;text-underline-offset:2px;cursor:pointer;font-size:inherit}
+.input,.select{height:32px;padding:0 10px;border-radius:var(--radius-sm);border:1px solid var(--ds-border-default);background:var(--ds-settings-field-bg);min-width:0}
+.input.wide{width:100%}
+.input.code{font-family:var(--font-mono);letter-spacing:.06em;text-transform:uppercase}
+.field{display:grid;gap:4px;font-size:var(--text-sm);color:var(--ds-text-secondary)}
+.form{display:grid;gap:12px;max-width:380px}
+.check{display:flex;align-items:flex-start;gap:8px}
+.check input{margin-top:3px}
+.switch{position:relative;width:36px;height:20px;border-radius:var(--radius-full);border:0;padding:0;background:var(--ds-bg-active);cursor:pointer;flex:none}
+.switch::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.35);transition:transform .15s}
+.switch[aria-checked="true"]{background:var(--ds-success)}
+.switch[aria-checked="true"]::after{transform:translateX(16px)}
+.switch[disabled]{opacity:.4;cursor:not-allowed}
+
+.badge{display:inline-flex;align-items:center;gap:5px;border-radius:var(--radius-full);padding:2px 8px;font-size:var(--text-xs);line-height:1.5;background:color-mix(in oklab,var(--ds-text-primary) 8%,transparent);color:var(--ds-text-secondary);white-space:nowrap}
+.badge.ok{background:color-mix(in oklab,var(--ds-success) 16%,transparent);color:var(--ds-success)}
+.badge.warn{background:color-mix(in oklab,var(--ds-warning) 16%,transparent);color:var(--ds-warning)}
+.badge.err{background:color-mix(in oklab,var(--ds-error) 16%,transparent);color:var(--ds-error)}
+.dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--ds-text-faint);flex:none}
+.dot.ok{background:var(--ds-success)}.dot.warn{background:var(--ds-warning)}.dot.err{background:var(--ds-error)}
+.banner{display:flex;gap:12px;align-items:flex-start;padding:10px 14px;border-radius:var(--radius-md);border:1px solid var(--ds-border-default);background:var(--ds-tile)}
+.banner::before{content:"";width:8px;height:8px;margin-top:6px;border-radius:50%;background:var(--ds-text-muted);flex:none}
+.banner b{display:block;font-weight:600;margin-bottom:2px}
+.banner p{margin:0;color:var(--ds-text-secondary)}
+.banner .actions{margin-left:auto;display:flex;gap:6px;flex:none;align-self:center;flex-wrap:wrap}
+.banner.warn{border-color:color-mix(in oklab,var(--ds-warning) 40%,transparent);background:color-mix(in oklab,var(--ds-warning) 8%,transparent)}
+.banner.err{border-color:color-mix(in oklab,var(--ds-error) 45%,transparent);background:color-mix(in oklab,var(--ds-error) 8%,transparent)}
+.banner.ok{border-color:color-mix(in oklab,var(--ds-success) 40%,transparent);background:color-mix(in oklab,var(--ds-success) 8%,transparent)}
+.banner.warn::before{background:var(--ds-warning)}.banner.err::before{background:var(--ds-error)}.banner.ok::before{background:var(--ds-success)}
+
+.scrim{position:absolute;inset:0;z-index:5;display:flex;align-items:center;justify-content:center;padding:24px;background:var(--ds-scrim)}
+.dialog{width:min(100%,460px);display:flex;flex-direction:column;gap:12px;padding:18px;border:1px solid var(--ds-border-default);border-radius:var(--radius-lg-plus);background:var(--ds-bg-elevated-opaque);box-shadow:var(--ds-shadow-dialog)}
+.dialog.wide{width:min(100%,620px)}
+.dialog h4{margin:0;font-size:var(--text-base);font-weight:600}
+.dialog p{margin:0;color:var(--ds-text-secondary)}
+.dialog ul{margin:0;padding-left:18px;color:var(--ds-text-secondary);display:grid;gap:4px}
+.dialog-foot{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-top:4px}
+.dialog-foot .spacer{margin-right:auto}
+.codebox{font-family:var(--font-mono);font-size:22px;letter-spacing:.08em;text-align:center;padding:14px;border-radius:var(--radius-md);background:var(--ds-bg-inset);user-select:all;overflow-wrap:anywhere}
+.codebox.small{font-size:15px;line-height:1.7;letter-spacing:.04em}
+.codebox.dim{opacity:.35;text-decoration:line-through}
+.fp{font-family:var(--font-mono);letter-spacing:.04em}
+.fp.big{display:block;font-size:22px;padding:10px 14px;border-radius:var(--radius-md);background:var(--ds-bg-inset);text-align:center}
+.toast{position:absolute;right:20px;bottom:20px;z-index:6;padding:10px 14px;border-radius:var(--radius-md);background:var(--ds-bg-elevated-opaque);border:1px solid var(--ds-border-default);box-shadow:var(--ds-shadow-dialog)}
+
+.tbl-wrap{overflow-x:auto}
+.tbl{width:100%;border-collapse:separate;border-spacing:0 4px}
+.tbl th{text-align:left;font-weight:500;color:var(--ds-text-muted);font-size:var(--text-sm);padding:0 12px 2px}
+.tbl td{background:var(--ds-tile);padding:10px 12px;vertical-align:middle}
+.tbl td:first-child{border-radius:var(--radius-md) 0 0 var(--radius-md)}
+.tbl td:last-child{border-radius:0 var(--radius-md) var(--radius-md) 0;text-align:right}
+.tbl .sub{display:block;color:var(--ds-text-muted);font-size:var(--text-xs)}
+
+.notes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:12px}
+.notes section{padding:12px 14px;border-radius:var(--radius-md);border:1px solid var(--ds-border-default);background:var(--ds-bg-secondary);font-size:var(--text-sm);color:var(--ds-text-secondary)}
+.notes h3{margin:0 0 6px;font-size:var(--text-sm);font-weight:600;color:var(--ds-text-primary)}
+.notes ul{margin:0;padding-left:16px;display:grid;gap:4px}
+
+.app-side{width:232px;flex:none;background:var(--ds-bg-sidebar);padding:14px 8px;display:flex;flex-direction:column;gap:12px}
+.side-group{display:grid;gap:1px}
+.side-label{display:flex;align-items:center;gap:6px;padding:4px 10px;color:var(--ds-text-muted);font-size:var(--text-sm)}
+.side-label .badge{margin-left:auto}
+.side-item{display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:var(--radius-sm);color:var(--ds-text-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.side-item.active{background:var(--ds-bg-active);color:var(--ds-text-primary)}
+.side-item.off{opacity:.5}
+.chat{flex:1;min-width:0;display:flex;flex-direction:column}
+.chat-bar{min-height:44px;display:flex;align-items:center;gap:8px;padding:0 18px;border-bottom:1px solid var(--ds-border-subtle);flex-wrap:wrap}
+.chat-bar .muted{color:var(--ds-text-muted)}
+.chat-body{flex:1;width:100%;max-width:760px;margin:0 auto;padding:20px 24px;display:flex;flex-direction:column;gap:14px}
+.msg{display:flex;flex-direction:column;gap:4px}
+.msg.user{align-items:flex-end}
+.bubble{max-width:80%;padding:9px 13px;border-radius:var(--radius-lg);background:var(--ds-bg-chip)}
+.origin{display:inline-flex;align-items:center;gap:4px;font-size:var(--text-xs);color:var(--ds-text-muted)}
+.tool{display:grid;gap:8px;padding:12px 14px;border:1px solid var(--ds-border-default);border-radius:var(--radius-md);background:var(--ds-bg-secondary)}
+.tool-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.tool-actions{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}
+.composer{margin:0 24px 18px;padding:12px 14px;border-radius:var(--radius-lg);border:1px solid var(--ds-border-default);background:var(--ds-bg-secondary);color:var(--ds-text-muted);display:flex;justify-content:space-between;align-items:center;gap:12px}
+.queue{border:1px solid var(--ds-border-default);border-radius:var(--radius-md);overflow:hidden}
+.queue-head{display:flex;align-items:center;gap:10px;padding:10px 14px;background:var(--ds-tile);flex-wrap:wrap}
+.queue-item{display:flex;align-items:center;gap:10px;padding:9px 14px;border-top:1px solid var(--ds-border-subtle)}
+.queue-item .origin{margin-left:auto}
+.cancelled{text-decoration:line-through;color:var(--ds-text-muted)}
+.sys-note{align-self:center;font-size:var(--text-sm);color:var(--ds-text-muted);padding:6px 12px;border-radius:var(--radius-full);background:var(--ds-bg-chip);text-align:center}
+
+@media (max-width:1100px){.layout{grid-template-columns:1fr}.toc{position:static;height:auto;border-right:0;border-bottom:1px solid var(--ds-border-default)}.toc ol{grid-template-columns:repeat(auto-fill,minmax(200px,1fr))}}
+@media (max-width:760px){main{padding:20px 14px 60px}.page-head{flex-direction:column}.snav{display:none}.frame{flex-direction:column}.app-side{width:auto}.row{flex-direction:column;align-items:stretch}.row-control{max-width:none;justify-content:flex-start}.notes{grid-template-columns:1fr}}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+.qr{display:grid;grid-template-columns:repeat(17,1fr);gap:1px;width:136px;height:136px;padding:8px;border-radius:var(--radius-sm);background:#fff;flex:none}
+.qr i{background:#fff}
+.qr i.on{background:#000}
+.qr-row{display:flex;align-items:center;gap:14px;margin-top:12px}
+</style>
+<script>
+const NAV=[["偏好",["常规","AI","语音","快捷键"]],["智能体",["指令","模型","技能","MCP","子智能体"]],["工作区",["项目"]],["系统",["账号与远程共享","云同步","远程主机","信息"]]];
+function renderNav(el){
+  const active=el.dataset.active;
+  let html='<div class="snav-search">搜索设置</div>';
+  for(const [group,items] of NAV){
+    html+='<div class="snav-group"><div class="snav-label">'+group+'</div>';
+    for(const item of items){
+      html+='<div class="snav-item'+(item===active?' active':'')+'">'+item+(item==="账号与远程共享"?'<span class="new">新</span>':'')+'</div>';
+    }
+    html+='</div>';
+  }
+  el.innerHTML=html+'<div class="snav-back">返回应用</div>';
+  el.setAttribute("aria-hidden","true");
+}
+function matches(list,state){return list.split(/\s+/).includes(state)}
+function setState(frame,state){
+  frame.dataset.state=state;
+  frame.querySelectorAll("[data-when]").forEach(el=>{el.hidden=!matches(el.dataset.when,state)});
+  frame.querySelectorAll("[data-when-not]").forEach(el=>{el.hidden=matches(el.dataset.whenNot,state)});
+  frame.querySelectorAll("[data-checked-in]").forEach(el=>{el.setAttribute("aria-checked",String(matches(el.dataset.checkedIn,state)))});
+  frame.querySelectorAll("[data-disabled-in]").forEach(el=>{el.disabled=matches(el.dataset.disabledIn,state)});
+  document.querySelectorAll('.states[data-for="'+frame.id+'"] button').forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.state===state)));
+}
+document.addEventListener("DOMContentLoaded",()=>{
+  document.querySelectorAll(".snav").forEach(renderNav);
+  document.querySelectorAll(".qr").forEach(q=>{
+    const n=17;let s=7;
+    for(let r=0;r<n;r++)for(let c=0;c<n;c++){
+      const a=r<5?0:r>=n-5?n-5:-1,b=c<5?0:c>=n-5?n-5:-1;
+      const f=a>=0&&b>=0&&!(a>0&&b>0);let on;
+      if(f){const lr=r-a,lc=c-b;on=lr===0||lr===4||lc===0||lc===4||(lr===2&&lc===2)}
+      else{s=(s*1103515245+12345)%2147483648;on=s%3===0}
+      const d=document.createElement("i");if(on)d.className="on";q.append(d);
+    }
+  });
+  document.querySelectorAll(".frame[data-state]").forEach(f=>setState(f,f.dataset.state));
+  document.addEventListener("click",e=>{
+    const t=e.target.closest("button");
+    if(!t||t.disabled)return;
+    if(t.dataset.themeBtn){
+      document.documentElement.dataset.theme=t.dataset.themeBtn;
+      document.querySelectorAll("[data-theme-btn]").forEach(b=>b.setAttribute("aria-pressed",String(b===t)));
+      return;
+    }
+    const group=t.closest(".states");
+    if(group&&t.dataset.state){setState(document.getElementById(group.dataset.for),t.dataset.state);return}
+    const frame=t.closest(".frame");
+    if(frame&&(t.dataset.gotoOn||t.dataset.gotoOff)){setState(frame,t.getAttribute("aria-checked")==="true"?t.dataset.gotoOff:t.dataset.gotoOn);return}
+    if(frame&&t.dataset.goto){setState(frame,t.dataset.goto);return}
+    if(t.getAttribute("role")==="switch"&&!t.hasAttribute("data-checked-in")){t.setAttribute("aria-checked",String(t.getAttribute("aria-checked")!=="true"))}
+  });
+  document.addEventListener("change",e=>{
+    const t=e.target;
+    if(t.dataset&&t.dataset.enables){t.closest(".frame").querySelectorAll(t.dataset.enables).forEach(b=>{b.disabled=!t.checked})}
+  });
+  const toc=document.getElementById("toc-list");
+  const links=new Map();
+  document.querySelectorAll("section.screen").forEach(s=>{
+    const li=document.createElement("li");const a=document.createElement("a");a.href="#"+s.id;
+    const b=document.createElement("b");b.textContent=s.id.toUpperCase();
+    a.append(b,document.createTextNode(s.dataset.title));li.append(a);toc.append(li);links.set(s.id,a);
+  });
+  const io=new IntersectionObserver(entries=>{entries.forEach(en=>{if(en.isIntersecting){links.forEach(a=>a.classList.remove("on"));links.get(en.target.id).classList.add("on")}})},{rootMargin:"-30% 0px -60% 0px"});
+  document.querySelectorAll("section.screen").forEach(s=>io.observe(s));
+});
+</script>
+</head>
+<body>
+<div class="layout">
+<nav class="toc" aria-label="界面索引"><h2>界面索引</h2><ol id="toc-list"></ol></nav>
+<main>
+<header class="page-head">
+  <div>
+    <h1>账号中继与远程会话共享 · 原型图</h1>
+    <p>静态原型，不是产品代码。界面编号对应详细设计 <code>2026-12-01-account-relay-remote-sharing-detailed-design.zh-CN.md</code> 的 §0.4 与 §7；行为规则以概要设计为准。token 取自 <code>apps/desktop/src/styles/tokens.css</code>（提交 9bda2bdf5）。每个界面右上角可以切换状态，下方说明列出字段、规则和操作。<a href="account-relay-android-app.html">安卓 App 原型</a></p>
+  </div>
+  <div class="seg" role="group" aria-label="主题">
+    <button type="button" data-theme-btn="dark" aria-pressed="true">深色</button>
+    <button type="button" data-theme-btn="light" aria-pressed="false">浅色</button>
+  </div>
+</header>
+<p class="legend">示例数据：账号 <code>lin@example.com</code>，中继 <code>https://relay.example.com</code>（打包时固定）。本机 MacBook-Pro（指纹 <span class="fp">k3m9-x2pq-7tvd</span>）；MacBook-Work（<span class="fp">h7wq-4nce-9bza</span>）；Desktop-Win（<span class="fp">p2ds-8kva-m3jx</span>，常离线，没有保险库权限）；待配对的 ThinkPad-X1（<span class="fp">t5rg-1yke-6fwp</span>）；手机 Pixel 8（安卓，<span class="fp">m4qz-7hcd-2wkn</span>，只能操控远程会话，没有保险库权限）。</p>
+
+<section class="screen" id="p-01" data-title="账号与远程共享总览">
+  <div class="screen-head"><span class="pid">P-01</span><h2>账号与远程共享总览</h2><span class="ref">概要设计 §11.5 · 详细设计 §7</span></div>
+  <div class="frame" id="f-01">
+    <div class="snav" data-active="账号与远程共享"></div>
+    <div class="scontent">
+      <h3 class="stitle">账号与远程共享</h3>
+      <section class="card"><div class="card-head"><h4>中继服务器</h4></div><div class="panel">
+        <div class="row"><div class="row-copy"><div class="row-title">服务器地址</div><div class="row-detail mono">https://relay.example.com</div><div class="row-detail">打包时固定，不能修改</div></div><div class="row-control"><span class="badge ok"><span class="dot ok"></span>已连接</span></div></div>
+      </div></section>
+      <section class="card"><div class="card-head"><h4>账号</h4></div><div class="panel">
+        <div class="row"><div class="row-copy"><div class="row-title">lin@example.com</div><div class="row-detail">已登录</div></div><div class="row-control"><button class="btn" type="button">修改口令</button><button class="btn" type="button">退出登录</button></div></div>
+        <div class="row"><div class="row-copy"><div class="row-title">设备名</div><div class="row-detail">其他设备上显示的名字</div></div><div class="row-control"><input class="input" value="MacBook-Pro" aria-label="设备名"></div></div>
+      </div></section>
+      <section class="card"><div class="card-head"><h4>本机信任状态</h4></div><div class="panel">
+        <div class="row"><div class="row-copy"><div class="row-title">已信任</div><div class="row-detail">指纹 <span class="fp">k3m9-x2pq-7tvd</span> · 2026-11-02 创建账号</div></div><div class="row-control"><span class="badge ok">已信任</span></div></div>
+      </div></section>
+      <section class="card"><div class="card-head"><h4>远程共享</h4></div><div class="panel">
+        <div class="row"><div class="row-copy"><div class="row-title">远程共享</div><div class="row-detail">在线 · 可以使用 1 台设备的会话（MacBook-Work）</div></div><div class="row-control"><span class="badge ok"><span class="dot ok"></span>在线</span><button class="switch" type="button" role="switch" aria-checked="true" aria-label="远程共享"></button></div></div>
+        <div class="row"><div class="row-copy"><div class="row-title">远程 turn 的权限上限</div><div class="row-detail">远程设备发起的 turn 最多用到的权限模式</div></div><div class="row-control"><select class="select" aria-label="远程 turn 的权限上限"><option selected>每次询问（ask）</option><option>自动接受编辑（accept-edits）</option><option>全自动（auto）</option></select></div></div>
+        <div class="row"><div class="row-copy"><div class="row-title">只允许本机审批</div><div class="row-detail">远程设备不能批准命令和文件修改，仍可以回答提问</div></div><div class="row-control"><button class="switch" type="button" role="switch" aria-checked="false" aria-label="只允许本机审批"></button></div></div>
+      </div></section>
+      <section class="card"><div class="card-head"><h4>我的设备</h4><button class="btn" type="button">添加设备</button></div>
+        <div class="tbl-wrap"><table class="tbl"><thead><tr><th>设备</th><th>指纹</th><th>加入时间</th><th>状态</th><th>同步 API 密钥</th><th><span class="vh">操作</span></th></tr></thead><tbody>
+          <tr><td>MacBook-Pro<span class="sub">macOS · 本机</span></td><td class="fp">k3m9-x2pq-7tvd</td><td>2026-11-02</td><td><span class="badge ok"><span class="dot ok"></span>在线 · 共享中</span></td><td><span class="badge">可同步</span></td><td>—</td></tr>
+          <tr><td>MacBook-Work<span class="sub">macOS</span></td><td class="fp">h7wq-4nce-9bza</td><td>2026-11-05</td><td><span class="badge ok"><span class="dot ok"></span>在线 · 共享中</span></td><td><span class="badge">可同步</span></td><td><button class="btn btn-ghost" type="button">移除</button></td></tr>
+          <tr><td>Desktop-Win<span class="sub">Windows</span></td><td class="fp">p2ds-8kva-m3jx</td><td>2026-11-20</td><td><span class="badge"><span class="dot"></span>离线 · 2 小时前</span></td><td><span class="badge">无权限</span></td><td><button class="btn btn-ghost" type="button">移除</button></td></tr>
+        </tbody></table></div>
+        <div class="panel"><div class="row"><div class="row-copy"><div class="row-title">恢复密钥</div><div class="row-detail">已设置 · 2026-11-02</div></div><div class="row-control"><button class="btn" type="button">更换恢复密钥</button></div></div></div>
+      </section>
+      <section class="card"><div class="card-head"><h4>同步 API 密钥</h4></div><div class="panel">
+        <div class="row"><div class="row-copy"><div class="row-title">同步 API 密钥</div><div class="row-detail">账号保险库 · 上次同步 3 分钟前 · 没有冲突</div></div><div class="row-control"><button class="link" type="button">查看详情</button><button class="switch" type="button" role="switch" aria-checked="true" aria-label="同步 API 密钥"></button></div></div>
+      </div></section>
+    </div>
+  </div>
+  <div class="notes">
+    <section><h3>字段与来源</h3><ul>
+      <li>页面放在 设置 → 系统，排在“云同步”之前；分区顺序按概要设计 §11.5。</li>
+      <li>设备名、平台、指纹、加入时间来自信任链里签名的设备描述，中继改不了；在线和共享状态来自中继推送，只作提示（§9.2）。</li>
+      <li>指纹是 <code>deviceId</code> 的前 12 个字符，4 个一组（§8.1）。</li>
+    </ul></section>
+    <section><h3>状态</h3><ul>
+      <li>远程共享的五种状态见 P-07；未登录见 P-02；等待配对见 P-04。</li>
+      <li>同步 API 密钥的各种状态见 P-12；设备列表的其他状态见 P-08。</li>
+      <li>需要醒目提示的事件以横幅显示在页首，见 P-19。</li>
+    </ul></section>
+    <section><h3>操作</h3><ul>
+      <li>设备名失焦后保存，追加 <code>device.update</code>，只能改本机（§8.2）。</li>
+      <li>修改口令只能在已信任设备上做，会吊销其他设备的令牌族（§7.2）。</li>
+      <li>服务器地址在打包时固定，界面上不能修改（多端文档 §1）。</li>
+    </ul></section>
+  </div>
+</section>
+
+<section class="screen" id="p-02" data-title="登录与首台设备开通">
+  <div class="screen-head"><span class="pid">P-02</span><h2>登录与首台设备开通</h2><span class="ref">概要设计 §7.1–§7.3、§8.4</span>
+    <div class="seg states" role="group" aria-label="P-02 状态" data-for="f-02">
+      <button type="button" data-state="login">登录</button><button type="button" data-state="setup">用开通码开通</button><button type="button" data-state="error">口令错误</button><button type="button" data-state="backoff">退避中</button><button type="button" data-state="unreachable">连不上中继</button>
+    </div></div>
+  <div class="frame" id="f-02" data-state="login">
+    <div class="snav" data-active="账号与远程共享"></div>
+    <div class="scontent">
+      <h3 class="stitle">账号与远程共享</h3>
+      <div class="banner"><p>登录后，同一账号下的设备可以互相远程使用会话，并同步 API 密钥。中继服务器由你自己部署和运营，地址在打包时固定。</p></div>
+      <section class="card"><div class="card-head"><h4>中继服务器</h4></div><div class="panel">
+        <div class="row"><div class="row-copy"><div class="row-title">服务器地址</div><div class="row-detail mono">https://relay.example.com</div><div class="row-detail">打包时固定，不能修改</div></div><div class="row-control"><span class="badge ok" data-when-not="unreachable">可连接</span><span class="badge err" data-when="unreachable">连不上</span></div></div>
+      </div></section>
+      <div class="banner err" data-when="unreachable"><div><b>连不上中继服务器</b><p>检查地址和网络。本机的会话和设置不受影响。</p></div><div class="actions"><button class="btn" type="button">重试</button></div></div>
+      <div class="banner err" data-when="error"><div><b>邮箱或口令不正确</b><p>为了不暴露账号是否存在，这里不区分两种情况。</p></div></div>
+      <div class="banner warn" data-when="backoff"><div><b>尝试次数过多</b><p>请在 32 秒后再试。连续失败 5 次后，等待时间从 1 秒起翻倍，最长 15 分钟。</p></div></div>
+      <section class="card"><div class="card-head"><h4>账号</h4></div><div class="panel"><div class="row stack">
+        <div class="form">
+          <label class="field">邮箱<input class="input wide" value="lin@example.com"></label>
+          <label class="field" data-when="setup">开通码（管理员提供，24 小时内有效，只能用一次）<input class="input wide code" placeholder="开通码"></label>
+          <label class="field"><span data-when-not="setup">口令</span><span data-when="setup">设置口令</span><input class="input wide" type="password" value="example-pass"></label>
+          <label class="field" data-when="setup">确认口令<input class="input wide" type="password"></label>
+          <div class="btnrow">
+            <button class="btn btn-primary" type="button" data-when-not="setup" data-disabled-in="backoff unreachable">登录</button>
+            <button class="btn btn-primary" type="button" data-when="setup">开通并登录</button>
+            <button class="btn btn-ghost" type="button" data-goto="setup" data-when-not="setup">我有开通码</button>
+            <button class="btn btn-ghost" type="button" data-goto="login" data-when="setup">返回登录</button>
+          </div>
+        </div>
+      </div></div></section>
+    </div>
+  </div>
+  <div class="notes">
+    <section><h3>字段</h3><ul>
+      <li>未登录时只显示中继服务器和账号两个分区（§11.5）。</li>
+      <li>开通码由管理员用 <code>create-account</code> 发出；忘记口令时用 <code>issue-setup-code</code> 重发，用它登录只重置口令，不改变设备信任和保险库（§7.1）。</li>
+    </ul></section>
+    <section><h3>规则</h3><ul>
+      <li>错误提示不区分“邮箱不存在”和“口令错误”；中继对不存在的邮箱也做一次假哈希（§7.3）。</li>
+      <li>退避按（账号, IP）计算，不锁账号；同一 IP 10 分钟内失败 30 次，封禁 15 分钟（§7.3）。</li>
+    </ul></section>
+    <section><h3>结果</h3><ul>
+      <li>账号还没有信任链（用开通码开通）→ P-03；有信任链、本机不在链上 → P-04；本机已在链上 → P-01。</li>
+      <li>开放注册（<code>RELAY_OPEN_SIGNUP=1</code>）时，“我有开通码”换成“注册”，注册与创世在同一个请求里完成（§7.1）。</li>
+    </ul></section>
+  </div>
+</section>
+
+<section class="screen" id="p-03" data-title="首台设备：设置恢复密钥">
+  <div class="screen-head"><span class="pid">P-03</span><h2>首台设备：设置恢复密钥</h2><span class="ref">概要设计 §8.4、§8.6</span>
+    <div class="seg states" role="group" aria-label="P-03 状态" data-for="f-03"><button type="button" data-state="show">显示恢复密钥</button><button type="button" data-state="skip">确认跳过</button></div></div>
+  <div class="frame" id="f-03" data-state="show">
+    <div class="snav" data-active="账号与远程共享"></div>
+    <div class="scontent">
+      <h3 class="stitle">账号与远程共享</h3>
+      <section class="card"><div class="card-head"><h4>本机信任状态</h4></div><div class="panel"><div class="row"><div class="row-copy"><div class="row-title">账号的第一台设备</div><div class="row-detail">已创建信任链，本机已信任</div></div><div class="row-control"><span class="badge ok">已信任</span></div></div></div></section>
+      <div class="scrim">
+        <div class="dialog" role="dialog" aria-modal="true" aria-label="保存恢复密钥" data-when="show">
+          <h4>保存恢复密钥</h4>
+          <p>丢失所有设备时，用它把新设备加入账号、找回同步的 API 密钥。它只显示这一次，本机和中继都不保存。拿到它和账号口令的人可以加入自己的设备，请离线妥善保管。</p>
+          <div class="codebox small">RK7M-2QXD-9TAP-4ZHW-3NCB-8VJF-6KRE-1YGS-5PMT-QW2X-7DNH-4BCA-9FZJ</div>
+          <label class="check"><input type="checkbox" data-enables=".need-saved">我已把恢复密钥保存在安全的地方</label>
+          <div class="dialog-foot"><button class="btn btn-ghost spacer" type="button" data-goto="skip">暂不设置</button><button class="btn" type="button">复制</button><button class="btn btn-primary need-saved" type="button" disabled>完成</button></div>
+        </div>
+        <div class="dialog" role="dialog" aria-modal="true" aria-label="不设置恢复密钥" data-when="skip">
+          <h4>不设置恢复密钥？</h4>
+          <ul><li>丢失所有设备后，保险库里同步的 API 密钥无法找回，只能请管理员重置后重新录入。</li><li>以后再设置，要经过 72 小时等待期才生效。</li></ul>
+          <div class="dialog-foot"><button class="btn" type="button" data-goto="show">返回</button><button class="btn btn-danger" type="button">仍然跳过</button></div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="notes">
+    <section><h3>字段</h3><ul>
+      <li>恢复密钥是 32 字节随机数，base32 分组显示（§8.6）。</li>
+      <li>创世时设置的恢复密钥写进 <code>genesis</code>，由新恢复密钥联署，立即生效（§8.2、§8.4）。</li>
+    </ul></section>
+    <section><h3>规则</h3><ul>
+      <li>跳过时必须说明两点后果（§8.4）。</li>
+      <li>保险库开启后，vault key 也为恢复密钥包装一份（§10.4）。</li>
+    </ul></section>
+    <section><h3>操作</h3><ul>
+      <li>勾选“已保存”后“完成”才可用。</li>
+      <li>关闭后无法再查看，只能在 P-10 更换。</li>
+    </ul></section>
+  </div>
+</section>
+
+<section class="screen" id="p-04" data-title="新设备：等待配对">
+  <div class="screen-head"><span class="pid">P-04</span><h2>新设备：等待配对</h2><span class="ref">概要设计 §8.5、§10.5</span>
+    <div class="seg states" role="group" aria-label="P-04 状态" data-for="f-04"><button type="button" data-state="wait">等待</button><button type="button" data-state="enter">输入配对码</button><button type="button" data-state="confirming">等待对方确认</button><button type="button" data-state="joined">已加入</button><button type="button" data-state="failed">失败</button></div></div>
+  <div class="frame" id="f-04" data-state="wait">
+    <div class="snav" data-active="账号与远程共享"></div>
+    <div class="scontent">
+      <h3 class="stitle">账号与远程共享</h3>
+      <section class="card"><div class="card-head"><h4>账号</h4></div><div class="panel"><div class="row"><div class="row-copy"><div class="row-title">lin@example.com</div><div class="row-detail">已登录 · 本机 ThinkPad-X1</div></div><div class="row-control"><button class="btn" type="button">退出登录</button></div></div></div></section>
+      <section class="card"><div class="card-head"><h4>本机信任状态</h4></div><div class="panel">
+        <div class="row stack" data-when-not="joined">
+          <div class="card-head"><div><div class="row-title">等待配对</div><div class="row-detail">本机还没有加入账号。在一台已登录的设备上打开 设置 → 系统 → 账号与远程共享，选择“添加设备”，再把显示的配对码输入这里。</div></div><span class="badge warn">等待配对</span></div>
+          <div><div class="row-detail">本机指纹（确认时与另一台设备上显示的核对）</div><span class="fp big">t5rg-1yke-6fwp</span></div>
+          <div class="form" data-when="enter failed"><label class="field">配对码<input class="input wide code" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX"></label><div><button class="btn btn-primary" type="button" data-goto="confirming">加入</button></div></div>
+          <div class="banner" data-when="confirming"><p>已提交，等待生成配对码的设备确认。请在那台设备上核对上面的指纹。</p><div class="actions"><button class="btn" type="button" data-goto="wait">取消</button></div></div>
+          <div class="banner err" data-when="failed"><div><b>没有加入</b><p>配对码不对、已过期或已经用过；或者另一台设备上指纹核对不一致，已取消。请在已登录的设备上重新生成配对码。</p></div></div>
+          <div class="btnrow" data-when="wait"><button class="btn btn-primary" type="button" data-goto="enter">输入配对码</button><button class="btn" type="button">使用恢复密钥</button></div>
+        </div>
+        <div class="row" data-when="joined"><div class="row-copy"><div class="row-title">已信任</div><div class="row-detail">已由 MacBook-Pro 加入账号，信任链校验通过。正在同步 API 密钥。</div></div><div class="row-control"><span class="badge ok">已信任</span></div></div>
+      </div></section>
+      <section class="card"><div class="card-head"><h4>远程共享</h4></div><div class="panel"><div class="row"><div class="row-copy"><div class="row-title">远程共享</div><div class="row-detail" data-when-not="joined">本机加入账号后才能开启</div><div class="row-detail" data-when="joined">关闭</div></div><div class="row-control"><button class="switch" type="button" role="switch" aria-checked="false" aria-label="远程共享" data-disabled-in="wait enter confirming failed"></button></div></div></div></section>
+    </div>
+  </div>
+  <div class="notes">
+    <section><h3>字段</h3><ul>
+      <li>等待配对时只显示账号、本机信任状态和禁用的远程共享；我的设备、同步 API 密钥在加入后出现。</li>
+      <li>指纹来自本机签名公钥（§8.1）。生成配对码的设备名要等拿到信任链后才知道，所以等待时不显示。</li>
+    </ul></section>
+    <section><h3>规则</h3><ul>
+      <li>配对码输错时，派生出的 <code>pairingId</code> 对不上任何信箱，中继直接返回不存在，请求不会送到对方（§8.5）。</li>
+      <li>收到 <code>accept</code> 后校验 <code>mac2</code>、固定创世哈希、拉取并校验整条链，确认链上有本机的 <code>device.add</code>，才显示“已信任”（§8.5 第 7 步）。</li>
+    </ul></section>
+    <section><h3>操作</h3><ul>
+      <li>配对码 20 个字符，输入时忽略大小写和分隔符（本文建议）。</li>
+      <li>“使用恢复密钥” → P-11。</li>
+      <li>拿到保险库权限、本机没有配置别的同步后端时自动开始同步；已经用 S3 时只提示（§10.5）。</li>
+    </ul></section>
+  </div>
+</section>
+
+<section class="screen" id="p-05" data-title="添加设备：配对码">
+  <div class="screen-head"><span class="pid">P-05</span><h2>添加设备：配对码</h2><span class="ref">概要设计 §8.5</span>
+    <div class="seg states" role="group" aria-label="P-05 状态" data-for="f-05"><button type="button" data-state="code">有效</button><button type="button" data-state="expired">已过期</button><button type="button" data-state="invalid">校验失败</button></div></div>
+  <div class="frame" id="f-05" data-state="code">
+    <div class="snav" data-active="账号与远程共享"></div>
+    <div class="scontent">
+      <h3 class="stitle">账号与远程共享</h3>
+      <section class="card"><div class="card-head"><h4>我的设备</h4><button class="btn" type="button">添加设备</button></div><div class="panel"><div class="row"><div class="row-copy"><div class="row-title">MacBook-Pro</div><div class="row-detail">macOS · 本机</div></div></div></div></section>
+      <div class="scrim"><div class="dialog" role="dialog" aria-modal="true" aria-label="添加设备">
+        <h4>添加设备</h4>
+        <p>在新设备上登录同一账号，打开 设置 → 系统 → 账号与远程共享，选择“输入配对码”。手机也可以直接扫码。</p>
+        <div class="codebox" data-when="code">7KQ2-M9XD-4TRA-PZ6H-3WCN</div>
+        <div class="codebox dim" data-when="expired invalid">7KQ2-M9XD-4TRA-PZ6H-3WCN</div>
+        <div class="qr-row" data-when="code"><div class="qr" aria-label="配对二维码示意"></div><div><b>用手机扫码</b><p class="row-detail">示意，不可扫描。二维码与配对码等价。</p></div></div>
+        <p data-when="code">4:37 后过期，只能用一次。新设备提交后，这里会请你核对指纹。</p>
+        <p data-when="expired">配对码已过期。</p>
+        <div class="banner err" data-when="invalid"><div><b>配对已作废</b><p>收到一个校验不通过的加入请求。输错的配对码不会送到这里，所以可能有人在冒充新设备。配对码已作废，请重新生成。</p></div></div>
+        <div class="dialog-foot"><button class="btn" type="button" data-when="code">复制</button><button class="btn" type="button">关闭</button><button class="btn btn-primary" type="button" data-when="expired invalid" data-goto="code">重新生成</button></div>
+      </div></div>
+    </div>
+  </div>
+  <div class="notes">
+    <section><h3>字段</h3><ul>
+      <li>配对码是 100 位随机数，显示为 20 个 Crockford base32 字符，4 个一组；只在生成它的设备上显示（§8.5、§11.2）。</li>
+      <li>二维码内容为 <code>pi-relay:pair?v=1&amp;o=…&amp;c=…</code>，与手输配对码等价；手机扫码后核对中继地址与打包地址是否一致（多端文档 §4.3）。</li>
+      <li>二维码含配对密钥，默认遮住，点击后才显示；屏幕共享时打开内容保护。</li>
+    </ul></section>
+    <section><h3>规则</h3><ul>
+      <li>信箱 5 分钟过期，接受一次 <code>join</code> 后关闭（§8.5）。</li>
+      <li><code>mac1</code> 校验失败时直接作废信箱并报警（<code>PAIRING_MAC_INVALID</code>）。</li>
+    </ul></section>
+    <section><h3>操作</h3><ul>
+      <li>关闭弹窗即作废信箱（<code>pairing.cancel</code>）。</li>
+      <li>新设备提交后进入 P-06。</li>
+    </ul></section>
+  </div>
+</section>
+
+<section class="screen" id="p-06" data-title="配对确认：核对指纹">
+  <div class="screen-head"><span class="pid">P-06</span><h2>配对确认：核对指纹</h2><span class="ref">概要设计 §8.5、§10.5</span>
+    <div class="seg states" role="group" aria-label="P-06 状态" data-for="f-06"><button type="button" data-state="verify">核对</button><button type="button" data-state="novault">本机无保险库权限</button><button type="button" data-state="mismatch">指纹不一致</button><button type="button" data-state="added">已添加</button><button type="button" data-state="phone">手机加入</button></div></div>
+  <div class="frame" id="f-06" data-state="verify">
+    <div class="snav" data-active="账号与远程共享"></div>
+    <div class="scontent">
+      <h3 class="stitle">账号与远程共享</h3>
+      <section class="card"><div class="card-head"><h4>我的设备</h4><button class="btn" type="button">添加设备</button></div><div class="tbl-wrap"><table class="tbl"><thead><tr><th>设备</th><th>指纹</th><th>加入时间</th><th>同步 API 密钥</th></tr></thead><tbody>
+        <tr><td>MacBook-Pro<span class="sub">macOS · 本机</span></td><td class="fp">k3m9-x2pq-7tvd</td><td>2026-11-02</td><td><span class="badge">可同步</span></td></tr>
+        <tr data-when="added"><td>ThinkPad-X1<span class="sub">Windows · 刚刚加入</span></td><td class="fp">t5rg-1yke-6fwp</td><td>2026-12-01</td><td><span class="badge">可同步</span></td></tr>
+      </tbody></table></div></section>
+      <div class="scrim" data-when-not="added"><div class="dialog" role="dialog" aria-modal="true" aria-label="配对确认">
+        <h4 data-when="verify novault">添加设备“ThinkPad-X1（Windows）”？</h4>
+        <h4 data-when="phone">添加设备“Pixel 8（安卓）”？</h4>
+        <p data-when="verify novault phone">请与新设备上显示的指纹核对，一致再添加。</p>
+        <span class="fp big" data-when="verify novault">t5rg-1yke-6fwp</span>
+        <span class="fp big" data-when="phone">m4qz-7hcd-2wkn</span>
+        <label class="check" data-when="verify"><input type="checkbox" checked><span>允许同步 API 密钥<span class="row-detail" style="display:block">在信任链上授予保险库权限，不会改动新设备已有的同步设置。</span></span></label>
+        <label class="check" data-when="novault"><input type="checkbox" disabled><span>允许同步 API 密钥<span class="row-detail" style="display:block">本机没有保险库权限，不能授予。以后可以在有权限的设备上授予。</span></span></label>
+        <div class="banner" data-when="phone"><p>手机不保存 API 密钥，只能操控远程会话。</p></div>
+        <div class="dialog-foot" data-when="verify novault phone"><button class="btn btn-danger spacer" type="button" data-goto="mismatch">指纹不一致</button><button class="btn" type="button">取消</button><button class="btn btn-primary" type="button" data-goto="added">添加</button></div>
+        <h4 data-when="mismatch">已取消配对</h4>
+        <p data-when="mismatch">可能有人抢先用这个配对码提交了加入请求。配对码已作废，没有添加任何设备。</p>
+        <p data-when="mismatch">“我的设备”里不认识的待配对设备可以直接清除（P-08），然后重新生成配对码。</p>
+        <div class="dialog-foot" data-when="mismatch"><button class="btn" type="button">关闭</button><button class="btn btn-primary" type="button">重新生成配对码</button></div>
+      </div></div>
+      <div class="toast" data-when="added">已添加 ThinkPad-X1，正在为它包装保险库密钥</div>
+    </div>
+  </div>
+  <div class="notes">
+    <section><h3>字段</h3><ul>
+      <li>设备名、平台是新设备自报的；指纹来自它的签名公钥，冒充者没法让指纹一致（§8.5）。</li>
+      <li>“允许同步 API 密钥”默认勾选，对应 <code>device.add</code> 的 <code>vaultAccess</code>（§8.5 第 4 步）。</li>
+      <li>手机加入时不显示“允许同步 API 密钥”，加入后无保险库权限，只能操控远程会话（多端文档 §4.3）。</li>
+    </ul></section>
+    <section><h3>规则</h3><ul>
+      <li>授予保险库权限要求本机自己有保险库权限（§8.2）。</li>
+      <li>勾选只授予权限，不切换新设备的后端；新设备没有配置后端时自动开始账号保险库同步，配置了别的后端时只提示（§10.5）。</li>
+    </ul></section>
+    <section><h3>操作</h3><ul>
+      <li>添加 → 追加 <code>device.add</code>；保险库已开启时为新设备包装 vault key；回复 <code>accept</code>（§8.5 第 5、6 步）。</li>
+      <li>指纹不一致 → 作废信箱（<code>PAIRING_FINGERPRINT_MISMATCH</code>）。</li>
+    </ul></section>
+  </div>
+</section>
+
+<section class="screen" id="p-07" data-title="远程共享开关">
+  <div class="screen-head"><span class="pid">P-07</span><h2>远程共享开关</h2><span class="ref">概要设计 §9.1、§9.5、§11.5</span>
+    <div class="seg states" role="group" aria-label="P-07 状态" data-for="f-07">
+      <button type="button" data-state="off">关闭</button><button type="button" data-state="confirm">开启确认</button><button type="button" data-state="connecting">连接中</button><button type="button" data-state="online">在线</button><button type="button" data-state="reconnecting">重连中</button><button type="button" data-state="offline">离线</button><button type="button" data-state="relaxed">放宽上限</button><button type="button" data-state="untrusted">未信任</button>
+    </div></div>
+  <div class="frame" id="f-07" data-state="off">
+    <div class="snav" data-active="账号与远程共享"></div>
+    <div class="scontent">
+      <h3 class="stitle">账号与远程共享</h3>
+      <section class="card"><div class="card-head"><h4>远程共享</h4></div><div class="panel">
+        <div class="row"><div class="row-copy"><div class="row-title">远程共享</div>
+          <div class="row-detail" data-when="off confirm">开启后，同账号下已开启共享的设备可以互相使用会话</div>
+          <div class="row-detail" data-when="connecting">正在连接中继…</div>
+          <div class="row-detail" data-when="online relaxed">在线 · 可以使用 1 台设备的会话（MacBook-Work）；Desktop-Win 离线</div>
+          <div class="row-detail" data-when="reconnecting">与中继的连接断开，正在重连（第 3 次）。本机会话不受影响</div>
+          <div class="row-detail" data-when="offline">连不上中继，稍后自动重试。其他设备暂时用不了本机的会话</div>
+          <div class="row-detail" data-when="untrusted">本机加入账号后才能开启（P-04）</div>
+        </div><div class="row-control">
+          <span class="badge" data-when="off confirm untrusted">关闭</span>
+          <span class="badge" data-when="connecting"><span class="dot"></span>连接中</span>
+          <span class="badge ok" data-when="online relaxed"><span class="dot ok"></span>在线</span>
+          <span class="badge warn" data-when="reconnecting"><span class="dot warn"></span>重连中</span>
+          <span class="badge err" data-when="offline"><span class="dot err"></span>离线</span>
+          <button class="btn" type="button" data-when="offline">立即重试</button>
+          <button class="switch" type="button" role="switch" aria-label="远程共享" data-checked-in="connecting online reconnecting offline relaxed" data-disabled-in="untrusted" data-goto-on="confirm" data-goto-off="off"></button>
+        </div></div>
+        <div class="row"><div class="row-copy"><div class="row-title">远程 turn 的权限上限</div><div class="row-detail">实际生效的是会话模式与上限中更严的一个</div></div><div class="row-control">
+          <select class="select" aria-label="远程 turn 的权限上限" data-when-not="relaxed"><option selected>每次询问（ask）</option><option>自动接受编辑（accept-edits）</option><option>全自动（auto）</option></select>
+          <select class="select" aria-label="远程 turn 的权限上限" data-when="relaxed"><option>每次询问（ask）</option><option>自动接受编辑（accept-edits）</option><option selected>全自动（auto）</option></select>
+        </div></div>
+        <div class="banner warn" data-when="relaxed"><div><b>远程 turn 不再逐项审批</b><p>上限为 auto 时，远程设备发起的 turn 会自动写文件、执行命令。远程设备被盗时损失更大。</p></div></div>
+        <div class="row"><div class="row-copy"><div class="row-title">只允许本机审批</div><div class="row-detail">打开后，远程设备不能批准执行命令和修改文件，仍可以回答提问</div></div><div class="row-control"><button class="switch" type="button" role="switch" aria-checked="false" aria-label="只允许本机审批"></button></div></div>
+      </div></section>
+      <div class="scrim" data-when="confirm"><div class="dialog" role="dialog" aria-modal="true" aria-label="开启远程共享">
+        <h4>开启远程共享？</h4>
+        <p>开启后，同账号下其他已开启共享的设备可以查看本机的会话和项目文件，向会话发消息，批准执行命令和修改文件（包括它们自己发起的操作），并使用本机配置的模型密钥。</p>
+        <p>本机也可以使用它们的会话。</p>
+        <div class="dialog-foot"><button class="btn" type="button" data-goto="off">取消</button><button class="btn btn-primary" type="button" data-goto="connecting">开启</button></div>
+      </div></div>
+    </div>
+  </div>
+  <div class="notes">
+    <section><h3>状态</h3><ul>
+      <li>关闭、连接中、在线、重连中、离线五种（§11.5）；本机未信任时开关禁用（§9.1）。</li>
+      <li>在线时列出的设备只来自本地信任链上已信任、在线、开启共享的设备（§9.2）。</li>
+    </ul></section>
+    <section><h3>规则</h3><ul>
+      <li>确认文案取自概要设计 §9.1。打开“只允许本机审批”时，去掉“批准执行命令和修改文件”一句（本文建议，见详细设计 §10）。</li>
+      <li>上限默认 ask；放宽到 accept-edits 或 auto 时显示警告（§9.5）。设备长连接不受开关影响，已登录就保持（§9.1）。</li>
+    </ul></section>
+    <section><h3>操作</h3><ul>
+      <li>打开 → 确认 → <code>setSharing(true)</code>；关闭 → P-18 的确认弹窗，立即拒绝新路由、关闭已有连接。</li>
+      <li>上限和“只允许本机审批”调用 <code>setSharingPolicy</code>，运行时生效（§9.5）。</li>
+    </ul></section>
+  </div>
+</section>
+
+<section class="screen" id="p-08" data-title="我的设备">
+  <div class="screen-head"><span class="pid">P-08</span><h2>我的设备</h2><span class="ref">概要设计 §8.5–§8.7、§11.5</span>
+    <div class="seg states" role="group" aria-label="P-08 状态" data-for="f-08"><button type="button" data-state="list">设备列表</button><button type="button" data-state="pending">有待配对设备</button><button type="button" data-state="recovery">有设备经恢复密钥加入</button></div></div>
+  <div class="frame" id="f-08" data-state="list">
+    <div class="snav" data-active="账号与远程共享"></div>
+    <div class="scontent">
+      <h3 class="stitle">账号与远程共享</h3>
+      <div class="banner warn" data-when="recovery"><div><b>有设备通过恢复密钥加入</b><p>iMac-Home 于 2026-12-01 10:24 用恢复密钥加入了账号。如果不是你本人操作，立即移除它，并更换恢复密钥。</p></div><div class="actions"><button class="btn btn-danger" type="button">移除 iMac-Home</button><button class="btn" type="button">是我本人</button></div></div>
+      <section class="card"><div class="card-head"><h4>我的设备</h4><button class="btn" type="button">添加设备</button></div>
+        <div class="tbl-wrap"><table class="tbl"><thead><tr><th>设备</th><th>指纹</th><th>加入时间</th><th>状态</th><th>同步 API 密钥</th><th><span class="vh">操作</span></th></tr></thead><tbody>
+          <tr><td>MacBook-Pro<span class="sub">macOS · 本机</span></td><td class="fp">k3m9-x2pq-7tvd</td><td>2026-11-02</td><td><span class="badge ok"><span class="dot ok"></span>在线 · 共享中</span></td><td><span class="badge">可同步</span></td><td>—</td></tr>
+          <tr><td>MacBook-Work<span class="sub">macOS</span></td><td class="fp">h7wq-4nce-9bza</td><td>2026-11-05</td><td><span class="badge ok"><span class="dot ok"></span>在线 · 共享中</span></td><td><span class="badge">可同步</span></td><td><button class="btn btn-ghost" type="button">移除</button></td></tr>
+          <tr><td>Desktop-Win<span class="sub">Windows</span></td><td class="fp">p2ds-8kva-m3jx</td><td>2026-11-20</td><td><span class="badge"><span class="dot"></span>离线 · 2 小时前</span></td><td><span class="badge">无权限</span></td><td><button class="btn btn-ghost" type="button">移除</button></td></tr>
+          <tr><td>Pixel 8<span class="sub">安卓 · 只能操控远程会话</span></td><td class="fp">m4qz-7hcd-2wkn</td><td>2026-12-01</td><td><span class="badge ok"><span class="dot ok"></span>在线</span></td><td><span class="badge">无保险库权限</span></td><td><button class="btn btn-ghost" type="button">移除</button></td></tr>
+          <tr data-when="recovery"><td>iMac-Home<span class="sub">macOS · 经恢复密钥加入</span></td><td class="fp">w8nh-3cqa-5rtz</td><td>2026-12-01</td><td><span class="badge ok"><span class="dot ok"></span>在线</span></td><td><span class="badge">可同步</span></td><td><button class="btn btn-ghost" type="button">移除</button></td></tr>
+        </tbody></table></div>
+      </section>
+      <section class="card" data-when="pending"><div class="card-head"><h4>待配对设备</h4></div><div class="panel">
+        <div class="row"><div class="row-copy"><div class="row-title">ThinkPad-X1</div><div class="row-detail">Windows · 指纹 <span class="fp">t5rg-1yke-6fwp</span> · 12 分钟前登录 · 信息由中继提供，未经签名</div></div><div class="row-control"><span class="badge warn">待配对</span><button class="btn btn-ghost" type="button">清除</button></div></div>
+      </div></section>
+    </div>
+  </div>
+  <div class="notes">
+    <section><h3>字段</h3><ul>
+      <li>列表只含本地信任链上的已信任设备；“同步 API 密钥”列对应链上的 <code>vaultAccess</code>，状态列来自中继推送（§9.2）。</li>
+      <li>待配对设备只对已信任设备可见；它的信息来自中继，未经信任链签名，只用于识别和清除（§8.5）。</li>
+    </ul></section>
+    <section><h3>规则</h3><ul>
+      <li>经恢复密钥加入、移除设备、待生效的恢复密钥变更都要醒目提示（§8.2、§8.6、§8.7）。</li>
+      <li>“是我本人”只关闭本机的提示，不写信任链（本文建议）。</li>
+    </ul></section>
+    <section><h3>操作</h3><ul>
+      <li>移除 → P-09；添加设备 → P-05。</li>
+      <li>清除后，待配对设备重新登录还会出现。不认识的设备反复出现，说明账号口令可能已泄露，应修改口令（§7.2）。</li>
+    </ul></section>
+  </div>
+</section>
+
+<section class="screen" id="p-09" data-title="移除设备与回执">
+  <div class="screen-head"><span class="pid">P-09</span><h2>移除设备与回执</h2><span class="ref">概要设计 §8.7、§10.6</span>
+    <div class="seg states" role="group" aria-label="P-09 状态" data-for="f-09"><button type="button" data-state="confirm">确认移除</button><button type="button" data-state="result">回执与轮换</button></div></div>
+  <div class="frame" id="f-09" data-state="confirm">
+    <div class="snav" data-active="账号与远程共享"></div>
+    <div class="scontent">
+      <h3 class="stitle">账号与远程共享</h3>
+      <section class="card" data-when="result"><div class="card-head"><h4>已移除 MacBook-Work</h4></div><div class="panel">
+        <div class="row"><div class="row-copy"><div class="row-title">MacBook-Pro（本机）</div><div class="row-detail">已断开与它的连接，取消了它排队中的 2 条消息，中止了它发起的 1 个 turn</div></div><div class="row-control"><span class="badge ok">已确认</span></div></div>
+        <div class="row"><div class="row-copy"><div class="row-title">Desktop-Win</div><div class="row-detail">离线，还没有确认。确认之前它可能仍然信任 MacBook-Work；可以到那台机器上关闭共享</div></div><div class="row-control"><span class="badge warn">未确认</span></div></div>
+      </div></section>
+      <div class="banner" data-when="result"><div><b>正在轮换保险库密钥</b><p>MacBook-Work 有保险库权限，所以要换一把新的 vault key，只包装给剩下的设备和恢复密钥。完成前所有设备停止上传，仍可读取。</p></div><span class="badge">轮换中</span></div>
+      <div class="banner warn" data-when="result"><div><b>请到模型服务商处轮换 API 密钥</b><p>MacBook-Work 之前同步过的 API 密钥已经在那台设备上，收不回来。</p></div></div>
+      <section class="card"><div class="card-head"><h4>我的设备</h4><button class="btn" type="button">添加设备</button></div>
+        <div class="tbl-wrap"><table class="tbl"><thead><tr><th>设备</th><th>指纹</th><th>状态</th><th>同步 API 密钥</th><th><span class="vh">操作</span></th></tr></thead><tbody>
+          <tr><td>MacBook-Pro<span class="sub">macOS · 本机</span></td><td class="fp">k3m9-x2pq-7tvd</td><td><span class="badge ok"><span class="dot ok"></span>在线 · 共享中</span></td><td><span class="badge">可同步</span></td><td>—</td></tr>
+          <tr data-when="confirm"><td>MacBook-Work<span class="sub">macOS</span></td><td class="fp">h7wq-4nce-9bza</td><td><span class="badge ok"><span class="dot ok"></span>在线 · 共享中</span></td><td><span class="badge">可同步</span></td><td><button class="btn btn-ghost" type="button">移除</button></td></tr>
+          <tr><td>Desktop-Win<span class="sub">Windows</span></td><td class="fp">p2ds-8kva-m3jx</td><td><span class="badge"><span class="dot"></span>离线 · 2 小时前</span></td><td><span class="badge">无权限</span></td><td><button class="btn btn-ghost" type="button">移除</button></td></tr>
+        </tbody></table></div>
+      </section>
+      <div class="scrim" data-when="confirm"><div class="dialog" role="dialog" aria-modal="true" aria-label="移除设备">
+        <h4>移除“MacBook-Work”？</h4>
+        <ul>
+          <li>立即断开它与所有设备的连接；中继会封禁这台设备、吊销它的令牌。</li>
+          <li>取消它在其他设备上排队中的消息，中止它发起、正在运行的 turn。已经完成的修改不会撤销。</li>
+          <li>它有保险库权限，会触发保险库密钥轮换。它之前下载过的 API 密钥收不回来，需要到模型服务商处轮换。</li>
+        </ul>
+        <div class="dialog-foot"><button class="btn" type="button">取消</button><button class="btn btn-danger" type="button" data-goto="result">移除</button></div>
+      </div></div>
+    </div>
+  </div>
+  <div class="notes">
+    <section><h3>规则</h3><ul>
+      <li>本机追加 <code>device.remove</code> 后立即断开与它的连接，不等中继（§8.7 第 1 步）。</li>
+      <li><code>device.remove</code> 不受条目数和频率上限限制，被盗设备挡不住自己被移除（§8.2、§8.7）。</li>
+    </ul></section>
+    <section><h3>回执</h3><ul>
+      <li>每台设备应用新 head 后提交签名回执；中继能扣留、不能伪造，所以“未确认”只表示没有证据（§8.7 第 4 步）。</li>
+      <li>Host 启动或重连后先拉取信任链，再接受入站路由（§8.7）。</li>
+    </ul></section>
+    <section><h3>操作</h3><ul>
+      <li>移除 → <code>removeDevice</code>；回执随 <code>accountChanged</code> 更新（§11.2）。</li>
+      <li>轮换的触发条件和步骤见 §10.6；被移除的设备没有保险库权限时不轮换。</li>
+    </ul></section>
+  </div>
+</section>
+
+<section class="screen" id="p-10" data-title="生成与更换恢复密钥">
+  <div class="screen-head"><span class="pid">P-10</span><h2>生成与更换恢复密钥</h2><span class="ref">概要设计 §8.2、§8.6</span>
+    <div class="seg states" role="group" aria-label="P-10 状态" data-for="f-10"><button type="button" data-state="unset">未设置</button><button type="button" data-state="replace">用旧密钥更换</button><button type="button" data-state="nooldkey">没有旧密钥</button><button type="button" data-state="waiting">等待期</button></div></div>
+  <div class="frame" id="f-10" data-state="replace">
+    <div class="snav" data-active="账号与远程共享"></div>
+    <div class="scontent">
+      <h3 class="stitle">账号与远程共享</h3>
+      <div class="banner warn" data-when="waiting"><div><b>恢复密钥将在 2026-12-04 10:30 更换</b><p>Desktop-Win 于 2026-12-01 10:30 发起更换，没有旧恢复密钥联署，要等 72 小时。如果不是你本人操作，移除 Desktop-Win，这次更换就会作废。</p></div><div class="actions"><button class="btn btn-danger" type="button">移除 Desktop-Win</button><button class="btn" type="button">是我本人</button></div></div>
+      <section class="card"><div class="card-head"><h4>恢复密钥</h4></div><div class="panel">
+        <div class="row"><div class="row-copy"><div class="row-title">恢复密钥</div>
+          <div class="row-detail" data-when="unset">未设置。丢失所有设备后，没有它就找不回同步的 API 密钥。现在设置要等 72 小时才生效</div>
+          <div class="row-detail" data-when="replace nooldkey">已设置 · 2026-11-02</div>
+          <div class="row-detail" data-when="waiting">更换中 · 2026-12-04 10:30 生效，在此之前旧恢复密钥仍然有效</div>
+        </div><div class="row-control">
+          <span class="badge warn" data-when="unset">未设置</span><span class="badge ok" data-when="replace nooldkey">已设置</span><span class="badge warn" data-when="waiting">等待生效</span>
+          <button class="btn" type="button" data-when="unset">生成恢复密钥</button>
+          <button class="btn" type="button" data-when="replace nooldkey waiting" data-goto="replace">更换恢复密钥</button>
+        </div></div>
+      </div></section>
+      <div class="scrim" data-when="replace nooldkey"><div class="dialog" role="dialog" aria-modal="true" aria-label="更换恢复密钥">
+        <h4 data-when="replace">更换恢复密钥</h4>
+        <p data-when="replace">输入当前的恢复密钥。它为这次更换联署，新恢复密钥立即生效，旧的随即失效。</p>
+        <label class="field" data-when="replace">当前的恢复密钥<input class="input wide code" placeholder="XXXX-XXXX-XXXX-…"></label>
+        <p data-when="replace">新恢复密钥生效后会轮换保险库密钥。</p>
+        <div class="dialog-foot" data-when="replace"><button class="btn btn-ghost spacer" type="button" data-goto="nooldkey">当前的恢复密钥丢了</button><button class="btn" type="button">取消</button><button class="btn btn-primary" type="button">生成新恢复密钥</button></div>
+        <h4 data-when="nooldkey">没有旧恢复密钥时更换</h4>
+        <ul data-when="nooldkey"><li>新恢复密钥要等 72 小时才生效，等待期内所有设备都会醒目提示。</li><li>等待期内发起更换的设备被移除，或者又发起了新的更换，这次更换作废。</li><li>生效之前，旧恢复密钥仍然有效。</li></ul>
+        <div class="dialog-foot" data-when="nooldkey"><button class="btn" type="button" data-goto="replace">返回</button><button class="btn btn-primary" type="button" data-goto="waiting">继续</button></div>
+      </div></div>
+    </div>
+  </div>
+  <div class="notes">
+    <section><h3>规则</h3><ul>
+      <li>已有生效的恢复密钥时，更换要旧密钥联署，追加后立即生效；从未设置或旧密钥丢失时进入 72 小时等待期（§8.2）。</li>
+      <li>等待期从中继记录的追加时间算起，每台设备按本机时钟判断（§8.2）。</li>
+    </ul></section>
+    <section><h3>结果</h3><ul>
+      <li>新恢复密钥只显示一次，显示方式同 P-03。</li>
+      <li>新恢复密钥生效后触发保险库轮换，旧恢复密钥那份包装随旧保险库作废（§8.6、§10.6）。</li>
+    </ul></section>
+    <section><h3>操作</h3><ul>
+      <li>生成 → <code>recovery.create</code>；更换 → <code>recovery.replace</code>（§11.2）。</li>
+      <li>示例里的发起者是 Desktop-Win，用来展示被盗设备发起更换时的应对（§8.7）。</li>
+    </ul></section>
+  </div>
+</section>
+
+<section class="screen" id="p-11" data-title="用恢复密钥加入后复核设备">
+  <div class="screen-head"><span class="pid">P-11</span><h2>用恢复密钥加入后复核设备</h2><span class="ref">概要设计 §8.6、§8.9</span>
+    <div class="seg states" role="group" aria-label="P-11 状态" data-for="f-11"><button type="button" data-state="input">输入恢复密钥</button><button type="button" data-state="review">复核</button><button type="button" data-state="done">完成</button></div></div>
+  <div class="frame" id="f-11" data-state="review">
+    <div class="snav" data-active="账号与远程共享"></div>
+    <div class="scontent">
+      <h3 class="stitle">账号与远程共享</h3>
+      <section class="card" data-when="input"><div class="card-head"><h4>本机信任状态</h4><span class="badge warn">等待配对</span></div><div class="panel"><div class="row stack">
+        <div><div class="row-title">使用恢复密钥加入</div><div class="row-detail">没有可用的已信任设备时使用。恢复密钥只在本机使用，不会发给中继。</div></div>
+        <label class="field">恢复密钥（52 个字符）<input class="input wide code" placeholder="XXXX-XXXX-XXXX-…"></label>
+        <div class="btnrow"><button class="btn" type="button">返回</button><button class="btn btn-primary" type="button" data-goto="review">校验并加入</button></div>
+      </div></div></section>
+      <div class="banner warn" data-when="review"><div><b>复核账号里的设备</b><p>用恢复密钥加入时，没有另一台设备替你确认这份列表是最新的。请逐一确认认识的设备，移除已经丢失或不认识的设备。完成前，本机不接受远程连接、不能开启共享，也不上传保险库。</p></div></div>
+      <section class="card" data-when="review"><div class="card-head"><h4>账号里的已信任设备</h4><span class="ref">信任链最后变更：2026-11-20 14:02</span></div>
+        <div class="tbl-wrap"><table class="tbl"><thead><tr><th>设备</th><th>指纹</th><th>最近一次签名</th><th>认识这台设备</th><th><span class="vh">操作</span></th></tr></thead><tbody>
+          <tr><td>MacBook-Pro<span class="sub">macOS</span></td><td class="fp">k3m9-x2pq-7tvd</td><td>2026-11-20</td><td><input type="checkbox" checked aria-label="认识 MacBook-Pro"></td><td><button class="btn btn-ghost" type="button">移除</button></td></tr>
+          <tr><td>MacBook-Work<span class="sub">macOS</span></td><td class="fp">h7wq-4nce-9bza</td><td>2026-11-18</td><td><input type="checkbox" checked aria-label="认识 MacBook-Work"></td><td><button class="btn btn-ghost" type="button">移除</button></td></tr>
+          <tr><td>Desktop-Win<span class="sub">Windows</span></td><td class="fp">p2ds-8kva-m3jx</td><td>2026-11-20</td><td><input type="checkbox" aria-label="认识 Desktop-Win" data-enables=".review-done"></td><td><button class="btn btn-danger" type="button">移除</button></td></tr>
+          <tr><td>iMac-Home<span class="sub">macOS · 本机，刚用恢复密钥加入</span></td><td class="fp">w8nh-3cqa-5rtz</td><td>刚刚</td><td>—</td><td>—</td></tr>
+        </tbody></table></div>
+        <div class="btnrow"><button class="btn btn-primary review-done" type="button" data-goto="done" disabled>确认，完成加入</button><span class="row-detail">每台设备都要确认或移除</span></div>
+      </section>
+      <div class="banner ok" data-when="done"><div><b>已加入账号</b><p>正在用恢复密钥取回保险库，并轮换保险库密钥。建议同时更换恢复密钥。其他设备会看到“有设备通过恢复密钥加入”的提醒。</p></div><div class="actions"><button class="btn" type="button">更换恢复密钥</button></div></div>
+    </div>
+  </div>
+  <div class="notes">
+    <section><h3>字段</h3><ul>
+      <li>列出链上所有已信任设备的名称、平台、指纹、最近一次签名时间，以及信任链最后变更时间（§8.6 第 4 步）。</li>
+    </ul></section>
+    <section><h3>规则</h3><ul>
+      <li>复核完成前不接受入站路由、不开放共享、不向保险库上传（<code>RECOVERY_REVIEW_REQUIRED</code>）。</li>
+      <li>用户没认出列表里已经丢失的设备时，旧链攻击仍然可能成功（§8.6、§8.9）。</li>
+    </ul></section>
+    <section><h3>操作</h3><ul>
+      <li>校验并加入 → <code>recovery.use</code>：拉取信任链，确认这把恢复密钥仍然生效，追加 <code>device.add</code>（§8.6 第 1–3 步）。</li>
+      <li>确认 → <code>recovery.confirmReview</code>，然后解开恢复密钥那份包装并触发轮换（§8.6 第 5 步）。</li>
+    </ul></section>
+  </div>
+</section>
+
+<section class="screen" id="p-12" data-title="同步 API 密钥">
+  <div class="screen-head"><span class="pid">P-12</span><h2>同步 API 密钥</h2><span class="ref">概要设计 §10.2、§10.5、§10.6、§11.5</span>
+    <div class="seg states" role="group" aria-label="P-12 状态" data-for="f-12"><button type="button" data-state="on">开启</button><button type="button" data-state="off">关闭</button><button type="button" data-state="s3">本机在用 S3</button><button type="button" data-state="conflict">有冲突</button><button type="button" data-state="rollback">疑似回滚</button><button type="button" data-state="fork">可能分叉</button><button type="button" data-state="rotating">轮换中</button><button type="button" data-state="untrusted">未信任</button></div></div>
+  <div class="frame" id="f-12" data-state="on">
+    <div class="snav" data-active="账号与远程共享"></div>
+    <div class="scontent">
+      <h3 class="stitle">账号与远程共享</h3>
+      <section class="card"><div class="card-head"><h4>同步 API 密钥</h4></div><div class="panel">
+        <div class="row"><div class="row-copy"><div class="row-title">同步 API 密钥</div>
+          <div class="row-detail" data-when="on">账号保险库 · 上次同步 3 分钟前 · 同步模型服务配置和 API 密钥</div>
+          <div class="row-detail" data-when="off">开启后，模型服务配置和 API 密钥在你的已信任设备之间端到端加密同步</div>
+          <div class="row-detail" data-when="s3">本机正在用 S3 同步配置。一台设备同一时间只用一种同步方式，要改用账号保险库，请到“云同步”切换</div>
+          <div class="row-detail" data-when="conflict">账号保险库 · 有 2 项冲突待处理</div>
+          <div class="row-detail" data-when="rollback">账号保险库 · 同步已暂停</div>
+          <div class="row-detail" data-when="fork">账号保险库 · 上次同步 3 分钟前</div>
+          <div class="row-detail" data-when="rotating">账号保险库 · 正在轮换密钥，暂停上传，仍可读取</div>
+          <div class="row-detail" data-when="untrusted">本机加入账号后才能开启</div>
+        </div><div class="row-control">
+          <span class="badge warn" data-when="conflict">2 项冲突</span><span class="badge err" data-when="rollback">已暂停</span><span class="badge warn" data-when="fork">可能分叉</span><span class="badge" data-when="rotating">轮换中</span>
+          <button class="link" type="button" data-when="on conflict rollback fork rotating">查看详情</button><button class="link" type="button" data-when="s3">前往云同步</button>
+          <button class="switch" type="button" role="switch" aria-label="同步 API 密钥" data-checked-in="on conflict rollback fork rotating" data-disabled-in="s3 untrusted" data-goto-on="on" data-goto-off="off"></button>
+        </div></div>
+      </div></section>
+      <div class="banner err" data-when="rollback"><div><b>保险库可能被回滚</b><p>远端保险库的历史里找不到本机上次同步的版本。可能是中继把保险库退回了旧版本，也可能是本机离线太久（远端只保留最近 30 个版本）。</p></div><div class="actions"><button class="btn" type="button">以远端为准</button><button class="btn" type="button">以本机为准重新上传</button></div></div>
+      <div class="banner warn" data-when="fork"><div><b>保险库可能分叉</b><p>本机与 MacBook-Work 看到的保险库版本互不包含，中继可能给两台设备看了不同的内容。</p></div><div class="actions"><button class="btn" type="button">查看详情</button></div></div>
+      <div class="banner warn" data-when="conflict"><div><b>有 2 项冲突</b><p>首次同步或多台设备同时修改时会出现，在“云同步”页批准、拒绝或恢复。</p></div><div class="actions"><button class="btn" type="button">处理冲突</button></div></div>
+    </div>
+  </div>
+  <div class="notes">
+    <section><h3>范围</h3><ul>
+      <li>v1 只同步模型服务配置和 API 密钥，即 provider 相关的域加 <code>credentials</code> 类别（§10.5）。</li>
+      <li>厂商 OAuth 令牌和 cookie、插件提供的 provider、S3 凭证、设备密钥、vault key 不同步（§10.5）。</li>
+    </ul></section>
+    <section><h3>规则</h3><ul>
+      <li>本机在用 S3 时开关禁用，不悄悄换后端（§10.5）。</li>
+      <li>回滚检查失败报 <code>CONFIG_SYNC_ROLLBACK_SUSPECTED</code>，两种原因都提示，由用户选择（§10.2 第 7 条）；轮换中报 <code>VAULT_ROTATION_PENDING</code>（§10.6）。</li>
+    </ul></section>
+    <section><h3>操作</h3><ul>
+      <li>开关 → <code>setVaultSync</code>；首次开启时本机已有配置的，走三路合并（§10.5）。</li>
+      <li>关闭只停止同步，不删除本机已有的配置和密钥（本文建议）。分叉的处理方式见详细设计 §6。</li>
+    </ul></section>
+  </div>
+</section>
+
+<section class="screen" id="p-13" data-title="云同步：后端选择">
+  <div class="screen-head"><span class="pid">P-13</span><h2>云同步：后端选择</h2><span class="ref">概要设计 §10.2、§10.7、§11.5</span>
+    <div class="seg states" role="group" aria-label="P-13 状态" data-for="f-13"><button type="button" data-state="account">账号保险库</button><button type="button" data-state="s3">S3</button><button type="button" data-state="switching">切换确认</button><button type="button" data-state="unavailable">账号不可用</button></div></div>
+  <div class="frame" id="f-13" data-state="account">
+    <div class="snav" data-active="云同步"></div>
+    <div class="scontent">
+      <h3 class="stitle">云同步</h3>
+      <section class="card"><div class="card-head"><h4>连接设置</h4></div><div class="panel">
+        <div class="row"><div class="row-copy"><div class="row-title">同步方式</div><div class="row-detail">在设备间同步应用配置。不包含聊天记录和项目文件。</div></div><div class="row-control">
+          <div class="seg" role="group" aria-label="同步方式" data-when="account"><button type="button" aria-pressed="false" data-goto="s3">S3</button><button type="button" aria-pressed="true">账号保险库</button></div>
+          <div class="seg" role="group" aria-label="同步方式" data-when="s3 switching"><button type="button" aria-pressed="true">S3</button><button type="button" aria-pressed="false" data-goto="switching">账号保险库</button></div>
+          <div class="seg" role="group" aria-label="同步方式" data-when="unavailable"><button type="button" aria-pressed="true">S3</button><button type="button" aria-pressed="false" disabled>账号保险库</button></div>
+        </div></div>
+        <div class="row" data-when="unavailable"><div class="row-copy"><div class="row-title">账号保险库不可用</div><div class="row-detail">先在“账号与远程共享”登录账号，并让本机加入账号</div></div><div class="row-control"><button class="btn" type="button">前往账号与远程共享</button></div></div>
+        <div class="row" data-when="account"><div class="row-copy"><div class="row-title">账号</div><div class="row-detail">lin@example.com · https://relay.example.com</div></div></div>
+        <div class="row" data-when="account"><div class="row-copy"><div class="row-title">保险库</div><div class="row-detail">第 2 代 · 2 台设备有权限 · 已为恢复密钥包装一份</div></div></div>
+        <div class="row" data-when="account"><div class="row-copy"><div class="row-title">同步范围</div><div class="row-detail">模型服务配置和 API 密钥（v1 固定，其他类别以后开放）</div></div></div>
+        <div class="row" data-when="s3 switching unavailable"><div class="row-copy"><div class="row-title">S3 存储</div><div class="row-detail mono">https://s3.example.com · 桶 pi-sync</div></div><div class="row-control"><button class="btn" type="button">编辑</button></div></div>
+      </div></section>
+      <section class="card"><div class="card-head"><h4>同步状态</h4></div><div class="panel"><div class="row"><div class="row-copy"><div class="row-title">上次同步</div><div class="row-detail">3 分钟前 · 没有冲突</div></div><div class="row-control"><button class="btn" type="button">立即同步</button></div></div></div></section>
+      <div class="scrim" data-when="switching"><div class="dialog" role="dialog" aria-modal="true" aria-label="改用账号保险库">
+        <h4>改用账号保险库？</h4>
+        <ul><li>S3 同步会暂停。S3 的本地状态和远端对象都保留，切回 S3 时仍在。</li><li>不做自动迁移：账号保险库还是空的，就以本机当前的配置为初始内容；已有内容，就走三路合并，冲突在本页处理。</li><li>v1 只同步模型服务配置和 API 密钥。</li></ul>
+        <div class="dialog-foot"><button class="btn" type="button" data-goto="s3">取消</button><button class="btn btn-primary" type="button" data-goto="account">改用账号保险库</button></div>
+      </div></div>
+    </div>
+  </div>
+  <div class="notes">
+    <section><h3>位置</h3><ul>
+      <li>现有的 设置 → 系统 → 云同步，概要设计里叫“配置同步页”；现在只认 S3（概要设计 §2.2 第 9 条）。</li>
+      <li>进度、错误、批准、拒绝、恢复沿用现有组件（§11.5）。</li>
+    </ul></section>
+    <section><h3>规则</h3><ul>
+      <li>一台设备同一时间只用一种后端；账号后端的配置放在单独的命名空间，旧版本应用读不到（§10.2、§10.7）。</li>
+      <li>未登录或本机未信任时，账号保险库禁用（§11.5）。</li>
+    </ul></section>
+    <section><h3>操作</h3><ul>
+      <li>切换由 Main 调用 host-core 的 <code>configSync.account.configure</code>（§11.2），之后由 coordinator 调度（§10.2）。</li>
+      <li>切回 S3 同样弹确认：账号保险库同步暂停，不迁移数据（§10.7）。</li>
+    </ul></section>
+  </div>
+</section>
+
+<section class="screen" id="p-14" data-title="远程主机页的账号设备">
+  <div class="screen-head"><span class="pid">P-14</span><h2>远程主机页的账号设备</h2><span class="ref">概要设计 §11.4、§11.5</span></div>
+  <div class="frame" id="f-14">
+    <div class="snav" data-active="远程主机"></div>
+    <div class="scontent">
+      <h3 class="stitle">远程主机</h3>
+      <section class="card"><div class="card-head"><h4>直连与 SSH</h4><button class="btn" type="button">添加主机</button></div><div class="panel">
+        <div class="row"><div class="row-copy"><div class="row-title">build-server</div><div class="row-detail">build.example.com · 直连</div></div><div class="row-control"><span class="badge ok"><span class="dot ok"></span>已连接</span><button class="btn btn-ghost" type="button">移除</button></div></div>
+      </div></section>
+      <section class="card"><div class="card-head"><h4>账号设备</h4><span class="badge">账号 lin@example.com</span></div><div class="panel">
+        <div class="row"><div class="row-copy"><div class="row-title">MacBook-Work</div><div class="row-detail">macOS · 指纹 <span class="fp">h7wq-4nce-9bza</span> · 4 个会话</div></div><div class="row-control"><span class="badge">账号</span><span class="badge ok"><span class="dot ok"></span>在线</span></div></div>
+        <div class="row"><div class="row-copy"><div class="row-title">Desktop-Win</div><div class="row-detail">Windows · 指纹 <span class="fp">p2ds-8kva-m3jx</span> · 上线后自动连接</div></div><div class="row-control"><span class="badge">账号</span><span class="badge"><span class="dot"></span>离线</span></div></div>
+        <div class="banner"><p>账号设备来自你的账号，添加和移除都在“账号与远程共享”页操作。</p><div class="actions"><button class="btn" type="button">前往账号与远程共享</button></div></div>
+      </div></section>
+    </div>
+  </div>
+  <div class="notes">
+    <section><h3>字段</h3><ul>
+      <li>只列出本地信任链上已信任、开启了共享的设备；设备名和指纹来自信任链（§9.2、§11.4）。</li>
+      <li><code>hostKey = "relay-" + deviceId</code>；<code>url</code> 填 <code>pi-relay://&lt;deviceId&gt;</code>，只用于显示（§11.2、§11.4）。</li>
+    </ul></section>
+    <section><h3>规则</h3><ul>
+      <li>中继 Host 与 direct/SSH 分开保存、合并展示，不迁移已有的配对记录（§11.4）。</li>
+      <li>离线时显示离线，变更返回 <code>AGENT_UNAVAILABLE</code>，重新上线后自动重连（§11.4）。本机没开远程共享时，这一组为空并提示去开启（§9.1）。</li>
+    </ul></section>
+    <section><h3>操作</h3><ul>
+      <li>中继 Host 拆成单独的组件，没有“移除”；配对和移除的处理器拒绝中继的 hostKey（§11.5）。</li>
+    </ul></section>
+  </div>
+</section>
+
+<section class="screen" id="p-15" data-title="侧边栏的远程设备分组">
+  <div class="screen-head"><span class="pid">P-15</span><h2>侧边栏的远程设备分组</h2><span class="ref">概要设计 §9.2、§11.4、§11.5</span>
+    <div class="seg states" role="group" aria-label="P-15 状态" data-for="f-15"><button type="button" data-state="online">打开在线设备的会话</button><button type="button" data-state="offline">打开离线设备的会话</button></div></div>
+  <div class="frame" id="f-15" data-state="online">
+    <aside class="app-side" aria-label="会话列表（示意）">
+      <div class="side-group"><div class="side-label">本机</div>
+        <div class="side-item">重构设置页</div>
+        <div class="side-item">发布说明草稿</div>
+      </div>
+      <div class="side-group"><div class="side-label"><span class="dot ok"></span>MacBook-Work<span class="badge">账号</span></div>
+        <div class="side-item active" data-when="online">接口联调</div>
+        <div class="side-item" data-when="offline">接口联调</div>
+        <div class="side-item">周报整理</div>
+      </div>
+      <div class="side-group"><div class="side-label"><span class="dot"></span>Desktop-Win<span class="badge">离线</span></div>
+        <div class="side-item off" data-when="online">数据导出脚本</div>
+        <div class="side-item off active" data-when="offline">数据导出脚本</div>
+      </div>
+      <div class="side-group"><div class="side-label">build-server<span class="badge">直连</span></div>
+        <div class="side-item">夜间构建排查</div>
+      </div>
+    </aside>
+    <div class="chat">
+      <div class="chat-bar" data-when="online"><b>接口联调</b><span class="badge">MacBook-Work</span><span class="badge ok"><span class="dot ok"></span>在线</span><span class="spacer"></span><span class="muted small">在 MacBook-Work 上执行</span></div>
+      <div class="chat-bar" data-when="offline"><b>数据导出脚本</b><span class="badge">Desktop-Win</span><span class="badge"><span class="dot"></span>离线</span><span class="spacer"></span><span class="muted small">在 Desktop-Win 上执行</span></div>
+      <div class="chat-body">
+        <div class="msg user" data-when="online"><div class="bubble">把订单接口的分页参数改成 cursor</div></div>
+        <div class="msg" data-when="online"><div class="bubble">读完了 <span class="mono">orders.ts</span>，需要改 3 处，先从查询参数开始。</div></div>
+        <div class="banner warn" data-when="offline"><div><b>Desktop-Win 不在线</b><p>会话在 Desktop-Win 上执行。它离线时不能发消息或做其他操作，重新上线后自动连接。</p></div></div>
+        <div class="msg user" data-when="offline"><div class="bubble">导出 11 月的订单到 CSV</div><span class="badge err">没有发送：Desktop-Win 不在线</span></div>
+      </div>
+      <div class="composer"><span data-when="online">发消息到 MacBook-Work 的会话…</span><span data-when="offline">Desktop-Win 离线，暂时不能发送</span><button class="btn btn-primary" type="button" data-disabled-in="offline">发送</button></div>
+    </div>
+  </div>
+  <div class="notes">
+    <section><h3>字段</h3><ul>
+      <li>沿用现有的远程分组：组名是设备名，旁边是在线状态，标“账号”；与直连、SSH 的 Host 合并展示（§11.4、§11.5）。</li>
+      <li>设备名来自信任链里签过名的设备描述；在线状态来自中继推送，只作提示（§9.2）。</li>
+    </ul></section>
+    <section><h3>规则</h3><ul>
+      <li>relay-client 只把本地信任链上已信任、在线、开启共享的设备交给上层；已生成的 Host 离线时显示离线（§9.2、§11.4）。</li>
+      <li>Host 离线时变更直接失败，返回 <code>AGENT_UNAVAILABLE</code>，不做离线排队（§4.2、§11.4）。重新上线后自动重连，不隐式放行暂扣队列（§9.9，P-17）。</li>
+      <li>离线设备的会话列表是否保留上次的结果，沿用现有远程主机断线时的行为，由 §7 核实。</li>
+    </ul></section>
+    <section><h3>操作</h3><ul>
+      <li>会话列表来自端到端通道里的 RACP <code>session/list</code>，不经中继（§9.2）。</li>
+      <li>打开会话时订阅并 attach；attach 不代表有人在场，不放行暂扣队列（§9.9）。</li>
+    </ul></section>
+  </div>
+</section>
+
+<section class="screen" id="p-16" data-title="远程 turn 的来源标注与审批">
+  <div class="screen-head"><span class="pid">P-16</span><h2>远程 turn 的来源标注与审批</h2><span class="ref">概要设计 §9.5–§9.7、§11.3</span>
+    <div class="seg states" role="group" aria-label="P-16 状态" data-for="f-16"><button type="button" data-state="host">Host 视角</button><button type="button" data-state="consumer">使用方视角</button><button type="button" data-state="localonly">Host 只允许本机审批</button><button type="button" data-state="resolved">已在别处处理</button></div></div>
+  <div class="frame" id="f-16" data-state="host">
+    <div class="chat">
+      <div class="chat-bar" data-when="host"><b>重构设置页</b><span class="badge">本机</span><span class="spacer"></span><span class="muted small">会话权限：自动 · 远程上限：每次询问</span></div>
+      <div class="chat-bar" data-when-not="host"><b>接口联调</b><span class="badge">MacBook-Work</span><span class="badge ok"><span class="dot ok"></span>在线</span><span class="spacer"></span><span class="muted small">在 MacBook-Work 上执行</span></div>
+      <div class="chat-body">
+        <div class="msg user" data-when="host"><span class="origin"><span class="dot ok"></span>来自 Pixel 8 <span class="badge">实时同步</span></span><div class="bubble">把设置页的分组标题改成二级标题</div></div>
+        <div class="msg user" data-when-not="host"><div class="bubble">把订单接口的分页参数改成 cursor</div></div>
+        <div class="msg"><div class="bubble">需要修改 2 个文件，先改第一个。</div></div>
+        <div class="tool">
+          <div class="tool-head"><b>修改文件</b><span class="mono small" data-when="host">src/settings/SettingsPage.tsx</span><span class="mono small" data-when-not="host">src/api/orders.ts</span><span class="spacer"></span><span class="badge warn" data-when-not="resolved">等待审批</span><span class="badge ok" data-when="resolved">已批准</span></div>
+          <p class="small muted" data-when="host">这个 turn 由 Pixel 8 发起。会话是“自动”，远程 turn 的上限是“每次询问”，取更严的一个，所以写文件要审批。本机和远程设备看到同一张卡片，先到先得。</p>
+          <p class="small muted" data-when="consumer">这个 turn 是你发起的，你也可以批准；文件在 MacBook-Work 上修改。MacBook-Work 和其他远程设备看到同一张卡片，先到先得。</p>
+          <p class="small muted" data-when="localonly">MacBook-Work 设置了“只允许本机审批”，请到 MacBook-Work 上处理。回答提问不受影响。</p>
+          <p class="small muted" data-when="resolved">这张卡片已经在另一台设备上处理，这里显示记录下来的结果。</p>
+          <div class="tool-actions" data-when="host consumer"><button class="btn" type="button">拒绝</button><button class="btn btn-primary" type="button">批准</button></div>
+        </div>
+      </div>
+      <div class="composer"><span>发消息…</span><button class="btn btn-primary" type="button">发送</button></div>
+    </div>
+  </div>
+  <div class="notes">
+    <section><h3>字段</h3><ul>
+      <li>来源设备取自 turn 事件新增的 <code>origin { deviceId, label }</code>（§11.2）；来源随 turn 持久化，重载后仍显示（多端文档 §2.2）。</li>
+      <li>标题栏的“会话权限 · 远程上限”是本原型的建议，用来说明为什么要审批，是否采用由 §7 决定。</li>
+    </ul></section>
+    <section><h3>规则</h3><ul>
+      <li>实际生效的是会话模式与上限中更严的一个，由 Host 在工具准入处执行（§9.5、§12 第 1 条）。</li>
+      <li>审批先到先得，后到的设备看到已记录的结果；远程设备可以批准自己发起的 turn（§9.5、§9.7；§1.4 第 5 条待确认）。</li>
+      <li>勾选“只允许本机审批”时，远程主体不带 approver 角色；<code>input/respond</code> 是 controller 操作，回答提问不受影响（§9.5）。</li>
+      <li>来源标注是单独的小组件，不在 <code>ChatTranscript.tsx</code> 里加逻辑（§11.5）。</li>
+    </ul></section>
+    <section><h3>操作</h3><ul>
+      <li>批准、拒绝走 RACP 的审批操作（approver 角色）。</li>
+      <li>远程发来的文本按原文处理，不做 <code>/mcp:</code> 之类的本机展开（§9.6、§11.3）。</li>
+    </ul></section>
+  </div>
+</section>
+
+<section class="screen" id="p-17" data-title="Host 重启后的暂扣队列">
+  <div class="screen-head"><span class="pid">P-17</span><h2>Host 重启后的暂扣队列</h2><span class="ref">概要设计 §9.8、§9.9</span>
+    <div class="seg states" role="group" aria-label="P-17 状态" data-for="f-17"><button type="button" data-state="held">暂扣</button><button type="button" data-state="resumed">已继续</button><button type="button" data-state="withdrawn">因撤回同意取消</button></div></div>
+  <div class="frame" id="f-17" data-state="held">
+    <div class="chat">
+      <div class="chat-bar"><b>接口联调</b><span class="badge">MacBook-Work</span><span class="badge ok"><span class="dot ok"></span>在线</span><span class="spacer"></span><span class="muted small">在 MacBook-Work 上执行</span></div>
+      <div class="chat-body">
+        <div class="sys-note" data-when="held resumed">MacBook-Work 刚才重启过</div>
+        <div class="sys-note" data-when="withdrawn">Desktop-Win 关闭了远程共享，它排队的 1 条消息已取消，没有执行</div>
+        <div class="queue">
+          <div class="queue-head" data-when="held"><b>队列已暂停</b><span class="small muted">重启前排队的 3 条消息不会自动执行，确认仍然需要再继续。</span><span class="spacer"></span><button class="btn btn-primary" type="button" data-goto="resumed">继续执行队列</button></div>
+          <div class="queue-head" data-when="resumed"><b>正在执行队列</b><span class="small muted">第 1 条执行中，还有 2 条。</span></div>
+          <div class="queue-head" data-when="withdrawn"><b>排队中</b><span class="small muted">还有 2 条。</span></div>
+          <div class="queue-item"><span>补充 cursor 分页的单元测试</span><span class="badge ok" data-when="resumed">执行中</span><span class="origin">来自 MacBook-Pro（本机）</span></div>
+          <div class="queue-item"><span>更新 API 文档</span><span class="origin">来自 MacBook-Work</span></div>
+          <div class="queue-item"><span data-when-not="withdrawn">跑一遍集成测试</span><span class="cancelled" data-when="withdrawn">跑一遍集成测试</span><span class="badge" data-when="withdrawn">已取消：撤回同意</span><span class="origin">来自 Desktop-Win</span></div>
+        </div>
+      </div>
+      <div class="composer"><span>发消息到 MacBook-Work 的会话…</span><button class="btn btn-primary" type="button">发送</button></div>
+    </div>
+  </div>
+  <div class="notes">
+    <section><h3>字段</h3><ul>
+      <li>每条显示发起设备，排队记录本来就带发起方（§2.1）。</li>
+      <li>因撤回同意取消的条目标出原因，取自事件新增的 <code>reason</code>（§11.2）。</li>
+    </ul></section>
+    <section><h3>规则</h3><ul>
+      <li>Host 重启后恢复的队列暂扣。账号设备的 attach、提前、调整顺序都不放行，放行只走显式的 <code>queue/resume</code>（§9.9）。</li>
+      <li>暂扣期间新发的消息排在暂扣条目后面，不放行就一直不执行，所以必须有这个入口（§9.9）。</li>
+      <li>撤回同意时直接取消，不做“暂扣待复核”（§9.8）。</li>
+    </ul></section>
+    <section><h3>操作</h3><ul>
+      <li>“继续执行队列” = RACP <code>queue/resume</code>，controller 级，按能力位协商；Host 不支持时不显示（§11.2）。</li>
+      <li>本机（Host）上提供同样的入口；本机现在靠什么放行暂扣队列，P0 先查清（§9.9、§19）。</li>
+    </ul></section>
+  </div>
+</section>
+
+<section class="screen" id="p-18" data-title="撤回同意：关闭共享与退出应用">
+  <div class="screen-head"><span class="pid">P-18</span><h2>撤回同意：关闭共享与退出应用</h2><span class="ref">概要设计 §9.8、§11.6</span>
+    <div class="seg states" role="group" aria-label="P-18 状态" data-for="f-18"><button type="button" data-state="off">关闭共享的确认</button><button type="button" data-state="pending">撤回尚未送达</button><button type="button" data-state="quit">退出应用</button></div></div>
+  <div class="frame" id="f-18" data-state="off">
+    <div class="snav" data-active="账号与远程共享"></div>
+    <div class="scontent">
+      <h3 class="stitle">账号与远程共享</h3>
+      <div class="banner warn" data-when="pending"><div><b>撤回尚未送达 Desktop-Win</b><p>Desktop-Win 离线，还不知道本机已关闭共享。在它收到之前，本机排在它会话里的消息仍可能执行。</p></div></div>
+      <section class="card"><div class="card-head"><h4>远程共享</h4></div><div class="panel">
+        <div class="row"><div class="row-copy"><div class="row-title">远程共享</div><div class="row-detail" data-when-not="pending">在线 · 可以使用 MacBook-Work 的会话</div><div class="row-detail" data-when="pending">已关闭 · 撤回已送达 MacBook-Work</div></div><div class="row-control"><button class="switch" type="button" role="switch" aria-label="远程共享" data-checked-in="off quit"></button></div></div>
+      </div></section>
+    </div>
+    <div class="scrim" data-when="off"><div class="dialog" role="dialog" aria-modal="true" aria-labelledby="d-18-off">
+      <h4 id="d-18-off">关闭远程共享？</h4>
+      <ul>
+        <li>本机立即拒绝新的远程连接，断开现有连接。</li>
+        <li>其他设备排在本机会话里的 <b>2</b> 条消息会被取消；<b>1</b> 个远程发起的 turn 还在运行，会继续，你可以在本机停止它。</li>
+        <li>本机排在其他设备会话里的消息也会被取消；本机发起、正在运行的 turn 继续。</li>
+      </ul>
+      <div class="dialog-foot"><button class="btn" type="button">取消</button><button class="btn btn-danger" type="button" data-goto="pending">关闭共享</button></div>
+    </div></div>
+    <div class="scrim" data-when="quit"><div class="dialog" role="dialog" aria-modal="true" aria-labelledby="d-18-quit">
+      <h4 id="d-18-quit">退出 PI-Harbor？</h4>
+      <p>本机在 MacBook-Work 的会话里还有 2 条排队中的消息。退出应用不会取消它们，MacBook-Work 会继续执行。</p>
+      <div class="dialog-foot"><button class="btn" type="button">返回</button><button class="btn" type="button">先取消再退出</button><button class="btn btn-primary" type="button">退出</button></div>
+    </div></div>
+  </div>
+  <div class="notes">
+    <section><h3>字段</h3><ul>
+      <li>确认框里的条数由本机 Agent Host 统计：其他设备排在本机会话里的消息、仍在运行的远程 turn（§9.8）。</li>
+      <li>“撤回尚未送达”按 Host 列出，来自账号状态里的未送达的撤回（§11.2）。</li>
+    </ul></section>
+    <section><h3>规则</h3><ul>
+      <li>关闭共享、登出、切换账号算撤回同意：排队条目取消，运行中的 turn 继续；只断网不取消；设备被移除时中止（§9.8 的表）。</li>
+      <li>离线时关闭共享，中继看不到；Host 要等收到 <code>bye</code> 后才取消，界面如实说明（§9.8）。</li>
+      <li>退出应用不算撤回同意，已排队的远程消息继续在 Host 上执行（§9.8）。</li>
+    </ul></section>
+    <section><h3>操作</h3><ul>
+      <li>关闭共享 = <code>setSharing(false)</code>：向所有 Host 发 <code>bye { reason: "sharing_disabled" }</code>，记下未确认的撤回（§11.6）。</li>
+      <li>退出应用时还有排队中的远程消息，提供“先取消再退出”（§9.8）。登出、切换账号见 P-20。</li>
+    </ul></section>
+  </div>
+</section>
+
+<section class="screen" id="p-19" data-title="安全告警">
+  <div class="screen-head"><span class="pid">P-19</span><h2>安全告警</h2><span class="ref">概要设计 §8.1–§8.3、§8.6、§8.7</span>
+    <div class="seg states" role="group" aria-label="P-19 状态" data-for="f-19"><button type="button" data-state="ledger">信任链校验失败</button><button type="button" data-state="compromised">签名私钥疑似泄露</button><button type="button" data-state="stale">中继扣留更新</button><button type="button" data-state="fork">信任链分叉</button><button type="button" data-state="notices">醒目提醒</button></div></div>
+  <div class="frame" id="f-19" data-state="ledger">
+    <div class="snav" data-active="账号与远程共享"></div>
+    <div class="scontent">
+      <h3 class="stitle">账号与远程共享</h3>
+      <div class="banner err" data-when="ledger"><div><b>信任链校验失败，账号功能已停用</b><p>从中继拉取的设备信任链没有通过本机校验。已断开所有远程连接，远程共享和同步 API 密钥都已停用。本机不会自动修复；可能是中继的数据被篡改，也可能是本机数据损坏。</p></div><div class="actions"><button class="btn" type="button">查看技术详情</button><button class="btn" type="button">退出登录</button></div></div>
+      <div class="banner err" data-when="compromised"><div><b>本机的签名私钥可能已经泄露</b><p>信任链上出现了以 MacBook-Pro 名义签名、本机却没有签过的条目，账号功能已停用。请在另一台已信任设备上移除 MacBook-Pro，然后本机重新登录并配对。</p></div><div class="actions"><button class="btn" type="button">查看可疑条目</button></div></div>
+      <div class="banner warn" data-when="stale"><div><b>中继可能在扣留信任链更新</b><p>MacBook-Work 的信任链比本机新，本机却从中继补拉不到，已断开与它的连接。如果最近移除过设备，请在发起移除的设备上查看回执。</p></div><div class="actions"><button class="btn" type="button">重新拉取</button><button class="btn" type="button">查看技术详情</button></div></div>
+      <div class="banner err" data-when="fork"><div><b>信任链出现分叉，账号功能已停用</b><p>MacBook-Work 与本机在同一序号上的条目不同，中继可能给不同设备发了不同的链。已断开所有远程连接，远程共享和同步 API 密钥都已停用，本机不会自动修复。</p></div><div class="actions"><button class="btn" type="button">查看技术详情</button><button class="btn" type="button">退出登录</button></div></div>
+      <div class="stack" data-when="notices">
+        <div class="banner warn"><div><b>iMac-Home 通过恢复密钥加入了账号</b><p>2026-12-01 10:24。如果不是你本人操作，立即移除它，并更换恢复密钥。</p></div><div class="actions"><button class="btn" type="button">查看设备</button><button class="btn" type="button">是我本人</button></div></div>
+        <div class="banner"><div><b>Desktop-Win 移除了 ThinkPad-Old</b><p>2026-11-28 18:02。本机已断开与 ThinkPad-Old 的连接。</p></div><div class="actions"><button class="btn" type="button">知道了</button></div></div>
+        <div class="banner warn"><div><b>恢复密钥将在 2026-12-04 09:30 更换</b><p>由 Desktop-Win 发起，没有旧恢复密钥联署。如果不是你本人操作，移除 Desktop-Win 可以作废这次更换。</p></div><div class="actions"><button class="btn" type="button">查看</button></div></div>
+      </div>
+      <section class="card"><div class="card-head"><h4>远程共享</h4></div><div class="panel">
+        <div class="row"><div class="row-copy"><div class="row-title">远程共享</div><div class="row-detail" data-when="ledger compromised fork">账号功能已停用</div><div class="row-detail" data-when="stale">在线 · 与 MacBook-Work 的连接已断开</div><div class="row-detail" data-when="notices">在线 · 可以使用 MacBook-Work 的会话</div></div><div class="row-control"><button class="switch" type="button" role="switch" aria-label="远程共享" data-checked-in="stale notices" data-disabled-in="ledger compromised fork"></button></div></div>
+      </div></section>
+    </div>
+  </div>
+  <div class="notes">
+    <section><h3>字段</h3><ul>
+      <li>两级告警：停用账号功能并断开全部路由（本地校验失败；分叉 <code>LEDGER_FORK</code>；出现本机没签过的本机条目 <code>LEDGER_UNSIGNED_SELF</code>）；只断开相关路由（扣留 <code>LEDGER_STALE</code>）（§8.1、§8.3、§13、附录 B）。概要设计 §8.3 把分叉写成断开路由，§13 写成停用账号功能；这里按 §13，见详细设计 §10。</li>
+      <li>醒目提醒：经恢复密钥加入、设备被移除、恢复密钥待生效（§8.2、§8.6、§8.7）。</li>
+    </ul></section>
+    <section><h3>规则</h3><ul>
+      <li>校验失败时不自动修复（§8.3）。“本机没签过”只能在本机在线时发现（§8.9）。</li>
+      <li>被移除的 deviceId 不能再加入（§8.2 的 <code>device.add</code> 规则），私钥泄露的设备重新加入时要换新的设备身份。</li>
+    </ul></section>
+    <section><h3>操作</h3><ul>
+      <li>“查看技术详情”只显示条目序号、种类、签名者指纹和失败原因，不含令牌和私钥（§11.2 状态脱敏）。</li>
+      <li>“知道了”“是我本人”只在本机记为已读，不写信任链。</li>
+    </ul></section>
+  </div>
+</section>
+
+<section class="screen" id="p-20" data-title="退出登录与切换账号">
+  <div class="screen-head"><span class="pid">P-20</span><h2>退出登录与切换账号</h2><span class="ref">概要设计 §7.2、§9.8、§11.6</span>
+    <div class="seg states" role="group" aria-label="P-20 状态" data-for="f-20"><button type="button" data-state="confirm">退出登录的确认</button><button type="button" data-state="switch">切换账号</button><button type="button" data-state="done">已退出</button></div></div>
+  <div class="frame" id="f-20" data-state="confirm">
+    <div class="snav" data-active="账号与远程共享"></div>
+    <div class="scontent">
+      <h3 class="stitle">账号与远程共享</h3>
+      <div class="banner" data-when="done"><div><b>已退出登录</b><p>撤回已送达 MacBook-Work。Desktop-Win 离线，撤回尚未送达；在它得知之前，本机排在它会话里的消息仍可能执行。</p></div></div>
+      <section class="card"><div class="card-head"><h4>账号</h4></div><div class="panel">
+        <div class="row" data-when-not="done"><div class="row-copy"><div class="row-title">lin@example.com</div><div class="row-detail">已登录 · 本机 MacBook-Pro</div></div><div class="row-control"><button class="btn" type="button" data-goto="switch">切换账号</button><button class="btn" type="button" data-goto="confirm">退出登录</button></div></div>
+        <div class="row" data-when="done"><div class="row-copy"><div class="row-title">未登录</div><div class="row-detail">登录后才能使用远程共享和同步 API 密钥</div></div><div class="row-control"><button class="btn btn-primary" type="button">登录</button></div></div>
+      </div></section>
+    </div>
+    <div class="scrim" data-when="confirm"><div class="dialog" role="dialog" aria-modal="true" aria-labelledby="d-20-out">
+      <h4 id="d-20-out">退出登录 lin@example.com？</h4>
+      <ul>
+        <li>远程共享停止，断开与所有设备的连接。</li>
+        <li>通知其他设备撤回同意：本机排在它们会话里的消息会被取消，正在运行的 turn 继续。</li>
+        <li>停止同步 API 密钥。</li>
+        <li>本机仍在信任链上，下次登录这个账号不用重新配对。要彻底移除本机，在另一台已信任设备上移除它。</li>
+      </ul>
+      <div class="dialog-foot"><button class="btn" type="button">取消</button><button class="btn btn-danger" type="button" data-goto="done">退出登录</button></div>
+    </div></div>
+    <div class="scrim" data-when="switch"><div class="dialog" role="dialog" aria-modal="true" aria-labelledby="d-20-switch">
+      <h4 id="d-20-switch">切换账号</h4>
+      <p>先退出 lin@example.com，再登录另一个账号。退出的影响与“退出登录”相同。两个账号的设备身份分开保存，本机在 lin@example.com 上的信任状态不变。</p>
+      <div class="dialog-foot"><button class="btn" type="button">取消</button><button class="btn btn-primary" type="button" data-goto="done">退出并切换</button></div>
+    </div></div>
+  </div>
+  <div class="notes">
+    <section><h3>字段</h3><ul>
+      <li>退出后按 Host 列出未送达的撤回；它们持久保存，下次连上这台 Host 时先重发（§9.8）。</li>
+    </ul></section>
+    <section><h3>规则</h3><ul>
+      <li>退出登录：发 <code>bye { reason: "signed_out" }</code> 并记下未确认的撤回；上报 signedOut；关闭路由和长连接；吊销本设备的令牌族；调用 <code>configSync.account.clear</code>。本机仍在信任链上（§7.2、§11.6）。</li>
+      <li>登出属于撤回同意，排队条目会被取消，所以不需要“先取消再退出”（§9.8）。</li>
+    </ul></section>
+    <section><h3>操作</h3><ul>
+      <li>切换账号 = 先退出再登录；设备身份按账号分开保存（§11.6）。</li>
+      <li><code>configSync.account.clear</code> 之后，本机已写入的 provider 配置是否保留，由 §6 说明。</li>
+    </ul></section>
+  </div>
+</section>
+
+<section class="screen" id="p-21" data-title="管理员重置信任后旧设备的提示">
+  <div class="screen-head"><span class="pid">P-21</span><h2>管理员重置信任后旧设备的提示</h2><span class="ref">概要设计 §8.3、§8.8</span></div>
+  <div class="frame" id="f-21">
+    <div class="snav" data-active="账号与远程共享"></div>
+    <div class="scontent">
+      <h3 class="stitle">账号与远程共享</h3>
+      <div class="banner err"><div><b>账号的信任链已被重置</b><p>中继上的信任链起点与本机记录的不一致，通常是管理员执行了重置。账号功能已停用，本机不会自动信任新的链。</p><p>如果是你请管理员重置的：先退出登录，再在重新开通的那台设备上生成配对码，把本机重新加入。中继上的旧保险库不再使用；本机已有的模型服务配置和 API 密钥仍然保留，重新加入后可以重新开启同步。</p></div><div class="actions"><button class="btn btn-primary" type="button">退出登录</button><button class="btn" type="button">查看技术详情</button></div></div>
+      <section class="card"><div class="card-head"><h4>本机信任状态</h4><span class="badge err">需要重新配对</span></div><div class="panel">
+        <div class="row"><div class="row-copy"><div class="row-title">信任链起点</div><div class="row-detail">本机固定：<span class="mono">9f3a…c21e</span> · 中继给出：<span class="mono">4b7d…e802</span></div></div></div>
+      </div></section>
+    </div>
+  </div>
+  <div class="notes">
+    <section><h3>字段</h3><ul>
+      <li>比较本机固定的创世哈希与中继给出的链（§8.3 第 1 条）。哈希只显示首尾，完整值在技术详情里。</li>
+    </ul></section>
+    <section><h3>规则</h3><ul>
+      <li>管理员 <code>reset-trust</code> 清空该账号的信任链和保险库对象，发新的开通码，用户重新创世（§8.8）。</li>
+      <li>仍在线的旧设备停用账号功能，要求用户手动确认后重新配对，不自动信任新链；中继或管理员作恶也不能借此悄悄接管旧设备（§8.8）。</li>
+      <li>概要设计 §11.5 的界面清单没有这个界面，本文补上（§10）。</li>
+    </ul></section>
+    <section><h3>操作</h3><ul>
+      <li>退出登录后按 P-04 重新配对。重新加入时如何清除本机为旧链固定的创世哈希，由 §3 说明。</li>
+    </ul></section>
+  </div>
+</section>
+</main>
+</div>
+</body>
+</html>

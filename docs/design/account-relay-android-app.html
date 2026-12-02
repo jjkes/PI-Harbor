@@ -1,0 +1,773 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PI-Harbor 安卓 App 原型</title>
+<style>
+:root,:root[data-theme="dark"]{
+--page:#0d0d0d;--bg:#141416;--s1:#1c1c1f;--s2:#232327;--s3:#2c2c31;
+--line:color-mix(in oklab,#fff 9%,transparent);--line2:color-mix(in oklab,#fff 5%,transparent);
+--t1:#f4f4f5;--t2:color-mix(in oklab,#fff 72%,transparent);--t3:color-mix(in oklab,#fff 50%,transparent);
+--acc:#f4f4f5;--on-acc:#141416;--brand:#7c8cff;--brand2:#5ad1c8;
+--ok:#40c977;--warn:#ff8549;--err:#ff6764;--info:#5aa9ff;
+--hover:color-mix(in oklab,#fff 7%,transparent);--scrim:rgba(0,0,0,.55);
+--shadow:0 18px 50px rgba(0,0,0,.55);--sb:#f4f4f5;--wp1:#1d2550;--wp2:#0f3b3a;
+}
+:root[data-theme="light"]{
+--page:#ededed;--bg:#f7f7f8;--s1:#fff;--s2:#f1f1f3;--s3:#e8e8eb;
+--line:color-mix(in oklab,#1a1c1f 10%,transparent);--line2:color-mix(in oklab,#1a1c1f 6%,transparent);
+--t1:#1a1c1f;--t2:color-mix(in oklab,#1a1c1f 74%,transparent);--t3:#6b6b70;
+--acc:#1a1c1f;--on-acc:#fff;--brand:#4f5fe0;--brand2:#14958c;
+--ok:#00a240;--warn:#d9520a;--err:#e02e2a;--info:#1f74d6;
+--hover:color-mix(in oklab,#1a1c1f 6%,transparent);--scrim:rgba(20,20,24,.32);
+--shadow:0 18px 50px rgba(0,0,0,.14);--sb:#1a1c1f;--wp1:#3b4bb8;--wp2:#1a7d76;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--page);color:var(--t1);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,"PingFang SC","Microsoft YaHei",sans-serif}
+button,input,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+a{color:var(--brand)}
+code,.mono{font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace}
+[hidden]{display:none!important}
+:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
+.top{max-width:1180px;margin:0 auto;padding:28px 24px 8px}
+.top h1{margin:0 0 6px;font-size:24px}
+.top p{margin:4px 0;color:var(--t2)}
+.bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:14px 0}
+.seg-t{display:inline-flex;border:1px solid var(--line);border-radius:999px;padding:3px}
+.seg-t button{border:0;background:none;padding:5px 14px;border-radius:999px;color:var(--t2)}
+.seg-t button[aria-pressed="true"]{background:var(--acc);color:var(--on-acc)}
+.toc{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 0;padding:0;list-style:none}
+.toc a{display:block;padding:4px 10px;border:1px solid var(--line);border-radius:999px;color:var(--t2);text-decoration:none;font-size:12px}
+.toc a:hover{background:var(--hover)}
+.grid{max-width:1180px;margin:0 auto;padding:12px 24px 64px;display:grid;grid-template-columns:repeat(auto-fill,minmax(440px,1fr));gap:22px}
+.screen{background:var(--bg);border:1px solid var(--line);border-radius:22px;padding:18px;scroll-margin-top:12px}
+.screen>h2{margin:0;font-size:15px}
+.screen>h2 span{color:var(--t3);font-weight:500;margin-right:8px}
+.states{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0 14px}
+.states button{border:1px solid var(--line);background:none;border-radius:999px;padding:3px 11px;font-size:12px;color:var(--t2)}
+.states button[aria-pressed="true"]{background:var(--acc);color:var(--on-acc);border-color:transparent}
+.notes{margin:14px 0 0;padding-left:18px;color:var(--t2);font-size:12.5px}
+.notes li{margin:3px 0}
+.phone{width:380px;margin:0 auto;padding:10px;border-radius:46px;background:linear-gradient(145deg,#3a3a40,#16161a);box-shadow:var(--shadow)}
+.scr{position:relative;height:760px;border-radius:36px;overflow:hidden;background:var(--bg);display:flex;flex-direction:column}
+.sb{position:relative;z-index:6;display:flex;justify-content:space-between;align-items:center;height:30px;padding:0 22px;font-size:12px;font-weight:600;color:var(--sb);flex:none}
+.sb::after{content:"";position:absolute;left:50%;top:8px;width:12px;height:12px;margin-left:-6px;border-radius:50%;background:#000}
+.sb .ic{display:flex;gap:5px}
+.gb{position:relative;z-index:6;flex:none;height:18px;display:flex;align-items:center;justify-content:center}
+.gb::after{content:"";width:110px;height:4px;border-radius:4px;background:var(--t1);opacity:.55}
+.bd{flex:1;overflow:auto;padding:4px 16px 16px;scrollbar-width:none}
+.bd::-webkit-scrollbar{display:none}
+.ico{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.sb .ico{width:14px;height:14px}
+.ab{display:flex;align-items:center;gap:6px;min-height:56px;padding:0 8px;flex:none}
+.ab .tt{flex:1;min-width:0}
+.ab .tt b{display:block;font-size:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ab .tt small{display:block;color:var(--t3);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ab.big{padding:6px 16px 2px}
+.ab.big .tt b{font-size:24px}
+.ib{width:40px;height:40px;border-radius:50%;border:0;background:none;display:grid;place-items:center;color:var(--t2)}
+.ib:hover{background:var(--hover)}
+.ib[aria-pressed="true"]{color:var(--brand)}
+.lbl{margin:18px 4px 8px;font-size:12px;font-weight:600;color:var(--t3);letter-spacing:.04em}
+.card{background:var(--s1);border:1px solid var(--line2);border-radius:20px;padding:14px}
+.list{background:var(--s1);border:1px solid var(--line2);border-radius:20px;overflow:hidden}
+.row{display:flex;align-items:center;gap:12px;padding:12px 14px;width:100%;border:0;background:none;text-align:left}
+.list .row+.row{border-top:1px solid var(--line2)}
+.row .tx{flex:1;min-width:0}
+.row .tx b{display:block;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .tx small{display:block;color:var(--t3);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.av{width:38px;height:38px;border-radius:13px;display:grid;place-items:center;background:var(--s3);color:var(--t2);flex:none}
+.av.ok{background:color-mix(in oklab,var(--ok) 18%,transparent);color:var(--ok)}
+.av.warn{background:color-mix(in oklab,var(--warn) 18%,transparent);color:var(--warn)}
+.av.info{background:color-mix(in oklab,var(--info) 18%,transparent);color:var(--info)}
+.av.err{background:color-mix(in oklab,var(--err) 18%,transparent);color:var(--err)}
+.av.brand{background:linear-gradient(135deg,var(--brand),var(--brand2));color:#fff}
+.tag{display:inline-flex;align-items:center;gap:5px;padding:2px 9px;border-radius:999px;font-size:11.5px;font-weight:600;background:var(--s3);color:var(--t2);white-space:nowrap}
+.tag::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+.tag.ok{color:var(--ok);background:color-mix(in oklab,var(--ok) 14%,transparent)}
+.tag.warn{color:var(--warn);background:color-mix(in oklab,var(--warn) 14%,transparent)}
+.tag.info{color:var(--info);background:color-mix(in oklab,var(--info) 14%,transparent)}
+.tag.err{color:var(--err);background:color-mix(in oklab,var(--err) 14%,transparent)}
+.tag.plain::before{display:none}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;height:44px;padding:0 20px;border-radius:999px;border:0;background:var(--acc);color:var(--on-acc);font-weight:600}
+.btn.block{display:flex;width:100%}
+.btn.tonal{background:var(--s3);color:var(--t1)}
+.btn.out{background:none;border:1px solid var(--line);color:var(--t1)}
+.btn.danger{background:color-mix(in oklab,var(--err) 16%,transparent);color:var(--err)}
+.btn.sm{height:34px;padding:0 14px;font-size:13px}
+.btn:disabled{opacity:.4;cursor:not-allowed}
+.fld{display:block;margin:12px 0}
+.fld>span{display:block;font-size:12px;color:var(--t3);margin:0 4px 6px}
+.inp{width:100%;height:50px;padding:0 16px;border-radius:16px;border:1px solid var(--line);background:var(--s1)}
+textarea.inp{height:88px;padding:12px 16px;resize:none}
+.screen[data-st="bad"] .inp.pw{border-color:var(--err)}
+.hint{display:block;margin:6px 4px 0;font-size:12px;color:var(--t3)}
+.hint.err{color:var(--err)}
+.ban{display:flex;gap:10px;padding:12px 14px;border-radius:16px;margin:10px 0;font-size:13px;background:var(--s2)}
+.ban b{display:block}
+.ban.warn{background:color-mix(in oklab,var(--warn) 14%,transparent)}
+.ban.warn .ico{color:var(--warn)}
+.ban.err{background:color-mix(in oklab,var(--err) 14%,transparent)}
+.ban.err .ico{color:var(--err)}
+.ban.info .ico{color:var(--info)}
+.ban.ok .ico{color:var(--ok)}
+.strip{display:flex;align-items:center;gap:8px;padding:8px 16px;font-size:12.5px;background:color-mix(in oklab,var(--warn) 16%,var(--bg));flex:none}
+.strip.err{background:color-mix(in oklab,var(--err) 16%,var(--bg))}
+.strip .ico{width:16px;height:16px;color:var(--warn)}
+.strip.err .ico{color:var(--err)}
+.strip span{flex:1}
+.nav{display:flex;flex:none;border-top:1px solid var(--line2);background:var(--s1);padding:6px 6px 2px}
+.nav button{flex:1;border:0;background:none;display:flex;flex-direction:column;align-items:center;gap:3px;padding:4px 0;font-size:11.5px;color:var(--t3);position:relative}
+.nav button i{display:grid;place-items:center;width:58px;height:30px;border-radius:999px}
+.nav button[aria-current="page"]{color:var(--t1);font-weight:600}
+.nav button[aria-current="page"] i{background:color-mix(in oklab,var(--brand) 22%,transparent)}
+.nav .bdg{position:absolute;top:0;left:calc(50% + 6px);min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:var(--err);color:#fff;font-size:10px;font-style:normal;line-height:16px}
+.fab{position:absolute;right:18px;bottom:34px;z-index:4;height:54px;padding:0 20px;border-radius:18px;border:0;background:var(--acc);color:var(--on-acc);display:flex;align-items:center;gap:8px;font-weight:600;box-shadow:0 8px 24px rgba(0,0,0,.3)}
+.ov{position:absolute;inset:0;z-index:5;background:var(--scrim);display:flex;flex-direction:column;justify-content:flex-end}
+.sheet{background:var(--s1);border-radius:28px 28px 0 0;padding:8px 18px 34px;max-height:82%;overflow:auto}
+.sheet::before{content:"";display:block;width:36px;height:4px;border-radius:4px;background:var(--t3);opacity:.5;margin:2px auto 12px}
+.sheet h3{margin:0 0 4px;font-size:17px}
+.seg{display:flex;background:var(--s2);border-radius:999px;padding:3px}
+.seg button{flex:1;border:0;background:none;border-radius:999px;height:34px;color:var(--t2);display:flex;align-items:center;justify-content:center;gap:5px}
+.seg button[aria-pressed="true"]{background:var(--s1);color:var(--t1);font-weight:600;box-shadow:0 1px 3px rgba(0,0,0,.2)}
+.seg button:disabled{opacity:.45;cursor:not-allowed}
+.sw{width:46px;height:28px;border-radius:999px;border:0;background:var(--s3);position:relative;flex:none;padding:0}
+.sw::after{content:"";position:absolute;top:4px;left:4px;width:20px;height:20px;border-radius:50%;background:var(--t3);transition:transform .15s}
+.sw[aria-checked="true"]{background:var(--brand)}
+.sw[aria-checked="true"]::after{transform:translateX(18px);background:#fff}
+.sw:disabled{opacity:.45}
+.chat{display:flex;flex-direction:column;gap:10px;padding-bottom:8px}
+.sync{align-self:center;display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;background:var(--s2);font-size:11.5px;color:var(--t3)}
+.sync::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--ok);animation:pulse 2s infinite}
+.me{align-self:flex-end;max-width:82%;background:var(--acc);color:var(--on-acc);padding:10px 14px;border-radius:20px 20px 6px 20px}
+.meta{align-self:flex-end;font-size:11px;color:var(--t3);margin-top:-6px}
+.ai{font-size:14px;line-height:1.6}
+.ai p{margin:0 0 6px}
+.caret::after{content:"";display:inline-block;width:7px;height:15px;margin-left:2px;vertical-align:-2px;background:var(--t1);animation:blink 1s steps(1) infinite}
+.think{align-self:flex-start;display:inline-flex;align-items:center;gap:6px;border:0;background:var(--s2);border-radius:999px;padding:5px 12px;font-size:12.5px;color:var(--t2)}
+.think .ico{width:16px;height:16px}
+.think[aria-expanded="true"] .chev{transform:rotate(180deg)}
+.thinkb{border-left:2px solid var(--line);padding:2px 0 2px 12px;color:var(--t3);font-size:13px}
+.tools{background:var(--s1);border:1px solid var(--line2);border-radius:18px;overflow:hidden}
+.tool{display:flex;align-items:center;gap:10px;width:100%;padding:10px 12px;border:0;background:none;text-align:left;font-size:13px}
+.tools>*+*{border-top:1px solid var(--line2)}
+.tool .ico{width:18px;height:18px;color:var(--t3)}
+.tool code{font-size:12.5px;font-weight:600}
+.tool .arg{flex:1;min-width:0;color:var(--t3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tool .st{flex:none;font-size:11.5px;color:var(--t3)}
+.tool .st.ok{color:var(--ok)}
+.tool .st.err{color:var(--err)}
+.sub{padding:8px 12px 8px 40px;font-size:12.5px;color:var(--t3)}
+.prog{height:4px;border-radius:4px;background:var(--s3);margin:0 12px 10px 40px;overflow:hidden}
+.prog i{display:block;height:100%;width:70%;background:var(--info);border-radius:4px}
+.spin{width:14px;height:14px;border-radius:50%;border:2px solid var(--line);border-top-color:var(--info);animation:spin 1s linear infinite;flex:none}
+.cmp{flex:none;display:flex;align-items:flex-end;gap:8px;padding:8px 12px 6px;border-top:1px solid var(--line2);background:var(--bg)}
+.cmp .pill{flex:1;min-height:44px;border-radius:22px;background:var(--s2);display:flex;align-items:center;padding:0 16px;color:var(--t3);font-size:14px}
+.cmp .pill.typed{color:var(--t1)}
+.rb{width:44px;height:44px;border-radius:50%;border:0;display:grid;place-items:center;background:var(--s2);color:var(--t2);flex:none}
+.rb.pri{background:var(--acc);color:var(--on-acc)}
+.rb.stop{background:color-mix(in oklab,var(--err) 18%,transparent);color:var(--err)}
+.rb:disabled{opacity:.4}
+.q{display:flex;align-items:center;gap:10px;margin:0 12px 6px;padding:8px 12px;border-radius:14px;border:1px dashed var(--line);font-size:12.5px;color:var(--t2);flex:none}
+.q span{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fail{display:flex;gap:10px;padding:12px;border-radius:16px;background:color-mix(in oklab,var(--err) 12%,transparent)}
+.fail .ico{color:var(--err)}
+.fail p{margin:2px 0 8px;font-size:12.5px;color:var(--t2)}
+.appr{border:1px solid color-mix(in oklab,var(--warn) 45%,transparent);background:color-mix(in oklab,var(--warn) 8%,var(--s1));border-radius:20px;padding:14px}
+.appr.plan{border-color:color-mix(in oklab,var(--info) 45%,transparent);background:color-mix(in oklab,var(--info) 8%,var(--s1))}
+.appr h4{margin:0;font-size:15px;display:flex;align-items:center;gap:8px}
+.appr h4 .ico{color:var(--warn)}
+.appr.plan h4 .ico{color:var(--info)}
+.appr small{display:block;color:var(--t3);font-size:12px;margin:2px 0 10px}
+.cmd{background:var(--s3);border-radius:12px;padding:10px 12px;font-size:12.5px;white-space:pre-wrap;word-break:break-all}
+.acts{display:flex;gap:8px;margin-top:12px}
+.acts .btn{flex:1}
+.appr ol{margin:6px 0 0;padding-left:20px;font-size:13px}
+.done{align-self:flex-start;display:inline-flex;align-items:center;gap:6px;padding:5px 12px;border-radius:999px;background:var(--s2);font-size:12.5px;color:var(--t2)}
+.done .ico{width:16px;height:16px;color:var(--ok)}
+.opt{display:flex;gap:10px;align-items:flex-start;width:100%;padding:10px 12px;margin-top:8px;border-radius:14px;border:1px solid var(--line);background:var(--s1);text-align:left}
+.opt i{width:18px;height:18px;border-radius:50%;border:2px solid var(--t3);flex:none;margin-top:2px}
+.opt[aria-checked="true"]{border-color:var(--brand)}
+.opt[aria-checked="true"] i{border:5px solid var(--brand)}
+.opt small{display:block;color:var(--t3);font-size:12px}
+.lockwp{position:absolute;inset:0;background:radial-gradient(120% 80% at 20% 10%,var(--wp1),transparent 60%),radial-gradient(100% 70% at 90% 90%,var(--wp2),transparent 60%),#07080c}
+.lock{position:absolute;inset:30px 0 18px;z-index:2;padding:30px 14px 0;color:#fff;display:flex;flex-direction:column}
+.clock{text-align:center;font-size:72px;font-weight:300;line-height:1;letter-spacing:-2px}
+.date{text-align:center;opacity:.8;margin:6px 0 26px}
+.nt{background:rgba(30,32,40,.72);backdrop-filter:blur(14px);border-radius:22px;padding:12px 14px;margin-bottom:8px;color:#fff}
+.nt .hd{display:flex;align-items:center;gap:6px;font-size:11.5px;opacity:.75}
+.nt .hd .ico{width:14px;height:14px}
+.nt b{display:block;margin-top:4px;font-size:14px}
+.nt p{margin:2px 0 0;font-size:13px;opacity:.85}
+.nt .na{display:flex;gap:18px;margin-top:8px;font-size:13px;font-weight:600;color:#9fb0ff}
+.screen[data-st^="lock"] .sb{color:#fff}
+.screen[data-st^="lock"] .gb::after{background:#fff}
+.shade{position:absolute;inset:30px 0 18px;z-index:3;padding:10px 12px;background:color-mix(in oklab,var(--bg) 90%,transparent);backdrop-filter:blur(20px);overflow:auto}
+.tiles{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:12px}
+.tiles span{height:46px;border-radius:16px;background:var(--s3);display:grid;place-items:center;font-size:12px;color:var(--t2)}
+.tiles span.on{background:color-mix(in oklab,var(--brand) 28%,transparent);color:var(--t1)}
+.shade .nt{background:var(--s1);color:var(--t1);border:1px solid var(--line2);backdrop-filter:none}
+.shade .nt .na{color:var(--brand)}
+.shade .gh{font-size:12px;color:var(--t3);margin:10px 6px 6px}
+.cam{position:relative;height:300px;border-radius:24px;background:radial-gradient(80% 60% at 50% 40%,#2b2f3a,#0b0c10);display:grid;place-items:center;overflow:hidden}
+.vf{position:relative;width:210px;height:210px;display:grid;place-items:center}
+.vf .cn{position:absolute;width:30px;height:30px;border:3px solid #fff}
+.vf .c1{top:0;left:0;border-right:0;border-bottom:0;border-radius:10px 0 0 0}
+.vf .c2{top:0;right:0;border-left:0;border-bottom:0;border-radius:0 10px 0 0}
+.vf .c3{bottom:0;left:0;border-right:0;border-top:0;border-radius:0 0 0 10px}
+.vf .c4{bottom:0;right:0;border-left:0;border-top:0;border-radius:0 0 10px 0}
+.vf .line{position:absolute;left:12px;right:12px;height:2px;background:var(--brand2);box-shadow:0 0 12px var(--brand2);animation:scan 2.4s ease-in-out infinite}
+.qr{display:grid;grid-template-columns:repeat(25,6px);background:#fff;padding:8px;border-radius:10px}
+.qr i{width:6px;height:6px}
+.qr i.k{background:#111}
+.cam small{position:absolute;bottom:12px;left:0;right:0;text-align:center;color:rgba(255,255,255,.75);font-size:12px}
+.code{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;margin:8px 0}
+.code span{height:46px;border-radius:12px;border:1px solid var(--line);background:var(--s1);display:grid;place-items:center;font-family:ui-monospace,Menlo,monospace;font-weight:600;font-size:14px;letter-spacing:.04em}
+.code span.cur{border-color:var(--brand)}
+.fp{font-family:ui-monospace,Menlo,monospace;font-size:26px;font-weight:600;letter-spacing:.08em;text-align:center;padding:18px;border-radius:20px;background:var(--s1);border:1px solid var(--line2)}
+.logo{width:72px;height:72px;border-radius:24px;margin:28px auto 14px;display:grid;place-items:center;background:linear-gradient(135deg,var(--brand),var(--brand2));color:#fff;font-size:36px;font-weight:700;box-shadow:0 10px 30px color-mix(in oklab,var(--brand) 40%,transparent)}
+.h1{text-align:center;font-size:22px;font-weight:700;margin:0}
+.sub2{text-align:center;color:var(--t3);margin:4px 0 18px;font-size:13px}
+.chip{display:flex;align-items:center;gap:10px;padding:10px 14px;border-radius:16px;border:1px solid var(--line);background:var(--s1)}
+.chip .tx{flex:1;min-width:0}
+.chip small{display:block;font-size:11px;color:var(--t3)}
+.chip b{display:block;font-family:ui-monospace,Menlo,monospace;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chip .ico{color:var(--t3)}
+.hs{display:flex;gap:10px;overflow-x:auto;scrollbar-width:none;padding-bottom:2px}
+.hs::-webkit-scrollbar{display:none}
+.dev{flex:none;width:132px;padding:12px;border-radius:18px;background:var(--s1);border:1px solid var(--line2)}
+.dev b{display:block;margin-top:8px;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dev small{display:block;font-size:11.5px;color:var(--t3)}
+.dev.off{opacity:.55}
+.empty{text-align:center;padding:26px 10px;color:var(--t3)}
+.empty .av{margin:0 auto 10px;width:52px;height:52px;border-radius:18px}
+.empty b{display:block;color:var(--t1);font-size:15px;margin-bottom:4px}
+.dlg{margin:auto 22px;background:var(--s1);border-radius:28px;padding:22px}
+.dlg h3{margin:0 0 8px;font-size:18px}
+.dlg p{margin:0 0 6px;color:var(--t2);font-size:13.5px}
+.dlg .acts{justify-content:flex-end}
+.dlg .acts .btn{flex:none}
+.srow{display:flex;align-items:center;gap:12px;padding:13px 14px}
+.list .srow+.srow{border-top:1px solid var(--line2)}
+.srow .tx{flex:1;min-width:0}
+.srow .tx b{display:block;font-weight:500}
+.srow .tx small{display:block;color:var(--t3);font-size:12px}
+.srow>.ico{color:var(--t3)}
+.hero{border-radius:24px;padding:16px;background:linear-gradient(135deg,color-mix(in oklab,var(--brand) 30%,var(--s1)),color-mix(in oklab,var(--brand2) 22%,var(--s1)));display:flex;align-items:center;gap:12px}
+.hero .tx{flex:1}
+.hero .tx b{display:block;font-size:15px}
+.hero .tx small{display:block;color:var(--t2);font-size:12px}
+.diff{font-family:ui-monospace,Menlo,monospace;font-size:12px;background:var(--s2);border-radius:14px;padding:8px 0;overflow:auto;white-space:pre;line-height:1.55}
+.diff div{padding:0 12px}
+.diff .a{background:color-mix(in oklab,var(--ok) 16%,transparent)}
+.diff .d{background:color-mix(in oklab,var(--err) 16%,transparent)}
+.diff .h{color:var(--t3)}
+.ctr{text-align:center;padding:8px 6px}
+.ctr .av{margin:18px auto 12px;width:60px;height:60px;border-radius:20px}
+.ctr b{display:block;font-size:18px;margin-bottom:6px}
+.ctr p{margin:0 0 6px;color:var(--t2);font-size:13.5px}
+.c-ok{color:var(--ok)}.c-warn{color:var(--warn)}.c-err{color:var(--err)}.c-info{color:var(--info)}.c-3{color:var(--t3)}
+.screen[data-st="offline"] .dimoff,.screen[data-st="host"] .dimoff{opacity:.5}
+@keyframes blink{50%{opacity:0}}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes scan{0%,100%{top:14px}50%{top:192px}}
+@keyframes pulse{50%{opacity:.35}}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+.chips{display:flex;gap:6px;overflow-x:auto;margin:4px 0 10px;scrollbar-width:none}
+.chips::-webkit-scrollbar{display:none}
+.chips button{flex:none;border:1px solid var(--line);background:none;border-radius:999px;padding:5px 12px;font-size:12.5px;color:var(--t2)}
+.chips button[aria-pressed="true"]{background:var(--acc);color:var(--on-acc);border-color:transparent}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+<symbol id="i-sig" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M2 20h3v-4H2zm5 0h3v-8H7zm5 0h3V8h-3zm5 0h3V4h-3z"/></symbol>
+<symbol id="i-wifi" viewBox="0 0 24 24"><path d="M2 9a15 15 0 0 1 20 0M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0"/><circle cx="12" cy="19.5" r="1.2" fill="currentColor" stroke="none"/></symbol>
+<symbol id="i-bat" viewBox="0 0 24 24"><rect x="2" y="7" width="18" height="10" rx="2"/><rect x="4" y="9" width="12" height="6" rx="1" fill="currentColor" stroke="none"/><path d="M22 10v4"/></symbol>
+<symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 5h16v11H8l-4 4z"/></symbol>
+<symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 16v-5a6 6 0 0 1 12 0v5l2 2H4zM10 20a2 2 0 0 0 4 0"/></symbol>
+<symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9 7 7M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></symbol>
+<symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
+<symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+<symbol id="i-more" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="19" r="1.6" fill="currentColor" stroke="none"/></symbol>
+<symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+<symbol id="i-send" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+<symbol id="i-stop" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor" stroke="none"/></symbol>
+<symbol id="i-img" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.5"/><path d="M21 16l-5-5-8 8"/></symbol>
+<symbol id="i-laptop" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19h20"/></symbol>
+<symbol id="i-phone" viewBox="0 0 24 24"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></symbol>
+<symbol id="i-qr" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM20 14v.01M14 20h.01M17 20h4v-3"/></symbol>
+<symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3"/></symbol>
+<symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></symbol>
+<symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l5 5 9-10"/></symbol>
+<symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3l10 18H2zM12 10v5M12 18v.01"/></symbol>
+<symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 8v.01"/></symbol>
+<symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M6 18l2.5-2.5M15.5 8.5 18 6"/></symbol>
+<symbol id="i-chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+<symbol id="i-chevr" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+<symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3H6v18h12V7zM14 3v4h4"/></symbol>
+<symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16zM14 6l4 4"/></symbol>
+<symbol id="i-term" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 15h4"/></symbol>
+<symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></symbol>
+<symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
+<symbol id="i-off" viewBox="0 0 24 24"><path d="M3 3l18 18M8 7a6 6 0 0 1 10 4 4 4 0 0 1 1.5 7.5M6 10a4 4 0 0 0 1 8h9"/></symbol>
+<symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5"/></symbol>
+<symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/></symbol>
+<symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></symbol>
+<symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></symbol>
+<symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></symbol>
+<symbol id="i-server" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></symbol>
+<symbol id="i-fp" viewBox="0 0 24 24"><path d="M12 11v4M8 12a4 4 0 0 1 8 0v3M5 11a7 7 0 0 1 14 0v2M9 19c1-1 1.5-2.5 1.5-4M14.5 19c.6-1 1-2.3 1-4"/></symbol>
+<symbol id="i-logout" viewBox="0 0 24 24"><path d="M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10"/></symbol>
+<symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14A8 8 0 1 1 10 4a6 6 0 0 0 10 10z"/></symbol>
+<symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.3-1 .9-1 1.7M12 17v.01"/></symbol>
+</svg>
+<header class="top">
+<h1>PI-Harbor 安卓 App 原型</h1>
+<p>手机只操控同一账号下电脑（Host）上的会话：切换对话、看流式回答、思考和工具调用、审批、回答提问，并接收“需要回复”和“任务完成”的提醒。中继地址在打包时固定，App 里不能修改。技术栈为 React Native，v1 只做安卓。</p>
+<p>相关文档：<a href="../superpowers/specs/2026-12-01-account-relay-android-app-detailed-design.zh-CN.md">安卓 App 与多端一致性详细设计</a>（下文的 § 指这份文档）；<a href="account-relay-remote-sharing.html">Desktop 原型</a>。</p>
+<div class="bar"><div class="seg-t" role="group" aria-label="主题"><button type="button" data-theme-btn="dark" aria-pressed="true">深色</button><button type="button" data-theme-btn="light" aria-pressed="false">浅色</button></div></div>
+<p class="c-3">示例数据：账号 <code>lin@example.com</code>；中继 <code>https://relay.example.com</code>（来自 <code>config/relay.json</code>）；本机 Pixel 8，指纹 <code>m4qz-7hcd-2wkn</code>；电脑 MacBook-Pro（<code>k3m9-x2pq-7tvd</code>，在线）、MacBook-Work（<code>h7wq-4nce-9bza</code>，在线，只允许本机审批）、Desktop-Win（离线）。二维码图案只是示意，不能扫描。</p>
+<ul class="toc" id="toc"></ul>
+</header>
+<main class="grid">
+<section class="screen" id="a-01" data-title="登录">
+<h2><span>A-01</span>登录（中继地址只读）</h2>
+<div class="states" role="group" aria-label="A-01 状态"><button type="button" data-s="normal">正常</button><button type="button" data-s="bad">口令错误</button><button type="button" data-s="none">未配置中继</button><button type="button" data-s="mismatch">地址不一致</button></div>
+<div class="phone"><div class="scr">
+<div class="bd">
+<div class="logo">π</div>
+<p class="h1">登录 PI-Harbor</p>
+<p class="sub2">用电脑上的同一个账号登录，操控电脑上的会话</p>
+<div class="chip" data-not="none"><svg class="ico"><use href="#i-server"/></svg><div class="tx"><small>中继服务器 · 打包时固定</small><b>https://relay.example.com</b></div><svg class="ico"><use href="#i-lock"/></svg></div>
+<div class="ban err" data-when="none"><svg class="ico"><use href="#i-alert"/></svg><div><b>这个安装包没有配置中继</b>账号与远程会话不可用。请换用配置了中继地址的安装包。</div></div>
+<div class="ban warn" data-when="mismatch"><svg class="ico"><use href="#i-alert"/></svg><div><b>中继地址配置不一致</b>中继报告的地址是 https://relay2.example.com，与安装包内置的不同。请联系部署中继的人。</div></div>
+<label class="fld"><span>邮箱</span><input class="inp" type="email" value="lin@example.com" autocomplete="username"></label>
+<label class="fld"><span>口令</span><input class="inp pw" type="password" value="example-pass" autocomplete="current-password"><span class="hint err" data-when="bad">邮箱或口令不正确</span></label>
+<button type="button" class="btn block" data-not="none mismatch">登录</button>
+<button type="button" class="btn block" disabled data-when="none mismatch">登录</button>
+<p class="sub2" style="margin-top:14px">还没有账号？先在电脑上用开通码创建，再回到这里登录。</p>
+</div>
+</div></div>
+<ul class="notes">
+<li>中继地址来自构建配置，只读显示，没有修改入口（§1.1、§1.2）。</li>
+<li>未配置中继的安装包返回 <code>RELAY_NOT_CONFIGURED</code>，登录不可用（§1.4）。</li>
+<li>启动时比对 <code>/v1/info</code> 的 <code>origin</code>，不一致时报 <code>RELAY_ORIGIN_MISMATCH</code>，不当作口令错误（§1.5）。</li>
+<li>账号还没有信任链时提示先在电脑上开通，手机不能开通账号（§4.2）。</li>
+</ul>
+</section>
+
+<section class="screen" id="a-02" data-title="加入账号">
+<h2><span>A-02</span>加入账号：扫码或输入配对码</h2>
+<div class="states" role="group" aria-label="A-02 状态"><button type="button" data-s="scan">扫码</button><button type="button" data-s="other">其他中继的二维码</button><button type="button" data-s="code">输入配对码</button><button type="button" data-s="expired">配对码过期</button></div>
+<div class="phone"><div class="scr">
+<div class="ab"><button type="button" class="ib" aria-label="返回"><svg class="ico"><use href="#i-back"/></svg></button><div class="tt"><b>加入账号</b><small>lin@example.com · 本机还不在账号里</small></div></div>
+<div class="bd">
+<div class="seg" role="group" aria-label="加入方式"><button type="button" data-go="scan" data-on="scan other"><svg class="ico"><use href="#i-qr"/></svg>扫码</button><button type="button" data-go="code" data-on="code expired"><svg class="ico"><use href="#i-key"/></svg>输入配对码</button></div>
+<div data-when="scan other">
+<p class="c-3" style="font-size:13px;margin:14px 4px 10px">在电脑上打开“设置 › 账号与远程共享 › 添加设备”，扫描显示的二维码。</p>
+<div class="cam"><div class="vf"><b class="cn c1"></b><b class="cn c2"></b><b class="cn c3"></b><b class="cn c4"></b><div class="qr" data-qr="7"></div><i class="line"></i></div><small>把二维码放进框内</small></div>
+<div class="ban err" data-when="other"><svg class="ico"><use href="#i-alert"/></svg><div><b>这个二维码属于另一个中继</b>二维码里的地址是 https://relay.other.org，本机只连 https://relay.example.com。</div></div>
+</div>
+<div data-when="code expired">
+<p class="c-3" style="font-size:13px;margin:14px 4px 6px">输入电脑上显示的 20 位配对码，不区分大小写。</p>
+<div class="code"><span>7KQ2</span><span>M9XD</span><span>4TRA</span><span>PZ6H</span><span class="cur">3WCN</span></div>
+<span class="hint" data-when="code">5 分钟内有效，只能用一次</span>
+<div class="ban err" data-when="expired"><svg class="ico"><use href="#i-alert"/></svg><div><b>配对码已过期或已用过</b>请在电脑上重新生成。</div></div>
+<button type="button" class="btn block" style="margin-top:14px">加入</button>
+</div>
+</div>
+</div></div>
+<ul class="notes">
+<li>二维码内容是 <code>pi-relay:pair?v=1&amp;o=…&amp;c=…</code>，与手输配对码等价，过期和单次使用规则不变（§4.3）。</li>
+<li>先比对二维码里的 <code>o</code> 与内置中继地址，不一致就拒绝（§4.3）。</li>
+<li>App 不注册系统深链接，只在自己的扫码器里识别（§8）。这一页设 <code>FLAG_SECURE</code>，不能截屏。</li>
+</ul>
+</section>
+
+<section class="screen" id="a-03" data-title="核对指纹">
+<h2><span>A-03</span>核对指纹，等待电脑确认</h2>
+<div class="states" role="group" aria-label="A-03 状态"><button type="button" data-s="wait">等待确认</button><button type="button" data-s="joined">已加入</button><button type="button" data-s="mismatch">指纹不一致</button></div>
+<div class="phone"><div class="scr">
+<div class="ab"><button type="button" class="ib" aria-label="关闭"><svg class="ico"><use href="#i-close"/></svg></button><div class="tt"><b>核对指纹</b><small>lin@example.com</small></div></div>
+<div class="bd">
+<div data-when="wait">
+<p style="margin:10px 4px 12px;color:var(--t2)">电脑上会显示一组指纹。两边一致时，在电脑上点“允许”。</p>
+<div class="fp">m4qz-7hcd-2wkn</div>
+<p class="c-3" style="text-align:center;font-size:12px;margin:8px 0 18px">本机 Pixel 8 的指纹</p>
+<div class="card" style="display:flex;gap:12px;align-items:center"><span class="spin"></span><div><b>等待电脑确认</b><br><small class="c-3">配对码 4 分 32 秒后过期</small></div></div>
+<button type="button" class="btn out block" style="margin-top:14px">取消</button>
+</div>
+<div class="ctr" data-when="joined"><span class="av ok"><svg class="ico"><use href="#i-check"/></svg></span><b>已加入账号</b><p>MacBook-Pro 确认了本机。现在可以查看和操控各台电脑上的会话。</p><p class="c-3">手机不保存 API 密钥，也不能作为 Host。</p><p class="c-3">“允许操控远程会话”已打开；可在设置里随时关闭。</p><button type="button" class="btn block" style="margin-top:12px">开始使用</button></div>
+<div class="ctr" data-when="mismatch"><span class="av err"><svg class="ico"><use href="#i-alert"/></svg></span><b>已取消配对</b><p>电脑上标记了指纹不一致，可能有人在冒充本机。请回到电脑重新生成配对码。</p><button type="button" class="btn tonal block" style="margin-top:12px">重新加入</button></div>
+</div>
+</div></div>
+<ul class="notes">
+<li>指纹由用户人工核对：手机显示自己的指纹，电脑显示加入者的指纹（主文档 §3.8）。</li>
+<li>手机的 <code>platform</code> 为 <code>android</code>，<code>hostId</code>、<code>wrapPub</code> 为 <code>null</code>；电脑端因此隐藏“允许同步 API 密钥”，<code>grantVault</code> 固定为 false（§4.1、§4.3）。</li>
+<li>加入后“允许操控远程会话”默认打开并首次确认；关闭会撤回各 Host 上的排队消息（§4.4）。</li>
+</ul>
+</section>
+
+<section class="screen" id="a-04" data-title="首页">
+<h2><span>A-04</span>首页：需要处理的事项、电脑、最近会话</h2>
+<div class="states" role="group" aria-label="A-04 状态"><button type="button" data-s="normal">有待处理</button><button type="button" data-s="empty">没有待处理</button><button type="button" data-s="offline">中继断线</button></div>
+<div class="phone"><div class="scr">
+<div class="strip" data-when="offline"><svg class="ico"><use href="#i-off"/></svg><span>与中继断开，正在重连（8 秒后重试）</span><button type="button" class="btn sm tonal">立即重试</button></div>
+<div class="ab big"><div class="tt"><b>会话</b><small>lin@example.com · 2 台电脑在线</small></div><button type="button" class="ib" aria-label="搜索"><svg class="ico"><use href="#i-search"/></svg></button></div>
+<div class="bd dimoff">
+<p class="lbl" data-not="empty">需要处理 · 2</p>
+<div class="list" data-not="empty">
+<button type="button" class="row"><span class="av warn"><svg class="ico"><use href="#i-term"/></svg></span><span class="tx"><b>请求运行命令</b><small>重构登录模块 · MacBook-Pro · pnpm test</small></span><span class="tag warn">审批</span></button>
+<button type="button" class="row"><span class="av warn"><svg class="ico"><use href="#i-help"/></svg></span><span class="tx"><b>Agent 在提问</b><small>部署脚本 · MacBook-Work · 是否覆盖 .env</small></span><span class="tag warn">提问</span></button>
+</div>
+<div class="card empty" data-when="empty" style="margin-top:14px"><span class="av ok"><svg class="ico"><use href="#i-check"/></svg></span><b>没有需要你处理的事</b>审批和提问会出现在这里</div>
+<p class="lbl">电脑</p>
+<div class="hs">
+<div class="dev"><span class="av ok"><svg class="ico"><use href="#i-laptop"/></svg></span><b>MacBook-Pro</b><small>在线 · 共享中</small></div>
+<div class="dev"><span class="av ok"><svg class="ico"><use href="#i-laptop"/></svg></span><b>MacBook-Work</b><small>在线 · 只允许本机审批</small></div>
+<div class="dev off"><span class="av"><svg class="ico"><use href="#i-laptop"/></svg></span><b>Desktop-Win</b><small>离线 · 昨天 18:40</small></div>
+</div>
+<p class="lbl">最近会话</p>
+<div class="list">
+<button type="button" class="row"><span class="tx"><b>重构登录模块</b><small>MacBook-Pro · pi-harbor-desktop · 21:36</small></span><span class="tag warn" data-not="empty">待审批</span><span class="tag ok" data-when="empty">已完成</span></button>
+<button type="button" class="row"><span class="tx"><b>部署脚本</b><small>MacBook-Work · infra · 21:31</small></span><span class="tag warn" data-not="empty">待回复</span><span class="tag ok" data-when="empty">已完成</span></button>
+<button type="button" class="row"><span class="tx"><b>生成数据库迁移</b><small>MacBook-Pro · api-server · 21:20</small></span><span class="tag info">运行中</span></button>
+<button type="button" class="row"><span class="tx"><b>修复 Windows 路径大小写</b><small>Desktop-Win · 昨天</small></span><span class="tag">离线</span></button>
+</div>
+</div>
+<div class="nav" data-tab="chat" data-badge="2" data-badge-not="empty"></div>
+</div></div>
+<ul class="notes">
+<li>先列各 Host 会话快照里的 <code>pendingApprovals</code>、<code>pendingInputs</code>，再按更新时间列最近会话（§5.1）。</li>
+<li>离线的电脑照样列出，只读。状态色：蓝色运行中，橙色等你处理，绿色完成，红色失败，灰色离线。</li>
+<li>与中继断线后按退避重连，恢复后按游标续接（§6.2、§6.4）。</li>
+</ul>
+</section>
+
+<section class="screen" id="a-05" data-title="电脑的会话列表">
+<h2><span>A-05</span>某台 Host 的会话列表</h2>
+<div class="states" role="group" aria-label="A-05 状态"><button type="button" data-s="online">在线</button><button type="button" data-s="host">电脑离线</button></div>
+<div class="phone"><div class="scr">
+<div class="ab"><button type="button" class="ib" aria-label="返回"><svg class="ico"><use href="#i-back"/></svg></button><div class="tt"><b>MacBook-Pro</b><small data-when="online">在线 · 共享中 · 远程上限：询问</small><small data-when="host">离线 · 最后在线 21:12</small></div><button type="button" class="ib" aria-label="搜索"><svg class="ico"><use href="#i-search"/></svg></button></div>
+<div class="strip" data-when="host"><svg class="ico"><use href="#i-off"/></svg><span>MacBook-Pro 离线，会话只读</span></div>
+<div class="bd dimoff" style="padding-bottom:96px">
+<div class="chips" role="group" aria-label="筛选"><button type="button" aria-pressed="true">全部</button><button type="button" aria-pressed="false">等我处理</button><button type="button" aria-pressed="false">运行中</button><button type="button" aria-pressed="false">已完成</button></div>
+<p class="lbl">等我处理</p>
+<div class="list"><button type="button" class="row"><span class="av warn"><svg class="ico"><use href="#i-term"/></svg></span><span class="tx"><b>重构登录模块</b><small>pi-harbor-desktop · 请求运行 pnpm test</small></span><span class="tag warn">待审批</span></button></div>
+<p class="lbl">运行中</p>
+<div class="list"><button type="button" class="row"><span class="av info"><span class="spin"></span></span><span class="tx"><b>生成数据库迁移</b><small>api-server · 已运行 4 分钟</small></span><span class="tag info">运行中</span></button></div>
+<p class="lbl">已完成</p>
+<div class="list">
+<button type="button" class="row"><span class="av ok"><svg class="ico"><use href="#i-check"/></svg></span><span class="tx"><b>升级 Electron 依赖</b><small>pi-harbor-desktop · 今天 17:02</small></span><span class="tag ok">完成</span></button>
+<button type="button" class="row"><span class="av err"><svg class="ico"><use href="#i-alert"/></svg></span><span class="tx"><b>补全 API 文档示例</b><small>api-server · 昨天</small></span><span class="tag err">失败</span></button>
+</div>
+</div>
+<button type="button" class="fab" data-when="online"><svg class="ico"><use href="#i-plus"/></svg>新建会话</button>
+</div></div>
+<ul class="notes">
+<li>会话来自这台 Host 的 <code>session/list</code>；<code>native-pi:</code>、<code>remote:</code> 会话由 Host 过滤掉（§5.1）。</li>
+<li>副标题的远程上限来自 <code>connection/initialize</code> 的 <code>permissionCeiling</code>（§6.3）。</li>
+<li>Host 离线时会话只读，不能新建和发送。</li>
+</ul>
+</section>
+
+<section class="screen" id="a-06" data-title="新建会话">
+<h2><span>A-06</span>新建会话</h2>
+<div class="states" role="group" aria-label="A-06 状态"><button type="button" data-s="fill">填写</button><button type="button" data-s="creating">创建中</button></div>
+<div class="phone"><div class="scr">
+<div class="ab"><button type="button" class="ib" aria-label="返回"><svg class="ico"><use href="#i-back"/></svg></button><div class="tt"><b>MacBook-Pro</b><small>在线 · 共享中 · 远程上限：询问</small></div></div>
+<div class="bd">
+<div class="list"><div class="row"><span class="av warn"><svg class="ico"><use href="#i-chat"/></svg></span><div class="tx"><b>重构登录模块</b><small>pi-harbor-desktop · 21:36</small></div></div><div class="row"><span class="av info"><svg class="ico"><use href="#i-chat"/></svg></span><div class="tx"><b>生成数据库迁移</b><small>api-server · 21:30</small></div></div><div class="row"><span class="av ok"><svg class="ico"><use href="#i-chat"/></svg></span><div class="tx"><b>修复 Windows 路径大小写</b><small>pi-harbor-desktop · 19:05</small></div></div></div>
+</div>
+<div class="ov"><div class="sheet">
+<h3>新建会话</h3>
+<p class="sub2" style="text-align:left;margin:0 0 12px">在 MacBook-Pro 上运行，手机只发消息、看过程</p>
+<div class="fld"><span>项目</span><button type="button" class="inp" style="display:flex;align-items:center;justify-content:space-between;text-align:left">pi-harbor-desktop<svg class="ico"><use href="#i-chev"/></svg></button></div>
+<div class="fld"><span>权限模式</span><div class="seg"><button type="button" aria-pressed="true">询问</button><button type="button" disabled>自动<svg class="ico" style="width:14px;height:14px;margin-left:4px"><use href="#i-lock"/></svg></button></div><span class="hint">“自动”超过这台电脑给远程设备设的上限</span></div>
+<label class="fld"><span>第一条消息</span><textarea class="inp" rows="3" style="height:auto;padding:10px 14px;resize:none">把登录表单的校验逻辑抽成 useLoginForm，并补上测试</textarea></label>
+<button type="button" class="btn block" data-when="fill">开始</button>
+<button type="button" class="btn block" disabled data-when="creating"><svg class="ico spin"><use href="#i-refresh"/></svg>正在创建</button>
+</div></div>
+</div></div>
+<ul class="notes">
+<li>项目来自 <code>project/list</code>；超过远程上限的模式置灰，上限取自 <code>connection/initialize</code> 的 <code>permissionCeiling</code>（§5.2、§6.3）。</li>
+<li>Host 仍会把默认值夹到上限，显式越权返回 <code>FORBIDDEN</code>（主文档 §4.5）。</li>
+<li>会话只在 Host 上运行，手机不执行任何工具。</li>
+</ul>
+</section>
+
+<section class="screen" id="a-07" data-title="对话">
+<h2><span>A-07</span>对话：流式回答、思考、工具调用、排队</h2>
+<div class="states" role="group" aria-label="A-07 状态"><button type="button" data-s="run">运行中</button><button type="button" data-s="think">展开思考</button><button type="button" data-s="queue">排队中</button><button type="button" data-s="done">已完成</button><button type="button" data-s="fail">失败</button></div>
+<div class="phone"><div class="scr">
+<div class="ab"><button type="button" class="ib" aria-label="返回"><svg class="ico"><use href="#i-back"/></svg></button><div class="tt"><b>重构登录模块</b><small>MacBook-Pro · pi-harbor-desktop</small></div><button type="button" class="ib" aria-label="关注这个会话" aria-pressed="true" data-follow><svg class="ico"><use href="#i-bell"/></svg></button><button type="button" class="ib" aria-label="更多"><svg class="ico"><use href="#i-more"/></svg></button></div>
+<div class="bd"><div class="chat">
+<span class="sync">实时同步</span>
+<div class="me">把登录表单的校验逻辑抽到 useLoginForm 里，然后跑一下测试</div>
+<div class="meta">来自 Pixel 8 · 21:31</div>
+<button type="button" class="think" data-think aria-expanded="false"><svg class="ico"><use href="#i-spark"/></svg>思考了 12 秒<svg class="ico chev"><use href="#i-chev"/></svg></button>
+<div class="thinkb" data-when="think">LoginForm.tsx 里有三处校验：邮箱格式、口令长度、防重复提交。先把它们搬进 hook，组件只管渲染；改完跑 desktop 的单元测试。</div>
+<div class="tools">
+<button type="button" class="tool"><svg class="ico"><use href="#i-file"/></svg><code>Read</code><span class="arg">LoginForm.tsx</span><span class="st ok">完成</span></button>
+<button type="button" class="tool"><svg class="ico"><use href="#i-edit"/></svg><code>Write</code><span class="arg">useLoginForm.ts · +52</span><span class="st ok">完成</span></button>
+<button type="button" class="tool"><svg class="ico"><use href="#i-edit"/></svg><code>Edit</code><span class="arg">LoginForm.tsx · +6 −31</span><span class="st ok">完成</span></button>
+<button type="button" class="tool"><svg class="ico"><use href="#i-list"/></svg><code>子任务</code><span class="arg">检查调用方 · 3 次调用</span><span class="st ok">完成</span></button>
+<div class="tool" style="flex-wrap:wrap"><svg class="ico"><use href="#i-term"/></svg><code>Bash</code><span class="arg">pnpm --filter @pi-harbor/desktop test</span><span class="st" data-when="run think queue">41/58</span><span class="st ok" data-when="done">58 通过</span><span class="st err" data-when="fail">中断</span><span class="prog" style="flex-basis:100%" data-when="run think queue"><i style="width:70%"></i></span></div>
+</div>
+<div class="ai" data-not="fail"><p>校验已经搬进 <code>useLoginForm</code>，组件只剩渲染<span class="caret" data-when="run think queue"></span></p><p data-when="done">58 个测试全部通过。新增 <code>useLoginForm.ts</code>，<code>LoginForm.tsx</code> 少了 25 行。</p></div>
+<div class="fail" data-when="fail"><svg class="ico"><use href="#i-alert"/></svg><div><b>这一轮没有完成</b><p>模型服务暂时不可用，已经做的改动保留在电脑上。</p><button type="button" class="btn sm tonal">重新发送</button></div></div>
+<div class="meta" style="align-self:flex-start;margin-top:0" data-when="done">完成于 21:37 · 用时 6 分钟</div>
+</div></div>
+<div class="q" data-when="queue"><svg class="ico"><use href="#i-list"/></svg><span>排队：再补一个空邮箱的测试</span><button type="button" class="btn sm tonal">置顶</button><button type="button" class="ib" aria-label="取消排队"><svg class="ico"><use href="#i-close"/></svg></button></div>
+<div class="cmp"><button type="button" class="ib" aria-label="附件（暂不支持）" disabled><svg class="ico"><use href="#i-img"/></svg></button><span class="pill">给 Agent 发消息</span><button type="button" class="rb stop" aria-label="停止" data-when="run think queue"><svg class="ico"><use href="#i-stop"/></svg></button><button type="button" class="rb pri" aria-label="发送" data-when="done fail"><svg class="ico"><use href="#i-send"/></svg></button></div>
+</div></div>
+<ul class="notes">
+<li>用户消息标出来源设备，重载后仍在（§2.2）。思考默认折叠，点开原地展开。</li>
+<li>工具卡片显示参数摘要和状态，点开见 A-08；子任务整组折叠；<code>tool.progress</code> 更新进度条（§5.4）。</li>
+<li>运行中右下角是“停止”；忙时发出的消息进入排队，可以置顶或取消（§5.3）。</li>
+<li>标题栏的铃铛是“关注”：关注的会话完成时提醒（§6.1）。</li>
+</ul>
+</section>
+
+<section class="screen" id="a-08" data-title="工具调用详情">
+<h2><span>A-08</span>工具调用详情</h2>
+<div class="states" role="group" aria-label="A-08 状态"><button type="button" data-s="diff">改动</button><button type="button" data-s="args">参数</button><button type="button" data-s="out">输出</button></div>
+<div class="phone"><div class="scr">
+<div class="ab"><button type="button" class="ib" aria-label="返回"><svg class="ico"><use href="#i-back"/></svg></button><div class="tt"><b>重构登录模块</b><small>MacBook-Pro · pi-harbor-desktop</small></div></div>
+<div class="bd"><div class="chat"><div class="tools"><div class="tool"><svg class="ico"><use href="#i-file"/></svg><code>Read</code><span class="arg">LoginForm.tsx</span><span class="st ok">完成</span></div><div class="tool"><svg class="ico"><use href="#i-edit"/></svg><code>Edit</code><span class="arg">LoginForm.tsx · +6 −31</span><span class="st ok">完成</span></div></div></div></div>
+<div class="ov"><div class="sheet">
+<div style="display:flex;align-items:center;gap:10px;margin-bottom:12px"><span class="av ok"><svg class="ico"><use href="#i-edit"/></svg></span><div style="flex:1;min-width:0"><b style="display:block">Edit · LoginForm.tsx</b><small style="color:var(--t3);font-size:12px">完成 · 0.4 秒</small></div><button type="button" class="ib" aria-label="复制当前标签的内容"><svg class="ico"><use href="#i-copy"/></svg></button></div>
+<div class="seg" style="margin-bottom:12px"><button type="button" data-go="args" data-on="args">参数</button><button type="button" data-go="out" data-on="out">输出</button><button type="button" data-go="diff" data-on="diff">改动</button></div>
+<div class="diff" data-when="diff"><div class="h">src/components/LoginForm.tsx  +6 −31</div><div class="d">-  const [email, setEmail] = useState("");</div><div class="d">-  const emailOk = /^[^@\s]+@[^@\s]+$/.test(email);</div><div class="d">-  if (password.length &lt; 8) return setError("too-short");</div><div class="a">+  const form = useLoginForm();</div><div class="a">+  if (!form.canSubmit) return;</div><div class="h">… 另有 28 行删除、4 行新增</div></div>
+<pre class="cmd" data-when="args">{
+  "path": "src/components/LoginForm.tsx",
+  "edits": 1,
+  "replaceAll": false
+}</pre>
+<pre class="cmd" data-when="out">Updated src/components/LoginForm.tsx
+1 replacement applied</pre>
+<p class="sub2" style="text-align:left;margin:10px 0 0">卡片里只显示前 4 KiB，详情最多加载 256 KiB（§5.4）。</p>
+</div></div>
+</div></div>
+<ul class="notes">
+<li>底部弹层显示完整参数、输出和改动；改动只读（§2.3、§5.4）。</li>
+<li>“复制”复制当前标签的内容。</li>
+</ul>
+</section>
+
+<section class="screen" id="a-09" data-title="审批">
+<h2><span>A-09</span>审批</h2>
+<div class="states" role="group" aria-label="A-09 状态"><button type="button" data-s="tool">工具审批</button><button type="button" data-s="plan">计划审批</button><button type="button" data-s="remote">只允许本机审批</button><button type="button" data-s="done">已在别处处理</button></div>
+<div class="phone"><div class="scr">
+<div class="ab"><button type="button" class="ib" aria-label="返回"><svg class="ico"><use href="#i-back"/></svg></button><div class="tt"><b data-not="remote">重构登录模块</b><b data-when="remote">部署脚本</b><small data-not="remote">MacBook-Pro · pi-harbor-desktop</small><small data-when="remote">MacBook-Work · infra</small></div></div>
+<div class="bd"><div class="chat">
+<div class="tools" data-not="remote"><div class="tool"><svg class="ico"><use href="#i-edit"/></svg><code>Edit</code><span class="arg">LoginForm.tsx · +6 −31</span><span class="st ok">完成</span></div></div>
+<div class="appr" data-when="tool"><h4><svg class="ico"><use href="#i-shield"/></svg>要运行命令</h4><pre class="cmd">pnpm --filter @pi-harbor/desktop test -- --coverage</pre><small>工作目录 ~/code/pi-harbor-desktop · 这台电脑对远程设备的上限是“询问”</small><div class="acts"><button type="button" class="btn out">拒绝</button><button type="button" class="btn">允许一次</button></div></div>
+<div class="appr plan" data-when="plan"><h4><svg class="ico"><use href="#i-list"/></svg>批准计划</h4><ol><li>新建 useLoginForm，收拢三处校验</li><li>LoginForm 只负责渲染</li><li>补测试并运行</li></ol><div class="acts"><button type="button" class="btn out">拒绝</button><button type="button" class="btn">批准</button></div></div>
+<div class="appr" data-when="remote"><h4><svg class="ico"><use href="#i-laptop"/></svg>需要在 MacBook-Work 上审批</h4><pre class="cmd">./deploy.sh --env staging</pre><small>这台电脑设置了“只允许本机审批”。手机上可以看，不能批。</small></div>
+<div class="done" data-when="done"><svg class="ico"><use href="#i-check"/></svg>已在其他设备上允许一次 · 21:34</div>
+<div class="ai" data-when="done"><p>开始运行带覆盖率的测试…<span class="caret"></span></p></div>
+</div></div>
+<div class="cmp"><button type="button" class="ib" aria-label="附件（暂不支持）" disabled><svg class="ico"><use href="#i-img"/></svg></button><span class="pill">给 Agent 发消息</span><button type="button" class="rb stop" aria-label="停止"><svg class="ico"><use href="#i-stop"/></svg></button></div>
+</div></div>
+<ul class="notes">
+<li>按钮取 Host 的 <code>allowedDecisions</code> 与 App 支持项的交集；账号设备没有“本会话一直允许”（§5.5，主文档 §4.3）。</li>
+<li>参数完整显示，不截断。</li>
+<li>Host 设了“只允许本机审批”时卡片只读，写明去哪台电脑批。</li>
+<li>别的设备处理后收到 <code>approval.resolved</code>，卡片收起并显示“已在其他设备上处理”；v1 不显示处理设备名。</li>
+<li>批准或允许前要求设备凭据或生物识别（§8）。</li>
+</ul>
+</section>
+
+<section class="screen" id="a-10" data-title="回答提问">
+<h2><span>A-10</span>回答 Agent 的提问</h2>
+<div class="states" role="group" aria-label="A-10 状态"><button type="button" data-s="opts">选项</button><button type="button" data-s="text">文本</button><button type="button" data-s="answered">已回答</button></div>
+<div class="phone"><div class="scr">
+<div class="ab"><button type="button" class="ib" aria-label="返回"><svg class="ico"><use href="#i-back"/></svg></button><div class="tt"><b>部署脚本</b><small>MacBook-Work · infra</small></div></div>
+<div class="bd"><div class="chat">
+<div class="me">检查部署脚本的 staging 配置</div>
+<div class="meta">来自 MacBook-Work · 21:20</div>
+<div class="tools"><div class="tool"><svg class="ico"><use href="#i-file"/></svg><code>Read</code><span class="arg">deploy.sh</span><span class="st ok">完成</span></div></div>
+<div class="appr plan" data-when="opts"><h4><svg class="ico"><use href="#i-help"/></svg>.env 已存在，要覆盖吗？</h4><div role="radiogroup" aria-label="选择一项" style="display:flex;flex-direction:column;gap:8px"><button type="button" class="opt" role="radio" aria-checked="false"><i></i><span>覆盖<small>用模板重新生成</small></span></button><button type="button" class="opt" role="radio" aria-checked="true"><i></i><span>保留现有文件<small>新配置写进 .env.local</small></span></button><button type="button" class="opt" role="radio" aria-checked="false"><i></i><span>先停下<small>我自己处理</small></span></button></div><div class="acts"><button type="button" class="btn">提交</button></div></div>
+<div class="appr plan" data-when="text"><h4><svg class="ico"><use href="#i-help"/></svg>要部署哪个分支到 staging？</h4><input class="inp" type="text" value="release/1.8" aria-label="回答"><div class="acts"><button type="button" class="btn">提交</button></div></div>
+<div class="done" data-when="answered"><svg class="ico"><use href="#i-check"/></svg>已回答：保留现有文件</div>
+<div class="ai" data-when="answered"><p>好的，新配置写进 <code>.env.local</code>，接着检查 staging 的变量…<span class="caret"></span></p></div>
+</div></div>
+<div class="cmp"><button type="button" class="ib" aria-label="附件（暂不支持）" disabled><svg class="ico"><use href="#i-img"/></svg></button><span class="pill">给 Agent 发消息</span><button type="button" class="rb stop" aria-label="停止"><svg class="ico"><use href="#i-stop"/></svg></button></div>
+</div></div>
+<ul class="notes">
+<li>来自 <code>input.requested</code>：有选项显示选项，没有就显示文本框；提交走 <code>input/respond</code>（§5.5）。</li>
+<li>收到 <code>input.resolved</code> 后收起，显示已回答的内容。</li>
+</ul>
+</section>
+
+<section class="screen" id="a-11" data-title="系统通知与锁屏">
+<h2><span>A-11</span>系统通知与锁屏</h2>
+<div class="states" role="group" aria-label="A-11 状态"><button type="button" data-s="lock">锁屏（默认）</button><button type="button" data-s="lockfull">锁屏显示内容</button><button type="button" data-s="shade">通知栏</button></div>
+<div class="phone"><div class="scr">
+<div class="lockwp"></div>
+<div class="lock" data-when="lock lockfull">
+<div class="clock">21:37</div>
+<div class="date">12月1日 星期二</div>
+<div class="nt"><div class="hd"><svg class="ico"><use href="#i-bell"/></svg>PI-Harbor · 需要回复 · 现在</div><b data-when="lock">2 项需要你处理</b><p data-when="lock">内容已隐藏</p><b data-when="lockfull">MacBook-Pro · 重构登录模块</b><p data-when="lockfull">请求运行 pnpm --filter @pi-harbor/desktop test</p><div class="na" data-when="lockfull"><span>查看</span></div></div>
+<div class="nt" data-when="lockfull"><div class="hd"><svg class="ico"><use href="#i-bell"/></svg>PI-Harbor · 需要回复 · 2 分钟前</div><b>MacBook-Work · 部署脚本</b><p>Agent 在问：.env 已存在，要覆盖吗？</p><div class="na"><span>查看</span></div></div>
+<div class="nt"><div class="hd"><svg class="ico"><use href="#i-check"/></svg>PI-Harbor · 任务完成 · 5 分钟前</div><b data-when="lock">1 个任务已完成</b><b data-when="lockfull">MacBook-Pro · 生成数据库迁移</b><p data-when="lockfull">已完成，用时 4 分 12 秒</p></div>
+</div>
+<div class="shade" data-when="shade">
+<div class="tiles"><span class="on">Wi-Fi</span><span>蓝牙</span><span>勿扰</span><span>手电筒</span></div>
+<div class="gh">需要回复</div>
+<div class="nt"><div class="hd"><svg class="ico"><use href="#i-bell"/></svg>PI-Harbor · 现在</div><b>MacBook-Pro · 重构登录模块</b><p>请求运行 pnpm --filter @pi-harbor/desktop test</p><div class="na"><span>查看</span></div></div>
+<div class="nt"><div class="hd"><svg class="ico"><use href="#i-bell"/></svg>PI-Harbor · 2 分钟前</div><b>MacBook-Work · 部署脚本</b><p>Agent 在问：.env 已存在，要覆盖吗？</p><div class="na"><span>查看</span></div></div>
+<div class="gh">任务完成</div>
+<div class="nt"><div class="hd"><svg class="ico"><use href="#i-check"/></svg>PI-Harbor · 5 分钟前</div><b>MacBook-Pro · 生成数据库迁移</b><p>已完成，用时 4 分 12 秒</p><div class="na"><span>查看</span></div></div>
+<div class="gh">静默通知</div>
+<div class="nt"><div class="hd"><svg class="ico"><use href="#i-bolt"/></svg>PI-Harbor · 后台连接</div><b>已连接 2 台电脑</b><div class="na"><span>暂停后台连接</span></div></div>
+</div>
+<div class="bd"></div>
+</div></div>
+<ul class="notes">
+<li>锁屏默认只显示数量，不显示会话名和内容；在 A-12 打开“锁屏显示内容”后才显示（§6.5）。</li>
+<li>“需要回复”是高重要性通道，“任务完成”是默认重要性，“后台连接”是低重要性的常驻通知（§6.5）。</li>
+<li>通知上只有“查看”。v1 不在通知上直接批准，要打开卡片看完整参数（§6.5）。</li>
+<li>通知文案在手机上用解密后的事件生成，中继看不到内容（§6.4）。</li>
+</ul>
+</section>
+
+<section class="screen" id="a-12" data-title="通知与后台连接">
+<h2><span>A-12</span>通知与后台连接设置</h2>
+<div class="states" role="group" aria-label="A-12 状态"><button type="button" data-s="ok">正常</button><button type="button" data-s="perm">没有通知权限</button><button type="button" data-s="old">电脑版本较旧</button></div>
+<div class="phone"><div class="scr">
+<div class="ab big"><div class="tt"><b>通知</b><small>需要回复和任务完成时提醒你</small></div></div>
+<div class="bd">
+<div class="ban err" data-when="perm"><svg class="ico"><use href="#i-alert"/></svg><div><b>没有通知权限</b>后台连接和提醒都停了。在系统设置里允许通知后自动恢复。</div></div>
+<div class="hero"><span class="av brand"><svg class="ico"><use href="#i-bolt"/></svg></span><div class="tx"><b>后台保持连接</b><small data-not="perm">已连接 2 台电脑；通知栏有一条常驻通知</small><small data-when="perm">需要通知权限</small></div><button type="button" class="sw" role="switch" aria-checked="true" aria-label="后台保持连接" data-not="perm"></button><button type="button" class="sw" role="switch" aria-checked="false" aria-label="后台保持连接" disabled data-when="perm"></button></div>
+<div class="lbl">让提醒按时到达</div>
+<div class="list">
+<div class="srow"><span class="av ok" data-not="perm"><svg class="ico"><use href="#i-check"/></svg></span><span class="av err" data-when="perm"><svg class="ico"><use href="#i-alert"/></svg></span><div class="tx"><b>通知权限</b><small data-not="perm">已允许</small><small data-when="perm">未允许</small></div><button type="button" class="btn sm tonal" data-when="perm">允许</button></div>
+<div class="srow"><span class="av warn"><svg class="ico"><use href="#i-alert"/></svg></span><div class="tx"><b>电池优化白名单</b><small>未加入，息屏后可能断开</small></div><button type="button" class="btn sm tonal">去设置</button></div>
+<div class="srow"><span class="av"><svg class="ico"><use href="#i-help"/></svg></span><div class="tx"><b>厂商自启动</b><small>小米、华为、OPPO、vivo 的设置位置</small></div><svg class="ico"><use href="#i-chevr"/></svg></div>
+</div>
+<div class="lbl">提醒</div>
+<div class="list">
+<div class="srow"><div class="tx"><b>需要回复</b><small>审批、Agent 的提问</small></div><button type="button" class="sw" role="switch" aria-checked="true" aria-label="需要回复"></button></div>
+<div class="srow"><div class="tx"><b>任务完成</b><small>本机发起或已关注的对话</small></div><button type="button" class="sw" role="switch" aria-checked="true" aria-label="任务完成"></button></div>
+<div class="srow" style="flex-wrap:wrap"><div class="tx"><b>审批提醒范围</b><small>你能审批的会话</small></div><div class="seg" style="width:100%"><button type="button" aria-pressed="true">全部会话</button><button type="button" aria-pressed="false">仅手机发起的</button></div></div>
+<div class="srow"><div class="tx"><b>锁屏显示内容</b><small>关闭时锁屏只显示数量</small></div><button type="button" class="sw" role="switch" aria-checked="false" aria-label="锁屏显示内容"></button></div>
+</div>
+<div class="lbl">各台电脑</div>
+<div class="list">
+<div class="srow"><span class="av"><svg class="ico"><use href="#i-laptop"/></svg></span><div class="tx"><b>MacBook-Pro</b><small>已连接 · 支持后台提醒</small></div></div>
+<div class="srow"><span class="av"><svg class="ico"><use href="#i-laptop"/></svg></span><div class="tx"><b>MacBook-Work</b><small data-not="old">已连接 · 支持后台提醒</small><small data-when="old" style="color:var(--warn)">已连接 · 版本较旧，不支持后台提醒</small></div></div>
+<div class="srow"><span class="av"><svg class="ico"><use href="#i-laptop"/></svg></span><div class="tx"><b>Desktop-Win</b><small>离线 · 上线后再检查</small></div></div>
+</div>
+</div>
+<div class="nav" data-tab="bell" data-badge="2"></div>
+</div></div>
+<ul class="notes">
+<li>前台服务类型用 <code>remoteMessaging</code>；<code>dataSync</code> 从 Android 15 起每 24 小时只能运行 6 小时，不用（§6.2）。</li>
+<li>开关要求已登录、本机已信任、有通知权限；通知权限从 Android 13 起要运行时申请（§6.2）。</li>
+<li>每台在线电脑一条 host 范围订阅，只收审批、提问和 turn 状态；不支持按种类过滤的电脑在这里标出（§6.3）。</li>
+<li>电池优化白名单和厂商自启动只能引导，不能保证（§6.2）。</li>
+</ul>
+</section>
+
+<section class="screen" id="a-13" data-title="账号与设置">
+<h2><span>A-13</span>账号与设置</h2>
+<div class="states" role="group" aria-label="A-13 状态"><button type="button" data-s="normal">正常</button><button type="button" data-s="confirm">退出确认</button></div>
+<div class="phone"><div class="scr">
+<div class="ab big"><div class="tt"><b>设置</b></div></div>
+<div class="bd">
+<div class="hero"><span class="av brand"><svg class="ico"><use href="#i-user"/></svg></span><div class="tx"><b>lin@example.com</b><small>本机 Pixel 8 · 已信任</small></div></div>
+<div class="lbl">账号</div>
+<div class="list">
+<div class="srow"><svg class="ico"><use href="#i-server"/></svg><div class="tx"><b>中继服务器</b><small class="mono">https://relay.example.com</small><small>打包时固定，不能修改</small></div><svg class="ico"><use href="#i-lock"/></svg></div>
+<div class="srow"><svg class="ico"><use href="#i-fp"/></svg><div class="tx"><b>本机指纹</b><small class="mono">m4qz-7hcd-2wkn</small></div></div>
+<div class="srow"><svg class="ico"><use href="#i-laptop"/></svg><div class="tx"><b>设备</b><small>查看列表；添加、移除请在电脑上操作</small></div><svg class="ico"><use href="#i-chevr"/></svg></div>
+<div class="srow"><svg class="ico"><use href="#i-key"/></svg><div class="tx"><b>口令与恢复密钥</b><small>请在电脑上修改</small></div></div>
+</div>
+<div class="lbl">远程会话</div>
+<div class="list"><div class="srow"><svg class="ico"><use href="#i-chat"/></svg><div class="tx"><b>允许操控远程会话</b><small>打开后可向已共享的电脑发消息、审批和查看过程</small><small>关闭会撤回各电脑上的排队消息；手机不接受入站会话</small></div><button type="button" class="sw" role="switch" aria-checked="true" aria-label="允许操控远程会话"></button></div></div>
+<div class="lbl">本机</div>
+<div class="list">
+<div class="srow"><svg class="ico"><use href="#i-moon"/></svg><div class="tx"><b>外观</b><small>跟随系统</small></div><svg class="ico"><use href="#i-chevr"/></svg></div>
+<div class="srow"><svg class="ico"><use href="#i-shield"/></svg><div class="tx"><b>应用锁</b><small>默认开启；用指纹或设备凭据解锁界面和审批，不影响后台连接</small></div><button type="button" class="sw" role="switch" aria-checked="true" aria-label="应用锁"></button></div>
+<div class="srow"><svg class="ico"><use href="#i-info"/></svg><div class="tx"><b>版本</b><small>0.1.0 · 中继 relay.example.com</small></div></div>
+</div>
+<button type="button" class="btn block danger" style="margin-top:16px"><svg class="ico"><use href="#i-logout"/></svg>退出登录</button>
+</div>
+<div class="nav" data-tab="gear" data-badge="2"></div>
+<div class="ov" data-when="confirm"><div class="dlg"><h3>退出登录？</h3><p>MacBook-Pro 上还有 1 条你发的排队消息，退出后会撤回。</p><p>本机的设备身份保留，下次登录不用重新加入。</p><div class="acts"><button type="button" class="btn out">取消</button><button type="button" class="btn danger">退出登录</button></div></div></div>
+</div></div>
+<ul class="notes">
+<li>中继地址只读，注明打包时固定（§1）。</li>
+<li>管理设备、改口令、恢复密钥都在电脑上做（§4.4）。</li>
+<li>“允许操控远程会话”打开时上报 <code>sharing: true</code>，关闭时先发 <code>bye</code> 再上报 <code>sharing: false</code>（§4.4）。</li>
+<li>退出登录会撤回本机发出的排队消息；电脑离线时记为未送达，下次连上先重发（§4.5）。</li>
+<li>应用锁默认开启；审批还要求设备凭据或生物识别，后台连接照常（§8）。</li>
+</ul>
+</section>
+
+<section class="screen" id="a-14" data-title="连接状态">
+<h2><span>A-14</span>连接状态：断线、电脑离线、本机被移除</h2>
+<div class="states" role="group" aria-label="A-14 状态"><button type="button" data-s="relay">中继断线</button><button type="button" data-s="host">电脑离线</button><button type="button" data-s="removed">本机被移除</button></div>
+<div class="phone"><div class="scr">
+<div class="ab"><button type="button" class="ib" aria-label="返回"><svg class="ico"><use href="#i-back"/></svg></button><div class="tt"><b>重构登录模块</b><small>MacBook-Pro · pi-harbor-desktop</small></div></div>
+<div class="strip" data-when="relay"><svg class="ico spin"><use href="#i-refresh"/></svg><span>中继连接已断开，8 秒后重试</span><button type="button" class="btn sm tonal">立即重试</button></div>
+<div class="strip err" data-when="host"><svg class="ico"><use href="#i-off"/></svg><span>MacBook-Pro 离线，对话只读</span></div>
+<div class="bd" data-not="removed">
+<div class="chat dimoff">
+<div class="me">把登录表单的校验逻辑抽成 useLoginForm，并补上测试</div>
+<div class="meta">来自 Pixel 8 · 21:31</div>
+<div class="tools"><div class="tool"><svg class="ico"><use href="#i-file"/></svg><code>Read</code><span class="arg">src/components/LoginForm.tsx</span><span class="st ok">完成</span></div><div class="tool"><svg class="ico"><use href="#i-edit"/></svg><code>Write</code><span class="arg">src/hooks/useLoginForm.ts</span><span class="st ok">+52</span></div></div>
+<div class="ai"><p>校验已经移到 useLoginForm，正在跑测试。</p></div>
+</div>
+</div>
+<div class="bd" data-when="removed"><div class="ctr"><span class="av err"><svg class="ico"><use href="#i-off"/></svg></span><b>本机已被移出账号</b><p>MacBook-Pro 在 21:12 移除了 Pixel 8，本机的设备身份已清除。</p><p>重新登录后，按新设备加入。</p><button type="button" class="btn block" style="margin-top:12px">重新登录</button></div></div>
+<div class="cmp" data-not="removed"><button type="button" class="rb" aria-label="附件（暂不支持）" disabled><svg class="ico"><use href="#i-img"/></svg></button><div class="pill" data-when="relay">连上后自动发送</div><div class="pill" data-when="host">电脑离线，不能发送</div><button type="button" class="rb pri" aria-label="发送" data-when="relay"><svg class="ico"><use href="#i-send"/></svg></button><button type="button" class="rb pri" aria-label="发送" disabled data-when="host"><svg class="ico"><use href="#i-send"/></svg></button></div>
+</div></div>
+<ul class="notes">
+<li>中继断线后按 1 至 60 秒退避重连；恢复后按游标续接，游标失效时用会话快照补齐（§6.2、§6.4）。</li>
+<li>断线期间发的消息带幂等键，连上后重试，不会重复（§5.3）。</li>
+<li>电脑离线时对话只读，和 Desktop 连远程主机离线时一致（§2.3）。</li>
+<li>本机被移除后清除本账号的设备身份，下次登录按新设备加入（§4.5）。</li>
+</ul>
+</section>
+</main>
+<script>
+(()=>{
+const SB='<div class="sb"><span>21:37</span><span class="ic"><svg class="ico"><use href="#i-sig"/></svg><svg class="ico"><use href="#i-wifi"/></svg><svg class="ico"><use href="#i-bat"/></svg></span></div>';
+document.querySelectorAll('.scr').forEach(s=>{s.insertAdjacentHTML('afterbegin',SB);s.insertAdjacentHTML('beforeend','<div class="gb"></div>')});
+const TABS=[['chat','会话','i-chat'],['bell','通知','i-bell'],['gear','设置','i-gear']];
+document.querySelectorAll('.nav[data-tab]').forEach(n=>{n.setAttribute('role','navigation');n.setAttribute('aria-label','底部导航');n.innerHTML=TABS.map(([k,l,i])=>'<button type="button"'+(k===n.dataset.tab?' aria-current="page"':'')+'><i><svg class="ico"><use href="#'+i+'"/></svg></i>'+l+(k==='chat'&&n.dataset.badge?'<span class="bdg" aria-label="'+n.dataset.badge+' 项需要处理">'+n.dataset.badge+'</span>':'')+'</button>').join('')});
+document.querySelectorAll('[data-qr]').forEach(el=>{const n=25;let s=(+el.dataset.qr||1)*7919+17;const rnd=()=>(s=s*16807%2147483647)/2147483647;const fin=(r,c)=>{for(const[R,C]of[[0,0],[0,n-7],[n-7,0]]){const y=r-R,x=c-C;if(y>=-1&&y<=7&&x>=-1&&x<=7){if(y<0||y>6||x<0||x>6)return 0;return(y===0||y===6||x===0||x===6||(y>=2&&y<=4&&x>=2&&x<=4))?1:0}}return -1};let h='';for(let r=0;r<n;r++)for(let c=0;c<n;c++){let v=fin(r,c);if(v<0)v=(r===6||c===6)?((r+c)%2?0:1):(rnd()<.47?1:0);h+=v?'<i class="k"></i>':'<i></i>'}el.innerHTML=h;el.setAttribute('aria-hidden','true')});
+document.querySelectorAll('svg.ico').forEach(s=>{s.setAttribute('aria-hidden','true');s.setAttribute('focusable','false')});
+const toc=document.getElementById('toc');
+document.querySelectorAll('.screen').forEach(s=>{toc.insertAdjacentHTML('beforeend','<li><a href="#'+s.id+'">'+s.id.toUpperCase()+' '+s.dataset.title+'</a></li>')});
+const has=(v,st)=>v.split(' ').includes(st);
+function apply(sec,st){sec.dataset.st=st;
+sec.querySelectorAll('.states [data-s]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.s===st)));
+sec.querySelectorAll('[data-when]').forEach(e=>{e.hidden=!has(e.dataset.when,st)});
+sec.querySelectorAll('[data-not]').forEach(e=>{e.hidden=has(e.dataset.not,st)});
+sec.querySelectorAll('[data-on]').forEach(e=>e.setAttribute('aria-pressed',String(has(e.dataset.on,st))));
+sec.querySelectorAll('[data-think]').forEach(e=>e.setAttribute('aria-expanded',String(st==='think')));
+sec.querySelectorAll('.nav[data-badge-not] .bdg').forEach(b=>{b.hidden=has(b.closest('.nav').dataset.badgeNot,st)})}
+document.querySelectorAll('.screen').forEach(sec=>{const f=sec.querySelector('.states [data-s]');if(f)apply(sec,f.dataset.s)});
+document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b||b.disabled)return;
+if(b.dataset.themeBtn){document.documentElement.dataset.theme=b.dataset.themeBtn;document.querySelectorAll('[data-theme-btn]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));return}
+const sec=b.closest('.screen');if(!sec)return;
+if(b.dataset.s&&b.closest('.states')){apply(sec,b.dataset.s);return}
+if(b.dataset.go){apply(sec,b.dataset.go);return}
+if(b.closest('[data-think]')){apply(sec,sec.dataset.st==='think'?'run':'think');return}
+if(b.closest('[data-follow]')){b.setAttribute('aria-pressed',String(b.getAttribute('aria-pressed')!=='true'));return}
+if(b.classList.contains('sw')){b.setAttribute('aria-checked',String(b.getAttribute('aria-checked')!=='true'));return}
+if(b.getAttribute('role')==='radio'){const g=b.closest('[role="radiogroup"]');(g?g.querySelectorAll('[role="radio"]'):[b]).forEach(x=>x.setAttribute('aria-checked',String(x===b)));return}
+const g=b.parentElement;if(g&&(g.classList.contains('seg')||g.classList.contains('chips'))){g.querySelectorAll('button').forEach(x=>{if(!x.disabled)x.setAttribute('aria-pressed',String(x===b))})}
+});
+})();
+</script>
+</body>
+</html>
