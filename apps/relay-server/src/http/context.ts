@@ -53,6 +53,11 @@ export interface RelayServices {
    * force comes from it.
    */
   readonly trust: TrustCache;
+  /**
+   * Timestamps of recent vault writes per account (§2.9): at most 120 a minute.
+   * In memory on purpose — a relay restart resetting the window is harmless.
+   */
+  readonly vaultWrites: Map<string, number[]>;
 }
 
 export type RelayHandler = (request: RelayRequest, services: RelayServices) => Promise<RelayResponse> | RelayResponse;

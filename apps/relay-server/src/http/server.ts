@@ -16,6 +16,7 @@ import { AUTH_ROUTES } from "./routes-auth.js";
 import { DEVICE_ROUTES } from "./routes-devices.js";
 import { LEDGER_ROUTES } from "./routes-ledger.js";
 import { PAIRING_ROUTES } from "./routes-pairing.js";
+import { VAULT_ROUTES, sweepIsolatedVaults } from "../vault/routes.js";
 
 /** The routes this relay build serves (detailed design §2.4). */
 export const RELAY_ROUTES: readonly RouteDefinition<RelayHandler>[] = [
@@ -23,6 +24,7 @@ export const RELAY_ROUTES: readonly RouteDefinition<RelayHandler>[] = [
   ...DEVICE_ROUTES,
   ...LEDGER_ROUTES,
   ...PAIRING_ROUTES,
+  ...VAULT_ROUTES,
 ];
 
 export interface RelayAddress {
@@ -48,6 +50,11 @@ export interface RelayServer {
   /** `http://host:port` once listening, `config.publicOrigin` before that. */
   readonly url: string;
   listen(): Promise<RelayAddress>;
+  /**
+   * Runs the isolated-vault sweep once and reports how many vaults went. The
+   * daily timer calls it; tests call it directly instead of waiting a day.
+   */
+  sweepVaults(): number;
   /** Idempotent; waits for in-flight requests to finish. */
   close(): Promise<void>;
 }
@@ -56,6 +63,8 @@ const BODY_TOO_LARGE = 413;
 
 /** How often the pairing mailbox is swept for expiry (detailed design §2.7). */
 const PAIRING_SWEEP_INTERVAL_MS = 30_000;
+/** How often isolated vaults are collected (detailed design §2.9). */
+const VAULT_SWEEP_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
 /**
  * The relay's HTTP surface (detailed design §2.4): JSON in, JSON out, one
@@ -81,6 +90,7 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
       notify: (accountId, deviceId, frame) => link.notifyDevice(accountId, deviceId, frame),
     }),
     trust: options.trust ?? createTrustCache(options.db),
+    vaultWrites: new Map<string, number[]>(),
   };
   const router = createRouter<RelayHandler>(RELAY_ROUTES);
   /*
@@ -116,6 +126,18 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
       process.emitWarning(`the pairing mailbox sweep failed: ${String(error)}`);
     }
   }, PAIRING_SWEEP_INTERVAL_MS);
+  /*
+   * The isolated-vault sweep (§2.9): a vault the chain does not point at and
+   * nobody wrote to for thirty days is deleted, with a `vault.gc` audit row.
+   */
+  const vaultSweep = setInterval(() => {
+    try {
+      sweepIsolatedVaults(services);
+    } catch (error) {
+      process.emitWarning(`the vault sweep failed: ${String(error)}`);
+    }
+  }, VAULT_SWEEP_INTERVAL_MS);
+  vaultSweep.unref();
   pairingSweep.unref();
 
   async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
@@ -136,7 +158,15 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
       }
       const match = router.match(request.method ?? "GET", url.pathname);
       if (match === null) throw new RelayHttpError({ status: 404, code: "RELAY_NOT_FOUND", message: "no such route" });
-      const body = await readJsonBody(request);
+      // A vault object arrives as raw bytes with its own cap (§2.4); everything
+      // else is one JSON value inside the 64 KiB limit.
+      const contentType = String(request.headers["content-type"] ?? "");
+      const rawBytes = OCTET_STREAM.test(contentType);
+      const body = await readBody(
+        request,
+        rawBytes ? options.config.vaultMaxObjectBytes : LIMITS.httpBodyMaxBytes,
+        rawBytes,
+      );
       const context: RelayRequest = {
         method: request.method ?? "GET",
         pathname: url.pathname,
@@ -159,6 +189,9 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
       if (address === null) return options.config.publicOrigin;
       const host = address.host === "0.0.0.0" || address.host === "::" || address.host === "" ? "127.0.0.1" : address.host;
       return `http://${host.includes(":") ? `[${host}]` : host}:${address.port}`;
+    },
+    sweepVaults(): number {
+      return sweepIsolatedVaults(services);
     },
     listen(): Promise<RelayAddress> {
       return new Promise((resolve, reject) => {
@@ -185,6 +218,7 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
       if (closing !== null) return closing;
       closing = new Promise<void>((resolve, reject) => {
         clearInterval(pairingSweep);
+        clearInterval(vaultSweep);
         link.closeAll();
         server.close((error) => {
           if (error !== undefined) reject(error);
@@ -197,26 +231,39 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
   };
 }
 
+/** A vault object upload; the only body that is not a JSON value (§2.9). */
+const OCTET_STREAM = new RegExp("^application/octet-stream\\b", "i");
+
 /**
- * One JSON value per request, read to at most `LIMITS.httpBodyMaxBytes`. A body
- * over the cap is refused without being buffered further (detailed design §2.4).
+ * One request body, read to at most `limit`. Over the cap it is refused without
+ * being buffered further. `raw` keeps the bytes as they arrived (a vault
+ * object); otherwise the body has to be one JSON value.
  */
-async function readJsonBody(request: IncomingMessage): Promise<unknown> {
+async function readBody(
+  request: IncomingMessage,
+  limit: number,
+  raw: boolean,
+): Promise<unknown> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of request) {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
     size += buffer.byteLength;
-    if (size > LIMITS.httpBodyMaxBytes) {
+    if (size > limit) {
+      // §2.9 gives an oversized vault object its own code; a JSON body is a
+      // malformed request instead.
       throw new RelayHttpError({
         status: BODY_TOO_LARGE,
-        code: "RELAY_BAD_REQUEST",
-        message: `the request body is at most ${LIMITS.httpBodyMaxBytes} bytes`,
+        code: raw ? "VAULT_QUOTA_EXCEEDED" : "RELAY_BAD_REQUEST",
+        message: raw
+          ? `a vault object is at most ${limit} bytes`
+          : `the request body is at most ${limit} bytes`,
       });
     }
     chunks.push(buffer);
   }
   if (size === 0) return undefined;
+  if (raw) return Buffer.concat(chunks);
   const text = Buffer.concat(chunks).toString("utf8");
   try {
     return JSON.parse(text);
@@ -232,17 +279,22 @@ function write(
   body: unknown,
   headers?: Readonly<Record<string, string>>,
 ): void {
+  // A vault object is answered as the bytes it was stored as, with its ETag in
+  // the headers (§2.9); everything else is JSON.
+  const binary = body instanceof Uint8Array;
   response.writeHead(status, {
     "cache-control": "no-store",
     "x-request-id": requestId,
-    ...(body === undefined ? {} : { "content-type": "application/json; charset=utf-8" }),
+    ...(body === undefined
+      ? {}
+      : { "content-type": binary ? "application/octet-stream" : "application/json; charset=utf-8" }),
     ...headers,
   });
   if (body === undefined || status === 204) {
     response.end();
     return;
   }
-  response.end(JSON.stringify(body));
+  response.end(binary ? body : JSON.stringify(body));
 }
 
 /**

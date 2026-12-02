@@ -21,6 +21,11 @@ export interface TrustCache {
    * chain would not accept it; the returned state is yours until `commit`.
    */
   next(accountId: string, entry: LedgerEntry, relayAppendedAt: number): TrustState;
+  /**
+   * The state as it now stands, folded from what is stored. Vault access and the
+   * vault id in force come from here (§2.9).
+   */
+  state(accountId: string): TrustState | null;
   /** Keep the state folded from an entry that has just been written. */
   commit(accountId: string, state: TrustState): void;
   /** Forget what is cached for an account (`reset-trust`, `delete-account`). */
@@ -60,6 +65,7 @@ export function createTrustCache(db: RelayDb): TrustCache {
   }
 
   return {
+    state: (accountId) => load(accountId),
     next(accountId, entry, relayAppendedAt) {
       const result = applyRecord(load(accountId), { entry, relayAppendedAt: isoTimestamp(relayAppendedAt) });
       if (!result.ok) {

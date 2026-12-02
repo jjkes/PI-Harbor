@@ -88,6 +88,8 @@ export async function startTestRelay(
     adminPath?: string;
     /** The SQLite file behind the database, so the admin overview can size it. */
     withDbPath?: boolean;
+    /** Extra configuration for this relay (vault quotas, for instance). */
+    env?: NodeJS.ProcessEnv;
   } = {},
 ): Promise<TestRelay> {
   testCounter += 1;
@@ -102,6 +104,7 @@ export async function startTestRelay(
     RELAY_TRUST_PROXY: options.trustProxy === true ? "1" : "0",
     ...(options.adminSecret === undefined ? {} : { RELAY_ADMIN_SECRET: options.adminSecret }),
     ...(options.adminPath === undefined ? {} : { RELAY_ADMIN_PATH: options.adminPath }),
+    ...options.env,
   };
   const base: RelayConfig = loadRelayConfig(env);
   const config: RelayConfig = { ...base, listen: { host: "127.0.0.1", port: 0 } };
@@ -168,7 +171,9 @@ export function errorOf(response: TestResponse): { code: string; message: string
 }
 
 /** A device identity: Ed25519 signing key, a 32-byte noise key and an optional wrap key. */
-export function createTestDevice(options: { label?: string; platform?: string } = {}): TestDevice {
+export function createTestDevice(
+  options: { label?: string; platform?: string; hostId?: string | null } = {},
+): TestDevice {
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
   const spki = publicKey.export({ format: "der", type: "spki" });
   const raw = new Uint8Array(spki.subarray(SPKI_PREFIX_LENGTH));
@@ -182,7 +187,7 @@ export function createTestDevice(options: { label?: string; platform?: string } 
     signPub,
     noisePub: encodeBase64Url(now),
     wrapPub: encodeBase64Url(wrap),
-    hostId: null,
+    hostId: options.hostId ?? null,
     createdAt: TEST_CREATED_AT,
   };
   return { deviceId: descriptor.deviceId, signPub, privateKey, descriptor };

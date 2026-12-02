@@ -20,6 +20,7 @@ import { canonicalJsonBytes, type JcsValue } from "../canonical.js";
 import { LIMITS } from "../config.js";
 import type { RelayDb } from "../db/relay-db.js";
 import { deviceIdFromSignPub } from "../device-id.js";
+import { deviceSignPubOf as deviceSignPub } from "../ledger/device-sign-pub.js";
 import type { RelayHandler, RelayRequest, RelayResponse, RelayServices } from "./context.js";
 import { isoTimestamp, ledgerHead, requireDevice } from "./context.js";
 import { badRequest, forbidden, RelayHttpError, rateLimited } from "./errors.js";
@@ -270,14 +271,6 @@ function enforceAppendRate(db: RelayDb, accountId: string, deviceId: string, now
     `a device appends at most ${LIMITS.ledgerAppendsPerDevicePerHour} entries an hour`,
     Math.max(1, oldest + HOUR_MS - now),
   );
-}
-
-function deviceSignPub(db: RelayDb, accountId: string, deviceId: string): string {
-  const row = db.connection
-    .prepare("SELECT sign_pub FROM devices WHERE account_id = ? AND device_id = ?")
-    .get(accountId, deviceId);
-  if (row === undefined) throw forbidden("LEDGER_INVALID", "the signing device has no row on this relay");
-  return String(row.sign_pub);
 }
 
 /**
