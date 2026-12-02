@@ -88,6 +88,22 @@ function harness(options: { mainWindow?: boolean; fail?: Failure } = {}) {
     signOut: async () => accountState,
     changePassword: async () => accountState,
     setDeviceLabel: async () => accountState,
+    pairingCreate: async () => {
+      calls.push("pairingCreate");
+      return { pairingId: "AAECAwQFBgc", code: "K3M9-X2PQ-7TVD-C4HN-8RSW", expiresAt: "2026-12-01T08:05:00.000Z" };
+    },
+    pairingJoin: async (input: { code: string }) => {
+      calls.push(`pairingJoin:${input.code}`);
+      return accountState;
+    },
+    pairingAccept: async (input: { pairingId: string; grantVault: boolean }) => {
+      calls.push(`pairingAccept:${input.pairingId}:${String(input.grantVault)}`);
+      return accountState;
+    },
+    pairingCancel: async (input: { pairingId: string; reason: string }) => {
+      calls.push(`pairingCancel:${input.pairingId}:${input.reason}`);
+      return accountState;
+    },
     removeDevice: async (deviceId: string) => {
       calls.push(`removeDevice:${deviceId}`);
       return accountState;
@@ -204,13 +220,28 @@ describe("registerAccountIpc", () => {
     );
   });
 
-  it("rejects every unimplemented action with RELAY_CLIENT_UNSUPPORTED", async () => {
+  it("answers pairingCreate with the code and forwards the other pairing calls", async () => {
+    const { invoke, calls } = harness();
+    const created = await invoke(IPC.invoke.accountPairingCreate);
+    assert.deepEqual(created, {
+      pairingId: "AAECAwQFBgc",
+      code: "K3M9-X2PQ-7TVD-C4HN-8RSW",
+      expiresAt: "2026-12-01T08:05:00.000Z",
+    });
+    await invoke(IPC.invoke.accountPairingJoin, { code: "K3M9-X2PQ-7TVD-C4HN-8RSW" });
+    await invoke(IPC.invoke.accountPairingAccept, { pairingId: "AAECAwQFBgc", grantVault: true });
+    await invoke(IPC.invoke.accountPairingCancel, { pairingId: "AAECAwQFBgc", reason: "fingerprint_mismatch" });
+    assert.deepEqual(calls, [
+      "pairingCreate",
+      "pairingJoin:K3M9-X2PQ-7TVD-C4HN-8RSW",
+      "pairingAccept:AAECAwQFBgc:true",
+      "pairingCancel:AAECAwQFBgc:fingerprint_mismatch",
+    ]);
+  });
+
+  it("rejects the sharing actions the account client does not implement yet", async () => {
     const { invoke } = harness();
     const unimplemented: [string, unknown][] = [
-      [IPC.invoke.accountPairingCreate, undefined],
-      [IPC.invoke.accountPairingJoin, { code: "k3m9-x2pq" }],
-      [IPC.invoke.accountPairingAccept, { pairingId: "p1", grantVault: false }],
-      [IPC.invoke.accountPairingCancel, { pairingId: "p1", reason: "user" }],
       [IPC.invoke.accountSetSharing, { enabled: true }],
       [IPC.invoke.accountSetSharingPolicy, { ceiling: "ask" }],
     ];
@@ -223,12 +254,13 @@ describe("registerAccountIpc", () => {
     }
   });
 
-  it("still validates a payload before rejecting it as unsupported", async () => {
-    const { invoke } = harness();
+  it("validates a pairing payload before anything reaches the controller", async () => {
+    const { invoke, calls } = harness();
     await assert.rejects(
       invoke(IPC.invoke.accountPairingJoin, { code: "" }),
       (error: unknown) => errorCodeOf(error) === "INVALID_PARAMS",
     );
+    assert.deepEqual(calls, []);
   });
 
   it("forwards the device id of the mutation it accepted", async () => {

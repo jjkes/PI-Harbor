@@ -7,6 +7,7 @@ import type {
   AccountCompleteGenesisRequest,
   AccountPairingAcceptRequest,
   AccountPairingCancelRequest,
+  AccountPairingCreated,
   AccountPairingJoinRequest,
   AccountRemoveDeviceRequest,
   AccountSetDeviceLabelRequest,
@@ -972,7 +973,7 @@ export const api = {
     invoke<AccountState>(IPC.invoke.accountChangePassword, input),
   accountSetDeviceLabel: (input: AccountSetDeviceLabelRequest) =>
     invoke<AccountState>(IPC.invoke.accountSetDeviceLabel, input),
-  accountPairingCreate: () => invoke<AccountState>(IPC.invoke.accountPairingCreate),
+  accountPairingCreate: () => invoke<AccountPairingCreated>(IPC.invoke.accountPairingCreate),
   accountPairingJoin: (input: AccountPairingJoinRequest) =>
     invoke<AccountState>(IPC.invoke.accountPairingJoin, input),
   accountPairingAccept: (input: AccountPairingAcceptRequest) =>

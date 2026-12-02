@@ -11,6 +11,7 @@ import type {
   AccountCompleteGenesisRequest,
   AccountPairingAcceptRequest,
   AccountPairingCancelRequest,
+  AccountPairingCreated,
   AccountPairingJoinRequest,
   AccountRemoveDeviceRequest,
   AccountSetDeviceLabelRequest,
@@ -124,7 +125,7 @@ export function toAccountFailure(error: unknown): AccountFailure {
   return describeAccountError(error);
 }
 
-async function call(run: () => Promise<AccountState>): Promise<AccountState> {
+async function call<T>(run: () => Promise<T>): Promise<T> {
   try {
     return await run();
   } catch (error) {
@@ -146,6 +147,7 @@ export const accountClient = {
     call(() => api.accountChangePassword(input)),
   setDeviceLabel: (input: AccountSetDeviceLabelRequest) =>
     call(() => api.accountSetDeviceLabel(input)),
+  /** The only answer that carries a pairing code; the UI shows it once (§7.2). */
   pairingCreate: () => call(() => api.accountPairingCreate()),
   pairingJoin: (input: AccountPairingJoinRequest) =>
     call(() => api.accountPairingJoin(input)),

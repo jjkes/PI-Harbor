@@ -34,9 +34,9 @@ import type { AccountController } from "../account/controller";
 import type { IpcRegistrar } from "./types";
 
 /**
- * Parts of the design the account client does not implement yet: pairing
- * mailboxes (§3.8), recovery keys (§3.9), sharing and its policy (§3.12).
- * They are rejected instead of answering success for work that never happened.
+ * Parts of the design the account client does not implement yet: sharing and its
+ * policy (§3.12), plus vault sync and recovery (§3.9, §6). They are rejected
+ * instead of answering success for work that never happened.
  */
 const UNSUPPORTED_ACTIONS = RELAY_CLIENT_ERROR_CODES.unsupported;
 
@@ -85,25 +85,26 @@ export function registerAccountIpc({
     return operate(() => controller.setDeviceLabel(input.label));
   });
 
-  // Pairing: a code is never logged and never echoed back (§5.4).
+  // Pairing: a code is never logged and never echoed back (§5.4). `pairingCreate`
+  // is the only reply that carries one, because the user has to read it aloud.
   registrar.handleWithEvent(IPC.invoke.accountPairingCreate, async (event) => {
     registrar.assertMainWindowSender(event);
-    throw unsupported("pairingCreate");
+    return run(() => controller.pairingCreate(), logger);
   });
   registrar.handleWithEvent(IPC.invoke.accountPairingJoin, async (event, raw: unknown) => {
     registrar.assertMainWindowSender(event);
-    parse(AccountPairingJoinRequestSchema, raw, "pairingJoin");
-    throw unsupported("pairingJoin");
+    const input = parse(AccountPairingJoinRequestSchema, raw, "pairingJoin");
+    return operate(() => controller.pairingJoin(input));
   });
   registrar.handleWithEvent(IPC.invoke.accountPairingAccept, async (event, raw: unknown) => {
     registrar.assertMainWindowSender(event);
-    parse(AccountPairingAcceptRequestSchema, raw, "pairingAccept");
-    throw unsupported("pairingAccept");
+    const input = parse(AccountPairingAcceptRequestSchema, raw, "pairingAccept");
+    return operate(() => controller.pairingAccept(input));
   });
   registrar.handleWithEvent(IPC.invoke.accountPairingCancel, async (event, raw: unknown) => {
     registrar.assertMainWindowSender(event);
-    parse(AccountPairingCancelRequestSchema, raw, "pairingCancel");
-    throw unsupported("pairingCancel");
+    const input = parse(AccountPairingCancelRequestSchema, raw, "pairingCancel");
+    return operate(() => controller.pairingCancel(input));
   });
 
   registrar.handleWithEvent(IPC.invoke.accountRemoveDevice, async (event, raw: unknown) => {
@@ -152,7 +153,7 @@ function parse<T extends Type.TSchema>(schema: T, input: unknown, name: string):
  * unexpected failure is logged without its payload and reported as `INTERNAL`
  * (detailed design §5.4), so a bug stays diagnosable instead of silent.
  */
-async function run(operation: () => Promise<AccountState>, logger?: Logger): Promise<AccountState> {
+async function run<T>(operation: () => Promise<T>, logger?: Logger): Promise<T> {
   try {
     return await operation();
   } catch (error) {

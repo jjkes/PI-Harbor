@@ -47,6 +47,12 @@ export function PairingSection({ state }: { state: AccountState }) {
   const [joining, setJoining] = useState(false);
   const [creating, setCreating] = useState(false);
   const [acceptOpen, setAcceptOpen] = useState(false);
+  /**
+   * The code from `pairingCreate`. It is never part of `AccountState` (§3.8), so
+   * this window holds it — and loses it on reload, which is the documented
+   * behaviour (P-05): the user generates a new one instead.
+   */
+  const [shownCode, setShownCode] = useState<{ pairingId: string; code: string } | null>(null);
 
   const canJoin = isAccountActionEnabled(state, "joinPairing");
   const canCreate = isAccountActionEnabled(state, "createPairing");
@@ -73,8 +79,18 @@ export function PairingSection({ state }: { state: AccountState }) {
 
   const create = async () => {
     setCreating(true);
-    await write(() => accountClient.pairingCreate());
-    setCreating(false);
+    setFailure(null);
+    try {
+      const opened = await accountClient.pairingCreate();
+      setShownCode({ pairingId: opened.pairingId, code: opened.code });
+      // The mailbox itself arrives with the state; read it once so the countdown
+      // starts even before the push for this change lands.
+      applyAccountState(await accountClient.getState());
+    } catch (error) {
+      setFailure(toAccountFailure(error));
+    } finally {
+      setCreating(false);
+    }
   };
 
   const cancel = async (pairingId: string) => {
@@ -82,6 +98,8 @@ export function PairingSection({ state }: { state: AccountState }) {
   };
 
   const countdown = outgoing ? pairingCountdown(outgoing.expiresAt, now) : null;
+  // The code belongs to the mailbox that is open right now; anything else is stale.
+  const code = shownCode !== null && outgoing?.pairingId === shownCode.pairingId ? shownCode.code : null;
 
   return (
     <SettingsCard title={t("settings.account.pairing.title")} description={t("settings.account.pairing.description")}>
@@ -147,6 +165,14 @@ export function PairingSection({ state }: { state: AccountState }) {
           title={t("settings.account.pairing.waitingTitle")}
           detail={
             <>
+              {code !== null ? (
+                <>
+                  <div>{t("settings.account.pairing.codeShown")}</div>
+                  <div className="font-mono text-lg tracking-widest">{code}</div>
+                </>
+              ) : outgoing.state === "open" ? (
+                <div>{t("settings.account.pairing.codeHidden")}</div>
+              ) : null}
               {outgoing.state === "invalidated" ? (
                 <div>{t("settings.account.pairing.invalidated")}</div>
               ) : null}

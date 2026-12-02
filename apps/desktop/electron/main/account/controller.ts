@@ -16,6 +16,10 @@ import { safeStorage } from "electron";
 import type {
   AccountChangePasswordRequest,
   AccountCompleteGenesisRequest,
+  AccountPairingAcceptRequest,
+  AccountPairingCancelRequest,
+  AccountPairingCreated,
+  AccountPairingJoinRequest,
   AccountSignInRequest,
   AccountState,
 } from "@pi-harbor/shared";
@@ -75,6 +79,14 @@ export type AccountController = {
   signOut(): Promise<AccountState>;
   changePassword(input: AccountChangePasswordRequest): Promise<AccountState>;
   setDeviceLabel(label: string): Promise<AccountState>;
+  /**
+   * P-05: opens a mailbox and answers the code once (§3.8). The code is in this
+   * reply only — it is never logged, persisted, or included in a state push.
+   */
+  pairingCreate(): Promise<AccountPairingCreated>;
+  pairingJoin(input: AccountPairingJoinRequest): Promise<AccountState>;
+  pairingAccept(input: AccountPairingAcceptRequest): Promise<AccountState>;
+  pairingCancel(input: AccountPairingCancelRequest): Promise<AccountState>;
   removeDevice(deviceId: string): Promise<AccountState>;
   clearPendingDevice(deviceId: string): Promise<AccountState>;
   /** Drops listeners, timers and in-memory keys. Not reusable afterwards. */
@@ -238,6 +250,7 @@ export function createAccountController(options: AccountControllerOptions): Acco
       reachable: null,
       secretProtection: protection,
       devicePaths: (options.paths ?? servicePaths()).current(),
+      pairing: service?.pairing.snapshot() ?? null,
     });
   }
 
@@ -267,6 +280,32 @@ export function createAccountController(options: AccountControllerOptions): Acco
 
   function setDeviceLabel(label: string): Promise<AccountState> {
     return mutate((current) => current.setDeviceLabel(label));
+  }
+
+  /**
+   * The code is minted in the service and handed straight back: it must not be
+   * written anywhere, so the state push that follows carries no mailbox code.
+   */
+  async function pairingCreate(): Promise<AccountPairingCreated> {
+    assertUsable();
+    const current = await readyService();
+    return current.pairing.create();
+  }
+
+  function pairingJoin(input: AccountPairingJoinRequest): Promise<AccountState> {
+    return mutate((current) => current.pairing.join(input.code));
+  }
+
+  function pairingAccept(input: AccountPairingAcceptRequest): Promise<AccountState> {
+    return mutate((current) =>
+      current.pairing.accept({ pairingId: input.pairingId, grantVault: input.grantVault }),
+    );
+  }
+
+  function pairingCancel(input: AccountPairingCancelRequest): Promise<AccountState> {
+    return mutate((current) =>
+      current.pairing.cancel({ pairingId: input.pairingId, reason: input.reason }),
+    );
   }
 
   function removeDevice(deviceId: string): Promise<AccountState> {
@@ -300,6 +339,10 @@ export function createAccountController(options: AccountControllerOptions): Acco
     signOut,
     changePassword,
     setDeviceLabel,
+    pairingCreate,
+    pairingJoin,
+    pairingAccept,
+    pairingCancel,
     removeDevice,
     clearPendingDevice,
     dispose,

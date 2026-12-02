@@ -12,6 +12,7 @@
 import {
   type AccountDeviceView,
   type AccountDisabledReason,
+  type AccountPairingView,
   type AccountRecoveryView,
   type AccountSharingView,
   type AccountState,
@@ -75,6 +76,21 @@ export interface RelayFacts {
   readonly relayOrigin: string | null;
   readonly displayName: string | null;
 }
+/**
+ * The parts of `PairingSnapshot` this mapping reads (detailed design §3.8).
+ * `join` exists once the creator verified `mac1`, which is exactly when there is
+ * a fingerprint to compare (P-06).
+ */
+export interface PairingSnapshotLike {
+  readonly role: "creator" | "joiner";
+  readonly pairingId: string;
+  readonly state: "created" | "joined" | "confirming" | "waitingAccept" | "accepted" | "cancelled" | "expired";
+  readonly expiresAt: string;
+  readonly join?: {
+    readonly descriptor: { readonly label: string; readonly platform: string };
+    readonly fingerprint: string;
+  };
+}
 
 export interface AccountStateInput {
   /** Null before the service has loaded anything; renders as signed out. */
@@ -98,6 +114,11 @@ export interface AccountStateInput {
    * capability token, never a path list.
    */
   readonly devicePaths?: ReadonlyMap<string, ConnectionPath>;
+  /**
+   * The pairing mailbox this process holds, if any. The code is not part of it:
+   * `pairingCreate` answers that once and it is never stored here (§3.8).
+   */
+  readonly pairing?: PairingSnapshotLike | null;
 }
 
 const TRUST_BY_STATE: Readonly<Record<ServiceAccountState, AccountTrust>> = {
@@ -164,11 +185,11 @@ export function toAccountState(input: AccountStateInput): AccountState {
     ...(self === undefined ? {} : { self }),
     secretProtection: snapshot?.secretProtection ?? input.secretProtection,
     devices: toDevices(snapshot?.trust ?? null, selfDeviceId, input.devicePaths),
-    // Pairing, recovery review, sharing and vault sync belong to parts of the
-    // account client that do not exist yet (§3.13); their IPC actions reject as
-    // unsupported, so the view reports them empty instead of faking progress.
+    // Pending devices, removals and withdrawals need relay views this client does
+    // not read yet; sharing and vault sync are not implemented either (§3.12, §6).
+    // Each reports empty instead of faking progress, and the IPC actions reject.
     pendingDevices: [],
-    pairing: {},
+    pairing: toPairingView(input.pairing),
     sharing: SHARING_OFF,
     removals: [],
     undeliveredWithdrawals: [],
@@ -245,6 +266,40 @@ function toDisabledReason(
     case "ledger_fork":
       return "ledger_fork";
   }
+}
+
+/**
+ * The pairing dialogs' view of the one mailbox this device holds (§3.8):
+ * `outgoing` is the code the creator is showing (P-05), `incoming` the device it
+ * has to confirm (P-06). A joiner has neither — P-04 renders from `trust` and
+ * `self.fingerprint` — and an accepted mailbox is gone, because the device is on
+ * the chain by then.
+ */
+function toPairingView(pairing: PairingSnapshotLike | null | undefined): AccountPairingView {
+  if (pairing === null || pairing === undefined || pairing.role !== "creator") return {};
+  if (pairing.state === "accepted") return {};
+  const view: AccountPairingView = {
+    outgoing: {
+      pairingId: pairing.pairingId,
+      expiresAt: pairing.expiresAt,
+      state:
+        pairing.state === "expired"
+          ? "expired"
+          : pairing.state === "cancelled"
+            ? "invalidated"
+            : "open",
+    },
+  };
+  // Only after `mac1` was verified is there a fingerprint the user can compare.
+  if (pairing.state === "confirming" && pairing.join !== undefined) {
+    view.incoming = {
+      pairingId: pairing.pairingId,
+      label: pairing.join.descriptor.label,
+      platform: pairing.join.descriptor.platform,
+      fingerprint: pairing.join.fingerprint,
+    };
+  }
+  return view;
 }
 
 /**

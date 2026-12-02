@@ -10,6 +10,7 @@ import type { AccountState } from "@pi-harbor/shared";
 import { deviceFingerprint } from "@pi-harbor/shared";
 import {
   type AccountSnapshotLike,
+  type PairingSnapshotLike,
   type SnapshotDevice,
   type SnapshotTrust,
   toAccountState,
@@ -274,6 +275,80 @@ describe("toAccountState", () => {
     ]) {
       assert.ok(!serialized.includes(forbidden), `AccountState must not carry ${forbidden}`);
     }
+  });
+});
+
+describe("pairing view", () => {
+  const pairing = (overrides: Partial<PairingSnapshotLike> = {}): PairingSnapshotLike => ({
+    role: "creator",
+    pairingId: "AAECAwQFBgc",
+    state: "created",
+    expiresAt: "2026-12-01T08:05:00.000Z",
+    ...overrides,
+  });
+
+  const view = (mailbox: PairingSnapshotLike | null) =>
+    toAccountState({ snapshot: snapshot(), relay: RELAY, reachable: null, secretProtection: "os", pairing: mailbox })
+      .pairing;
+
+  it("reports an open mailbox as outgoing, so P-05 can count down", () => {
+    assert.deepEqual(view(pairing()), {
+      outgoing: {
+        pairingId: "AAECAwQFBgc",
+        expiresAt: "2026-12-01T08:05:00.000Z",
+        state: "open",
+      },
+    });
+  });
+
+  it("shows the incoming device only once `mac1` was verified", () => {
+    const confirmed = view(
+      pairing({
+        state: "confirming",
+        join: {
+          descriptor: { label: "Pixel 8", platform: "android" },
+          fingerprint: "k3m9-x2pq-7tvd",
+        },
+      }),
+    );
+    assert.deepEqual(confirmed.incoming, {
+      pairingId: "AAECAwQFBgc",
+      label: "Pixel 8",
+      platform: "android",
+      fingerprint: "k3m9-x2pq-7tvd",
+    });
+    // Before that there is nothing to compare, so P-06 stays closed.
+    assert.equal(view(pairing({ state: "joined" })).incoming, undefined);
+  });
+
+  it("maps a cancelled or expired mailbox to the state the dialog names", () => {
+    assert.equal(view(pairing({ state: "cancelled" })).outgoing?.state, "invalidated");
+    assert.equal(view(pairing({ state: "expired" })).outgoing?.state, "expired");
+  });
+
+  it("reports no mailbox for a joiner, an accepted pairing, or nothing at all", () => {
+    assert.deepEqual(view(pairing({ role: "joiner", state: "waitingAccept" })), {});
+    assert.deepEqual(view(pairing({ state: "accepted" })), {});
+    assert.deepEqual(view(null), {});
+    assert.deepEqual(
+      toAccountState({ snapshot: null, relay: RELAY, reachable: null, secretProtection: "os" }).pairing,
+      {},
+    );
+  });
+
+  it("never carries the pairing code", () => {
+    const serialized = JSON.stringify(
+      toAccountState({
+        snapshot: snapshot(),
+        relay: RELAY,
+        reachable: null,
+        secretProtection: "os",
+        pairing: pairing({ state: "confirming" }),
+      }),
+    );
+    // `AccountPairingView` has no field for it; `PairingSnapshotLike` cannot
+    // smuggle one in because the mapping copies named fields only.
+    assert.ok(!serialized.includes("K3M9-X2PQ-7TVD-C4HN-8RSW"));
   });
 });
 
