@@ -42,8 +42,19 @@ pub struct VaultHeader {
     pub wrapped_key: String,
 }
 
-#[derive(Debug, Clone)]
+/// The 32-byte vault key. `Debug` is written by hand below: the derived one would
+/// print the key bytes, and any stray `{:?}` on a value that holds one — a struct
+/// logged on an error path, a panic message — would then put the vault key in a
+/// log file (detailed design task HC-12).
+#[derive(Clone)]
 pub struct VaultKey(pub [u8; KEY_BYTES]);
+
+impl std::fmt::Debug for VaultKey {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // A fixed placeholder: not the bytes, and not even a derived hint of them.
+        formatter.write_str("VaultKey(..)")
+    }
+}
 
 impl VaultKey {
     pub fn as_bytes(&self) -> &[u8; KEY_BYTES] {
@@ -305,6 +316,19 @@ pub fn vault_key_from_b64(value: &str) -> Result<VaultKey> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn debug_output_never_contains_the_vault_key() {
+        // HC-12: a log line or panic message that formats a struct holding a key
+        // must not print the key.
+        let key = VaultKey([0xab; KEY_BYTES]);
+        let printed = format!("{key:?}");
+        assert_eq!(printed, "VaultKey(..)");
+        assert!(!printed.contains("ab"), "{printed}");
+
+        let wrapped = format!("{:?}", (&key, 1u8));
+        assert_eq!(wrapped, "(VaultKey(..), 1)");
+    }
 
     #[test]
     fn vault_round_trip_rejects_wrong_password_and_tampering() {
