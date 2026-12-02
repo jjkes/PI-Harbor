@@ -92,6 +92,21 @@ function harness(options: { mainWindow?: boolean; fail?: Failure } = {}) {
       calls.push("recoveryCreate");
       return { recoveryKey: "0P1Q-2R3S-4T5V-6W7X-8Y9Z-0A1B-2C3D-4E5F-6G7H" };
     },
+    recoveryUse: async (recoveryKey: string) => {
+      calls.push(`recoveryUse:${recoveryKey}`);
+      return accountState;
+    },
+    recoveryConfirmReview: async (input: { remove: string[]; recoveryKey: string }) => {
+      calls.push(`recoveryConfirmReview:${input.remove.join(",")}:${input.recoveryKey}`);
+      return accountState;
+    },
+    recoveryReplace: async (input: { currentRecoveryKey?: string }) => {
+      calls.push(`recoveryReplace:${input.currentRecoveryKey ?? "none"}`);
+      return {
+        recoveryKey: "1A2B-3C4D-5E6F-7G8H-9J0K-1M2N-3P4Q-5R6S",
+        effectiveAt: input.currentRecoveryKey === undefined ? "2026-12-05T08:00:00.000Z" : null,
+      };
+    },
     pairingCreate: async () => {
       calls.push("pairingCreate");
       return { pairingId: "AAECAwQFBgc", code: "K3M9-X2PQ-7TVD-C4HN-8RSW", expiresAt: "2026-12-01T08:05:00.000Z" };
@@ -152,12 +167,16 @@ describe("registerAccountIpc", () => {
       IPC.invoke.accountPairingJoin,
       IPC.invoke.accountPairingAccept,
       IPC.invoke.accountPairingCancel,
+      IPC.invoke.accountRecoveryCreate,
+      IPC.invoke.accountRecoveryUse,
+      IPC.invoke.accountRecoveryConfirmReview,
+      IPC.invoke.accountRecoveryReplace,
       IPC.invoke.accountRemoveDevice,
       IPC.invoke.accountClearPendingDevice,
       IPC.invoke.accountSetSharing,
       IPC.invoke.accountSetSharingPolicy,
     ];
-    assert.equal(ACCOUNT_CHANNELS.length, 14, "the protocol defines 14 account invokes");
+    assert.equal(ACCOUNT_CHANNELS.length, 18, "the protocol defines 18 account invokes");
     assert.deepEqual(new Set(expected), new Set(ACCOUNT_CHANNELS));
     // Every one of them answers, so none was forgotten during registration.
     for (const channel of expected) {
@@ -241,6 +260,38 @@ describe("registerAccountIpc", () => {
       "pairingAccept:AAECAwQFBgc:true",
       "pairingCancel:AAECAwQFBgc:fingerprint_mismatch",
     ]);
+  });
+
+  it("answers the recovery calls, and only the two that mint a key return one", async () => {
+    const { invoke, calls } = harness();
+    const created = await invoke(IPC.invoke.accountRecoveryCreate);
+    assert.deepEqual(created, { recoveryKey: "0P1Q-2R3S-4T5V-6W7X-8Y9Z-0A1B-2C3D-4E5F-6G7H" });
+    await invoke(IPC.invoke.accountRecoveryUse, { recoveryKey: "0P1Q-2R3S" });
+    await invoke(IPC.invoke.accountRecoveryConfirmReview, { remove: ["device-a"], recoveryKey: "0P1Q-2R3S" });
+    const replaced = await invoke(IPC.invoke.accountRecoveryReplace, { currentRecoveryKey: "0P1Q-2R3S" });
+    assert.deepEqual(replaced, {
+      recoveryKey: "1A2B-3C4D-5E6F-7G8H-9J0K-1M2N-3P4Q-5R6S",
+      effectiveAt: null,
+    });
+    assert.deepEqual(calls, [
+      "recoveryCreate",
+      "recoveryUse:0P1Q-2R3S",
+      "recoveryConfirmReview:device-a:0P1Q-2R3S",
+      "recoveryReplace:0P1Q-2R3S",
+    ]);
+  });
+
+  it("refuses a recovery payload that does not match the shared schema", async () => {
+    const { invoke, calls } = harness();
+    await assert.rejects(
+      invoke(IPC.invoke.accountRecoveryUse, { recoveryKey: "" }),
+      (error: unknown) => errorCodeOf(error) === "INVALID_PARAMS",
+    );
+    await assert.rejects(
+      invoke(IPC.invoke.accountRecoveryConfirmReview, { remove: "device-a", recoveryKey: "0P1Q" }),
+      (error: unknown) => errorCodeOf(error) === "INVALID_PARAMS",
+    );
+    assert.deepEqual(calls, []);
   });
 
   it("rejects the sharing actions the account client does not implement yet", async () => {

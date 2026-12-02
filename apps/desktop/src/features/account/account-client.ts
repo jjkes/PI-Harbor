@@ -13,6 +13,9 @@ import type {
   AccountPairingCancelRequest,
   AccountPairingCreated,
   AccountPairingJoinRequest,
+  AccountRecoveryConfirmReviewRequest,
+  AccountRecoveryReplaceRequest,
+  AccountRecoveryUseRequest,
   AccountRemoveDeviceRequest,
   AccountSetDeviceLabelRequest,
   AccountSetSharingPolicyRequest,
@@ -155,6 +158,13 @@ export const accountClient = {
     call(() => api.accountPairingAccept(input)),
   pairingCancel: (input: AccountPairingCancelRequest) =>
     call(() => api.accountPairingCancel(input)),
+  /** The only answers that carry a recovery key; the UI shows each one once (§3.9). */
+  recoveryCreate: () => call(() => api.accountRecoveryCreate()),
+  recoveryUse: (input: AccountRecoveryUseRequest) => call(() => api.accountRecoveryUse(input)),
+  recoveryConfirmReview: (input: AccountRecoveryConfirmReviewRequest) =>
+    call(() => api.accountRecoveryConfirmReview(input)),
+  recoveryReplace: (input: AccountRecoveryReplaceRequest) =>
+    call(() => api.accountRecoveryReplace(input)),
   removeDevice: (input: AccountRemoveDeviceRequest) =>
     call(() => api.accountRemoveDevice(input)),
   clearPendingDevice: (deviceId: string) =>

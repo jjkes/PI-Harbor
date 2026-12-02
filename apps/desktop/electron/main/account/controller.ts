@@ -20,6 +20,9 @@ import type {
   AccountPairingCancelRequest,
   AccountPairingCreated,
   AccountPairingJoinRequest,
+  AccountRecoveryConfirmReviewRequest,
+  AccountRecoveryReplaceRequest,
+  AccountRecoveryReplaced,
   AccountSignInRequest,
   AccountState,
 } from "@pi-harbor/shared";
@@ -86,6 +89,12 @@ export type AccountController = {
    * only — never in `AccountState`.
    */
   recoveryCreate(): { recoveryKey: string };
+  /** P-11: join with R, then stop at the review gate (§3.9). */
+  recoveryUse(recoveryKey: string): Promise<AccountState>;
+  /** P-11: finish the review; the key is asked for again (§3.9). */
+  recoveryConfirmReview(input: AccountRecoveryConfirmReviewRequest): Promise<AccountState>;
+  /** P-10: mint a new key; the answer says when it takes effect (§3.9). */
+  recoveryReplace(input: AccountRecoveryReplaceRequest): Promise<AccountRecoveryReplaced>;
   /**
    * P-05: opens a mailbox and answers the code once (§3.8). The code is in this
    * reply only — it is never logged, persisted, or included in a state push.
@@ -317,6 +326,30 @@ export function createAccountController(options: AccountControllerOptions): Acco
     return requireService().recovery.create();
   }
 
+  function recoveryUse(recoveryKey: string): Promise<AccountState> {
+    return mutate((current) => current.recovery.use(recoveryKey));
+  }
+
+  function recoveryConfirmReview(input: AccountRecoveryConfirmReviewRequest): Promise<AccountState> {
+    return mutate((current) => current.recovery.confirmReview(input));
+  }
+
+  /**
+   * Not a `mutate`: the answer carries the new key, which must never reach a
+   * state push. The change notification still fires, because the chain moved.
+   */
+  async function recoveryReplace(
+    input: AccountRecoveryReplaceRequest,
+  ): Promise<AccountRecoveryReplaced> {
+    assertUsable();
+    const current = await readyService();
+    const replaced = await current.recovery.replace(
+      input.currentRecoveryKey === undefined ? {} : { currentRecoveryKey: input.currentRecoveryKey },
+    );
+    scheduleEmit();
+    return replaced;
+  }
+
   /**
    * The code is minted in the service and handed straight back: it must not be
    * written anywhere, so the state push that follows carries no mailbox code.
@@ -375,6 +408,9 @@ export function createAccountController(options: AccountControllerOptions): Acco
     changePassword,
     setDeviceLabel,
     recoveryCreate,
+    recoveryUse,
+    recoveryConfirmReview,
+    recoveryReplace,
     pairingCreate,
     pairingJoin,
     pairingAccept,

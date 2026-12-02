@@ -19,6 +19,9 @@ import {
   AccountPairingAcceptRequestSchema,
   AccountPairingCancelRequestSchema,
   AccountPairingJoinRequestSchema,
+  AccountRecoveryConfirmReviewRequestSchema,
+  AccountRecoveryReplaceRequestSchema,
+  AccountRecoveryUseRequestSchema,
   AccountRemoveDeviceRequestSchema,
   AccountSetDeviceLabelRequestSchema,
   AccountSetSharingPolicyRequestSchema,
@@ -105,6 +108,29 @@ export function registerAccountIpc({
     registrar.assertMainWindowSender(event);
     const input = parse(AccountPairingCancelRequestSchema, raw, "pairingCancel");
     return operate(() => controller.pairingCancel(input));
+  });
+
+  // Recovery key (design §3.9). `recoveryCreate` and `recoveryReplace` are the
+  // only replies that carry a code; neither is logged, and neither reaches a
+  // state push.
+  registrar.handleWithEvent(IPC.invoke.accountRecoveryCreate, async (event) => {
+    registrar.assertMainWindowSender(event);
+    return run(async () => controller.recoveryCreate(), logger);
+  });
+  registrar.handleWithEvent(IPC.invoke.accountRecoveryUse, async (event, raw: unknown) => {
+    registrar.assertMainWindowSender(event);
+    const input = parse(AccountRecoveryUseRequestSchema, raw, "recoveryUse");
+    return operate(() => controller.recoveryUse(input.recoveryKey));
+  });
+  registrar.handleWithEvent(IPC.invoke.accountRecoveryConfirmReview, async (event, raw: unknown) => {
+    registrar.assertMainWindowSender(event);
+    const input = parse(AccountRecoveryConfirmReviewRequestSchema, raw, "recoveryConfirmReview");
+    return operate(() => controller.recoveryConfirmReview(input));
+  });
+  registrar.handleWithEvent(IPC.invoke.accountRecoveryReplace, async (event, raw: unknown) => {
+    registrar.assertMainWindowSender(event);
+    const input = parse(AccountRecoveryReplaceRequestSchema, raw, "recoveryReplace");
+    return run(() => controller.recoveryReplace(input), logger);
   });
 
   registrar.handleWithEvent(IPC.invoke.accountRemoveDevice, async (event, raw: unknown) => {

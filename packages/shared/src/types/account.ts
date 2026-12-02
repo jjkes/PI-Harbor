@@ -226,6 +226,52 @@ export const AccountPairingCreatedSchema = Type.Object(
 );
 export type AccountPairingCreated = Static<typeof AccountPairingCreatedSchema>;
 
+/**
+ * What `recoveryCreate` answers (design §3.9, P-10). The key is shown once, is
+ * never persisted, and never appears in `AccountState`.
+ */
+export const AccountRecoveryCreatedSchema = Type.Object(
+  { recoveryKey: Type.String({ minLength: 1, maxLength: 64 }) },
+  { additionalProperties: false },
+);
+export type AccountRecoveryCreated = Static<typeof AccountRecoveryCreatedSchema>;
+
+/** Joining with a recovery key (design §3.9, P-11). */
+export const AccountRecoveryUseRequestSchema = Type.Object(
+  { recoveryKey: Type.String({ minLength: 1, maxLength: 128 }) },
+  { additionalProperties: false },
+);
+export type AccountRecoveryUseRequest = Static<typeof AccountRecoveryUseRequestSchema>;
+
+/** Finishing the review: which devices to drop, and the key typed again. */
+export const AccountRecoveryConfirmReviewRequestSchema = Type.Object(
+  {
+    remove: Type.Array(Type.String({ minLength: 1, maxLength: 32 }), { maxItems: 1000 }),
+    recoveryKey: Type.String({ minLength: 1, maxLength: 128 }),
+  },
+  { additionalProperties: false },
+);
+export type AccountRecoveryConfirmReviewRequest = Static<
+  typeof AccountRecoveryConfirmReviewRequestSchema
+>;
+
+/** Replacing the key; the key in force makes the change take effect at once. */
+export const AccountRecoveryReplaceRequestSchema = Type.Object(
+  { currentRecoveryKey: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })) },
+  { additionalProperties: false },
+);
+export type AccountRecoveryReplaceRequest = Static<typeof AccountRecoveryReplaceRequestSchema>;
+
+/** The new key, plus when it takes effect: `null` means immediately (design §3.9). */
+export const AccountRecoveryReplacedSchema = Type.Object(
+  {
+    recoveryKey: Type.String({ minLength: 1, maxLength: 64 }),
+    effectiveAt: Type.Union([Type.String({ minLength: 1 }), Type.Null()]),
+  },
+  { additionalProperties: false },
+);
+export type AccountRecoveryReplaced = Static<typeof AccountRecoveryReplacedSchema>;
+
 export const AccountRemoveDeviceRequestSchema = Type.Object(
   { deviceId: Type.String({ minLength: 1, maxLength: 32 }) },
   { additionalProperties: false },

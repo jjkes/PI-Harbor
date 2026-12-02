@@ -9,6 +9,11 @@ import type {
   AccountPairingCancelRequest,
   AccountPairingCreated,
   AccountPairingJoinRequest,
+  AccountRecoveryConfirmReviewRequest,
+  AccountRecoveryCreated,
+  AccountRecoveryReplaceRequest,
+  AccountRecoveryReplaced,
+  AccountRecoveryUseRequest,
   AccountRemoveDeviceRequest,
   AccountSetDeviceLabelRequest,
   AccountSetSharingPolicyRequest,
@@ -980,6 +985,14 @@ export const api = {
     invoke<AccountState>(IPC.invoke.accountPairingAccept, input),
   accountPairingCancel: (input: AccountPairingCancelRequest) =>
     invoke<AccountState>(IPC.invoke.accountPairingCancel, input),
+  /** The only answers that carry a recovery key; the UI shows each one once. */
+  accountRecoveryCreate: () => invoke<AccountRecoveryCreated>(IPC.invoke.accountRecoveryCreate),
+  accountRecoveryUse: (input: AccountRecoveryUseRequest) =>
+    invoke<AccountState>(IPC.invoke.accountRecoveryUse, input),
+  accountRecoveryConfirmReview: (input: AccountRecoveryConfirmReviewRequest) =>
+    invoke<AccountState>(IPC.invoke.accountRecoveryConfirmReview, input),
+  accountRecoveryReplace: (input: AccountRecoveryReplaceRequest) =>
+    invoke<AccountRecoveryReplaced>(IPC.invoke.accountRecoveryReplace, input),
   accountRemoveDevice: (input: AccountRemoveDeviceRequest) =>
     invoke<AccountState>(IPC.invoke.accountRemoveDevice, input),
   /** Clearing a pending device only forgets it locally; the relay view returns. */
