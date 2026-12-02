@@ -1,0 +1,32 @@
+{
+  "source": "Python hashlib/hmac HKDF and HMAC; S is 13-byte big-endian with its high four bits clear.",
+  "secretHex": "0a1b2c3d4e5f60718293a4b5c6",
+  "code": "M6SC-7N75-YR3H-GA9T-9DE6",
+  "pairingId": "PEMbF7Ea3KQ",
+  "macKeyHex": "4d1e7d82adf5a4e8ec8d5dd9d011f1f0ca8cb9f1d750c978267476019fa5fa90",
+  "join": {
+    "purpose": "join",
+    "account": "AAECAwQFBgcICQoLDA0ODw",
+    "pairingId": "PEMbF7Ea3KQ",
+    "descriptor": {
+      "deviceId": "47z33qx1ajh62rkbz1a08vyj4w",
+      "label": "Work Laptop",
+      "platform": "darwin",
+      "signPub": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo",
+      "noisePub": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+      "wrapPub": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+      "createdAt": "2026-12-01T08:00:00.000Z",
+      "hostId": null
+    }
+  },
+  "mac1": "k40veXSV8CawnQXN4ebeRtYEoU7Kb920dcYhW-MQdz4",
+  "accept": {
+    "purpose": "accept",
+    "account": "AAECAwQFBgcICQoLDA0ODw",
+    "pairingId": "PEMbF7Ea3KQ",
+    "newDeviceId": "47z33qx1ajh62rkbz1a08vyj4w",
+    "genesisHash": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+    "headHash": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM"
+  },
+  "mac2": "2UA3Amo0y-9VTVRUulc0LwFQZbhKEBBWh9pDvr32Nx4"
+}

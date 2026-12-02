@@ -1,0 +1,9 @@
+{
+  "source": "Python hashlib SHA-256 and an independent base32 encoder; RFC 8032 TEST 1 public key.",
+  "signPubHex": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+  "deviceId": "47z33qx1ajh62rkbz1a08vyj4w",
+  "fingerprint": "47z3-3qx1-ajh6",
+  "wrapPubHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "recoveryRecipientId": "recovery-cc6wtab6rgsp",
+  "base32Of32Bytes": "000g40r40m30e209185gr38e1w8124gk2gahc5rr34d1p70x3rfg"
+}

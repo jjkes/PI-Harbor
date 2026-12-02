@@ -1,0 +1,686 @@
+import type { LedgerHead, LoginDevice, LoginRequest } from "@pi-harbor/shared/relay";
+import type { CryptoProvider, WebSocketFactory } from "../protocol/crypto.js";
+import type { TrustState } from "../protocol/ledger-fold.js";
+import { RelayAccountClient } from "./client.js";
+import { AccountStateError, isRelayError, RELAY_CLIENT_ERROR_CODES, RelayError } from "./errors.js";
+import {
+  createDeviceIdentity,
+  type DeviceIdentity,
+  descriptorOf,
+  fromStoredIdentity,
+  loginDevice,
+  normalizeDeviceLabel,
+  toStoredIdentity,
+  withLabel,
+} from "./identity.js";
+import { accountLedgerStorage, LedgerClient } from "./ledger.js";
+import type { SigningPort } from "./ports.js";
+import {
+  type AccountDocument,
+  type AccountDocuments,
+  AccountDocuments as AccountDocumentsImpl,
+  type AccountStorePort,
+  type SecretProtector,
+  SerialQueue,
+} from "./store.js";
+import { type AccessTokenEvent, TokenManager } from "./tokens.js";
+import { type FetchLike, RelayTransport } from "./transport.js";
+import { DeviceLink, type DevicePresence, type LinkTimerPort, systemTimers } from "./link.js";
+import {
+  type ConnectionPathPort,
+  ConnectionPathSelector,
+  type DirectChannel,
+  type P2pDialer,
+} from "./path.js";
+
+/** The seven states of detailed design §3.13. */
+export const ACCOUNT_STATES = [
+  "signedOut",
+  "genesisPending",
+  "pendingPairing",
+  "trusted",
+  "recoveryReview",
+  "disabled",
+  "removed",
+] as const;
+export type AccountState = (typeof ACCOUNT_STATES)[number];
+
+/** Why the account is `disabled`; the UI maps each to copy (design §7.7). */
+export type DisabledReason = "genesis_changed" | "ledger_invalid" | "ledger_fork";
+
+/** A trusted device that is a Host, offered to the consumer connector (§3.13). */
+export interface HostCandidate {
+  readonly deviceId: string;
+  readonly hostId: string;
+  readonly label: string;
+  /**
+   * What the relay last reported through the device link (detailed design
+   * §2.8). `false` before the first `presence.changed`, and after a disconnect
+   * clears the table: absence of a report is never read as “online”.
+   */
+  readonly online: boolean;
+}
+
+/**
+ * What Main may render. `state` is the state machine; the rest is either
+ * persisted account data or the folded trust chain. `trust` is Main-only and
+ * never reaches the renderer (design §3.13).
+ */
+export interface AccountSnapshot {
+  readonly state: AccountState;
+  readonly disabledReason: DisabledReason | null;
+  readonly accountId: string | null;
+  readonly email: string | null;
+  readonly deviceId: string | null;
+  readonly deviceLabel: string | null;
+  readonly platform: string | null;
+  readonly hostId: string | null;
+  readonly genesisHash: string | null;
+  readonly head: LedgerHead | null;
+  readonly secretProtection: "os" | "fallback";
+  readonly trust: TrustState | null;
+  readonly hosts: readonly HostCandidate[];
+}
+
+export interface SignInInput {
+  email: string;
+  password: string;
+  setupCode?: string;
+}
+
+export interface CompleteGenesisInput {
+  includeRecovery: boolean;
+}
+
+export interface ChangePasswordInput {
+  current: string;
+  next: string;
+}
+
+export interface AccountServiceOptions {
+  /** Relay origin from build configuration; there is no `setRelayUrl` (§3.13). */
+  relayOrigin: string;
+  store: AccountStorePort;
+  protector: SecretProtector;
+  crypto: CryptoProvider;
+  signing: SigningPort;
+  platform: string;
+  hostId?: string | null;
+  /** Default label for a fresh device identity. */
+  deviceLabel?: string;
+  fetch?: FetchLike;
+  now?: () => number;
+  /**
+   * Opens the device long connection (§3.10). Absent disables the link, so a
+   * service without a WebSocket implementation behaves exactly as before: no
+   * presence, no routes, no connection paths.
+   */
+  sockets?: WebSocketFactory;
+  /** Timers for the link and the path selector; defaults to the platform timers. */
+  timers?: LinkTimerPort;
+  /** Jitter source for the link's backoff. Defaults to `Math.random`. */
+  random?: () => number;
+  /** Whether this device is sharing; reported through `presence.set`. */
+  sharing?: () => boolean;
+  /** The assisted-connection layer (§2.8 addendum). */
+  paths?: {
+    dialer?: P2pDialer;
+    /** Takes a direct channel for an outbound route; without it the relay is used. */
+    onDirect?: (route: { routeId: string; deviceId: string }, channel: DirectChannel) => void;
+    /** Takes a direct channel the peer opened to us. */
+    onInboundChannel?: (channel: DirectChannel) => void;
+  };
+  /** Diagnostics for the link: socket errors, malformed frames, failed pulls. */
+  log?: (message: string) => void;
+}
+
+export type Unsubscribe = () => void;
+
+/**
+ * The account client facade and its state machine (detailed design §3.13).
+ *
+ * Every mutation runs through one queue, and anything that is persisted is
+ * written before `onChange` fires, so a listener never observes state that a
+ * restart would contradict.
+ *
+ * The device link (§3.10) is owned here: it starts once tokens exist, stops on
+ * sign-out and dispose, and feeds presence and route events back into
+ * `onChange`. Out of scope here, and deliberately absent: pairing mailboxes
+ * (§3.8), recovery keys (§3.9), the end-to-end channel (§3.11), connectors
+ * (§3.12) and vault keys (§6). The state `recoveryReview` exists so a later
+ * implementation can enter it without changing the shape Main consumes.
+ */
+export class DefaultAccountService {
+  private readonly options: AccountServiceOptions;
+  private readonly clock: () => number;
+  private readonly documents: AccountDocuments;
+  private readonly transport: RelayTransport;
+  private readonly client: RelayAccountClient;
+  private readonly tokens: TokenManager;
+  private readonly queue = new SerialQueue();
+  private readonly timers: LinkTimerPort;
+  private readonly connectionPathSelector: ConnectionPathSelector;
+  private readonly changeListeners = new Set<(snapshot: AccountSnapshot) => void>();
+  private readonly tokenListeners = new Set<(event: AccessTokenEvent) => void>();
+  private identity: DeviceIdentity | null = null;
+  private ledgerClient: LedgerClient | null = null;
+  private link: DeviceLink | null = null;
+  /** The ledger pull the link asked for, while it is running. */
+  private pullInFlight: Promise<void> | null = null;
+  private state: AccountState = "signedOut";
+  private disabledReason: DisabledReason | null = null;
+  private loaded = false;
+  private disposed = false;
+
+  constructor(options: AccountServiceOptions) {
+    this.options = options;
+    this.clock = options.now ?? (() => Date.now());
+    this.documents = new AccountDocumentsImpl(options.store, {
+      relayOrigin: options.relayOrigin,
+      now: this.clock,
+    });
+    let tokens: TokenManager | null = null;
+    this.transport = new RelayTransport({
+      relayOrigin: options.relayOrigin,
+      fetch: options.fetch ?? ((input, init) => globalThis.fetch(input, init)),
+      accessToken: () => tokens?.currentAccessToken() ?? null,
+      onUnauthorized: () => tokens?.refreshAfterUnauthorized() ?? Promise.resolve(null),
+    });
+    this.client = new RelayAccountClient(this.transport);
+    tokens = new TokenManager({
+      documents: this.documents,
+      protector: options.protector,
+      refreshWith: (refreshToken) => this.client.refresh(refreshToken),
+      now: this.clock,
+      onAccessToken: (event) => {
+        for (const listener of [...this.tokenListeners]) listener(event);
+      },
+      onSignedOut: () => this.endSession(),
+    });
+    this.tokens = tokens;
+    this.timers = options.timers ?? systemTimers();
+    this.connectionPathSelector = new ConnectionPathSelector({
+      send: (frame) => this.link?.send(frame) ?? false,
+      timers: this.timers,
+      ...(options.paths?.dialer === undefined ? {} : { dialer: options.paths.dialer }),
+      ...(options.paths?.onDirect === undefined ? {} : { onDirect: options.paths.onDirect }),
+      ...(options.paths?.onInboundChannel === undefined
+        ? {}
+        : { onInboundChannel: options.paths.onInboundChannel }),
+    });
+  }
+
+  /** Self-check, load, refresh, pull. Safe to call more than once. */
+  async start(): Promise<void> {
+    await this.queue.run(async () => {
+      this.assertUsable();
+      const document = await this.loadDocument();
+      this.loaded = true;
+      if (document === null) {
+        this.setState("signedOut");
+        return;
+      }
+      if (document.identity !== null) this.identity = fromStoredIdentity(document.identity);
+      if (document.identity === null || document.tokens === null) {
+        this.setState("signedOut");
+        return;
+      }
+      await this.tokens.hydrate();
+      try {
+        await this.tokens.ensureFresh();
+      } catch (error) {
+        if (this.failToSignedOut(error)) return;
+        throw error;
+      }
+      await this.refreshChain();
+      this.ensureLink();
+    });
+  }
+
+  /**
+   * How each device is reached right now (detailed design §2.8). Main reads it
+   * when it renders a device row; the map only ever contains devices this
+   * process holds an open route to.
+   */
+  get connectionPaths(): ConnectionPathPort {
+    return this.connectionPathSelector;
+  }
+
+  /** Drop listeners, the link and in-memory keys. The persisted session is unaffected. */
+  async dispose(): Promise<void> {
+    this.disposed = true;
+    this.stopLink();
+    this.connectionPathSelector.dispose();
+    this.changeListeners.clear();
+    this.tokenListeners.clear();
+    this.ledgerClient = null;
+    this.tokens.forget();
+    this.zeroIdentity();
+  }
+
+  getSnapshot(): AccountSnapshot {
+    const document = this.documents.current();
+    const trust = this.ledgerClient?.state() ?? null;
+    const identity = this.identity;
+    return {
+      state: this.state,
+      disabledReason: this.disabledReason,
+      accountId: document?.accountId ?? null,
+      email: document?.email ?? null,
+      deviceId: identity?.deviceId ?? document?.identity?.deviceId ?? null,
+      deviceLabel: identity?.label ?? document?.identity?.label ?? null,
+      platform: identity?.platform ?? document?.identity?.platform ?? null,
+      hostId: identity?.hostId ?? document?.identity?.hostId ?? null,
+      genesisHash: this.ledgerClient?.genesisHashPinned() ?? document?.genesisHash ?? null,
+      head: trust === null ? null : { seq: trust.headSeq, headHash: trust.headHash },
+      secretProtection: this.options.protector.protection,
+      trust,
+      hosts: hostCandidates(trust, identity?.deviceId ?? null, this.presence()),
+    };
+  }
+
+  onChange(listener: (snapshot: AccountSnapshot) => void): Unsubscribe {
+    this.changeListeners.add(listener);
+    return () => this.changeListeners.delete(listener);
+  }
+
+  onAccessToken(listener: (event: AccessTokenEvent) => void): Unsubscribe {
+    this.tokenListeners.add(listener);
+    return () => this.tokenListeners.delete(listener);
+  }
+
+  /**
+   * `POST /v1/auth/challenge` then `/login`. The resulting state is decided by
+   * the chain: empty with a setup code is `genesisPending`, self absent is
+   * `pendingPairing`, self present is `trusted`, self removed is `removed`.
+   */
+  async signIn(input: SignInInput): Promise<void> {
+    await this.queue.run(async () => {
+      this.assertUsable();
+      await this.loadDocument();
+      const identity = await this.ensureIdentity();
+      const challenge = await this.client.challenge();
+      const device: LoginDevice = loginDevice(identity, this.options.signing, {
+        relayOrigin: this.options.relayOrigin,
+        challenge: challenge.challenge,
+      });
+      const request: LoginRequest = {
+        email: input.email,
+        password: input.password,
+        ...(input.setupCode === undefined || input.setupCode.length === 0 ? {} : { setupCode: input.setupCode }),
+        device,
+      };
+      const response = await this.client.login(request);
+      await this.documents.update((document) => ({
+        ...document,
+        accountId: response.account.accountId,
+        email: input.email,
+      }));
+      await this.tokens.adopt(response);
+      this.ledgerClient = this.createLedger(identity);
+      await this.refreshChain();
+      this.ensureLink();
+    });
+  }
+
+  /**
+   * Write the genesis entry, pin its hash and become `trusted`. Only valid in
+   * `genesisPending`.
+   */
+  async completeGenesis(input: CompleteGenesisInput): Promise<void> {
+    await this.queue.run(async () => {
+      this.assertUsable();
+      if (this.state !== "genesisPending") throw new AccountStateError("completeGenesis", this.state);
+      if (input.includeRecovery) {
+        throw new RelayError({
+          code: RELAY_CLIENT_ERROR_CODES.unsupported,
+          message: "recovery keys are not part of the account client yet",
+        });
+      }
+      const identity = this.requireIdentity();
+      const ledger = this.requireLedger();
+      const result = await ledger.append(ledger.buildGenesis(descriptorOf(identity)));
+      await this.documents.update((document) => ({ ...document, genesisHash: result.entryHash }));
+      this.setState("trusted");
+    });
+  }
+
+  /** Revoke this device's token family and clear the tokens; keep the identity. */
+  async signOut(): Promise<void> {
+    await this.queue.run(async () => {
+      this.assertUsable();
+      const hadSession =
+        this.tokens.currentAccessToken() !== null || this.tokens.refreshExpiresAt() !== null;
+      if (hadSession) {
+        try {
+          await this.client.logout();
+        } catch (error) {
+          // The session is going away either way; a rejected or unreachable
+          // logout must not leave the user signed in locally.
+          if (!isRelayError(error)) throw error;
+        }
+      }
+      this.stopLink();
+      await this.tokens.clear();
+      if (this.state === "disabled") await this.discardTrust();
+      this.ledgerClient = null;
+      this.setState("signedOut");
+    });
+  }
+
+  async changePassword(input: ChangePasswordInput): Promise<void> {
+    await this.queue.run(async () => {
+      this.assertUsable();
+      if (this.state !== "trusted") throw new AccountStateError("changePassword", this.state);
+      await this.client.changePassword({ oldPassword: input.current, newPassword: input.next });
+    });
+  }
+
+  /** Rename this device through `device.update`; only the device may rename itself. */
+  async setDeviceLabel(label: string): Promise<void> {
+    await this.queue.run(async () => {
+      this.assertUsable();
+      const identity = this.requireIdentity();
+      if (this.state !== "trusted") throw new AccountStateError("setDeviceLabel", this.state);
+      const normalized = normalizeDeviceLabel(label);
+      const ledger = this.requireLedger();
+      await ledger.append(ledger.buildSelfLabel(normalized));
+      const renamed = withLabel(identity, normalized);
+      this.identity = renamed;
+      await this.documents.update((document) => ({ ...document, identity: toStoredIdentity(renamed) }));
+      this.emit();
+    });
+  }
+
+  /** Append `device.remove`; removing this device leaves the account `removed`. */
+  async removeDevice(deviceId: string): Promise<void> {
+    await this.queue.run(async () => {
+      this.assertUsable();
+      if (this.state !== "trusted") throw new AccountStateError("removeDevice", this.state);
+      const ledger = this.requireLedger();
+      await ledger.append(ledger.buildDeviceRemove(deviceId, "user"));
+      const removedSelf = deviceId === this.requireIdentity().deviceId;
+      if (removedSelf) this.stopLink();
+      this.setState(removedSelf ? "removed" : "trusted");
+    });
+  }
+
+  /** `DELETE /v1/devices/{deviceId}`: clear a `pending` device row (design §2.4). */
+  async clearPendingDevice(deviceId: string): Promise<void> {
+    await this.queue.run(async () => {
+      this.assertUsable();
+      if (this.state !== "trusted") throw new AccountStateError("clearPendingDevice", this.state);
+      await this.client.deleteDevice(deviceId);
+    });
+  }
+
+  /** The folded trust state, or `null` before genesis. */
+  trust(): TrustState | null {
+    return this.ledgerClient?.state() ?? null;
+  }
+
+  /** The pinned genesis hash, once this device has one. */
+  genesisHash(): string | null {
+    return this.ledgerClient?.genesisHashPinned() ?? this.documents.current()?.genesisHash ?? null;
+  }
+
+  /**
+   * Start the device link once there is a token to present (§3.10). The link is
+   * additive: without an injected socket factory the service never opens one,
+   * so nothing earlier changes.
+   */
+  private ensureLink(): void {
+    if (this.disposed || this.link !== null) return;
+    // A device the relay blocked is never connected again, even after a restart
+    // of the service: only a fresh sign-in can clear `removed`.
+    if (this.state === "removed") return;
+    const sockets = this.options.sockets;
+    if (sockets === undefined) return;
+    const identity = this.identity;
+    if (identity === null) return;
+    // Without an access token there is nothing to present in `link.hello`; the
+    // next sign-in calls this again.
+    if (this.tokens.currentAccessToken() === null) return;
+    const link = new DeviceLink({
+      relayOrigin: this.options.relayOrigin,
+      deviceId: identity.deviceId,
+      signSeed: identity.signSeed,
+      signing: this.options.signing,
+      accessToken: () => this.tokens.currentAccessToken(),
+      sockets,
+      timers: this.timers,
+      assist: this.connectionPathSelector,
+      pullLedger: () => this.pullChainFromLink(),
+      presence: () => ({
+        sharing: this.options.sharing?.() ?? false,
+        // The link is stopped on sign-out, so this is only ever `true` in the
+        // window between the tokens clearing and `stopLink` running.
+        signedOut: this.tokens.currentAccessToken() === null,
+      }),
+      onPresenceChanged: () => this.emit(),
+      onRoute: () => this.emit(),
+      onStateChange: () => this.emit(),
+      onLedgerAcked: () => this.emit(),
+      onPairingEvent: () => this.emit(),
+      onBlocked: () => this.onDeviceBlocked(),
+      ...(this.options.log === undefined ? {} : { log: this.options.log }),
+      ...(this.options.random === undefined ? {} : { random: this.options.random }),
+    });
+    this.link = link;
+    link.start();
+  }
+
+  /**
+   * A ledger pull that the link asked for. Single-flight, because
+   * `ledger.updated` can arrive twice while a pull is still running, and two
+   * concurrent folds on one `LedgerClient` would interleave its state.
+   */
+  private pullChainFromLink(): Promise<void> {
+    const inFlight = this.pullInFlight;
+    if (inFlight !== null) return inFlight;
+    const started = this.refreshChain().finally(() => {
+      if (this.pullInFlight === started) this.pullInFlight = null;
+    });
+    this.pullInFlight = started;
+    return started;
+  }
+
+  /** Close the link; the routes it carried are gone, so no path may survive. */
+  private stopLink(): void {
+    const link = this.link;
+    this.link = null;
+    link?.stop();
+    this.connectionPathSelector.reset();
+  }
+
+  /** `DEVICE_BLOCKED` is terminal: the relay removed this device (§3.10). */
+  private onDeviceBlocked(): void {
+    this.stopLink();
+    if (this.state === "removed") return;
+    this.setState("removed");
+  }
+
+  /** Presence the link reports for the other devices; empty without a link. */
+  private presence(): ReadonlyMap<string, DevicePresence> {
+    return this.link?.presence() ?? EMPTY_PRESENCE;
+  }
+
+  private async loadDocument(): Promise<AccountDocument | null> {
+    if (this.loaded) return this.documents.current();
+    const document = await this.documents.load();
+    this.loaded = true;
+    return document;
+  }
+
+  /** The identity, created and persisted on first use (before any login). */
+  private async ensureIdentity(): Promise<DeviceIdentity> {
+    if (this.identity !== null) return this.identity;
+    const document = await this.loadDocument();
+    if (document?.identity !== null && document?.identity !== undefined) {
+      this.identity = fromStoredIdentity(document.identity);
+      return this.identity;
+    }
+    const created = createDeviceIdentity({
+      crypto: this.options.crypto,
+      platform: this.options.platform,
+      label: this.options.deviceLabel ?? this.options.platform,
+      hostId: this.options.hostId ?? null,
+      now: this.clock,
+    });
+    await this.documents.update((document) => ({ ...document, identity: toStoredIdentity(created) }));
+    this.identity = created;
+    return created;
+  }
+
+  private createLedger(identity: DeviceIdentity): LedgerClient {
+    return new LedgerClient({
+      client: this.client,
+      identity,
+      signing: this.options.signing,
+      storage: accountLedgerStorage(this.documents),
+      accountId: () => this.documents.current()?.accountId ?? null,
+      now: this.clock,
+    });
+  }
+
+  /**
+   * Reload the local copy, pull what is missing, persist the head and decide
+   * the state. A broken chain disables the account instead of being repaired.
+   */
+  private async refreshChain(): Promise<void> {
+    const identity = this.requireIdentity();
+    const ledger = this.ledgerClient ?? this.createLedger(identity);
+    this.ledgerClient = ledger;
+    try {
+      await ledger.load();
+      await ledger.pull();
+    } catch (error) {
+      if (this.failToDisabled(error)) return;
+      throw error;
+    }
+    // A pull that the link asked for can finish after sign-out; it must not
+    // resurrect the session it was started for.
+    if (this.tokens.currentAccessToken() === null) {
+      this.ledgerClient = null;
+      return;
+    }
+    this.setState(this.decideState(ledger.state()));
+  }
+
+  private decideState(trust: TrustState | null): AccountState {
+    const deviceId = this.requireIdentity().deviceId;
+    if (trust === null) return "genesisPending";
+    if (trust.devices.has(deviceId)) return "trusted";
+    if (trust.everSeen.has(deviceId)) return "removed";
+    return "pendingPairing";
+  }
+
+  /** Map a ledger failure to `disabled`; false when the error is not ours. */
+  private failToDisabled(error: unknown): boolean {
+    if (!isRelayError(error)) return false;
+    if (error.code === "LEDGER_FORK") {
+      this.setState("disabled", "ledger_fork");
+      return true;
+    }
+    if (error.code === "LEDGER_INVALID" || error.code === "LEDGER_UNSIGNED_SELF") {
+      this.setState("disabled", error.reason === "genesis_mismatch" ? "genesis_changed" : "ledger_invalid");
+      return true;
+    }
+    return false;
+  }
+
+  private failToSignedOut(error: unknown): boolean {
+    if (!isRelayError(error)) return false;
+    if (error.code === "RELAY_AUTH_REQUIRED" || error.httpStatus === 401) {
+      this.endSession();
+      return true;
+    }
+    return false;
+  }
+
+  /** The session ended on the relay side; keep the identity and the local chain. */
+  private endSession(): void {
+    if (this.state === "signedOut") return;
+    this.stopLink();
+    this.ledgerClient = null;
+    this.setState("signedOut");
+  }
+
+  /** P-21: after a genesis mismatch, forget the old chain so a re-login re-decides. */
+  private async discardTrust(): Promise<void> {
+    await this.documents.update((document) => ({
+      ...document,
+      genesisHash: null,
+      head: null,
+      records: [],
+      ownSigned: [],
+    }));
+  }
+
+  private requireIdentity(): DeviceIdentity {
+    if (this.identity === null) throw new RelayError({ code: "RELAY_AUTH_REQUIRED", message: "not signed in" });
+    return this.identity;
+  }
+
+  private requireLedger(): LedgerClient {
+    if (this.ledgerClient === null) {
+      this.ledgerClient = this.createLedger(this.requireIdentity());
+    }
+    return this.ledgerClient;
+  }
+
+  private assertUsable(): void {
+    if (this.disposed) throw new AccountStateError("use after dispose", this.state);
+  }
+
+  private setState(state: AccountState, reason: DisabledReason | null = null): void {
+    this.state = state;
+    this.disabledReason = reason;
+    this.emit();
+  }
+
+  private emit(): void {
+    const snapshot = this.getSnapshot();
+    for (const listener of [...this.changeListeners]) listener(snapshot);
+  }
+
+  private zeroIdentity(): void {
+    const identity = this.identity;
+    if (identity === null) return;
+    identity.signSeed.fill(0);
+    identity.noiseSecret.fill(0);
+    identity.wrapSecret.fill(0);
+    this.identity = null;
+  }
+}
+
+/**
+ * Presence the service hands to `hosts`. Shared and empty, so a service with no
+ * link allocates nothing and reports every Host as offline.
+ */
+const EMPTY_PRESENCE: ReadonlyMap<string, DevicePresence> = new Map();
+
+/**
+ * The Hosts in the folded chain, with the presence the link reported. `online`
+ * is `false` for a device the relay never mentioned, and for all of them while
+ * there is no link.
+ */
+function hostCandidates(
+  trust: TrustState | null,
+  selfDeviceId: string | null,
+  presence: ReadonlyMap<string, DevicePresence>,
+): HostCandidate[] {
+  if (trust === null) return [];
+  const hosts: HostCandidate[] = [];
+  for (const [deviceId, device] of trust.devices) {
+    const hostId = device.descriptor.hostId;
+    if (hostId === null || deviceId === selfDeviceId) continue;
+    hosts.push({
+      deviceId,
+      hostId,
+      label: device.descriptor.label,
+      online: presence.get(deviceId)?.online ?? false,
+    });
+  }
+  return hosts;
+}

@@ -1,0 +1,40 @@
+{
+  "name": "@pi-harbor/relay-client",
+  "version": "0.3.3",
+  "private": true,
+  "type": "module",
+  "description": "Account relay client. ./protocol is the pure protocol core (canonical JSON, strict Ed25519, signing content, ledger fold, pairing codes); ./account is the HTTP account client and its state machine; ./node wires Node crypto, the file store and the file secret protector",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./protocol": {
+      "types": "./dist/protocol/index.d.ts",
+      "import": "./dist/protocol/index.js"
+    },
+    "./account": {
+      "types": "./dist/account/index.d.ts",
+      "import": "./dist/account/index.js"
+    },
+    "./node": {
+      "types": "./dist/node.d.ts",
+      "import": "./dist/node.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "clean": "node -e \"fs.rmSync('dist',{recursive:true,force:true})\""
+  },
+  "dependencies": {
+    "@pi-harbor/shared": "workspace:*",
+    "typebox": "^1.3.13"
+  },
+  "devDependencies": {
+    "@types/node": "^24.13.3",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.11"
+  }
+}

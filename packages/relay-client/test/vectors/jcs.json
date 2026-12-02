@@ -1,0 +1,88 @@
+{
+  "source": "Expected text computed with Python 3's JSON encoder and explicit UTF-16 code-unit key ordering; scope is the restricted JCS profile in detailed design §3.2.",
+  "cases": [
+    {
+      "input": null,
+      "expected": "null"
+    },
+    {
+      "input": true,
+      "expected": "true"
+    },
+    {
+      "input": false,
+      "expected": "false"
+    },
+    {
+      "input": 0,
+      "expected": "0"
+    },
+    {
+      "input": -42,
+      "expected": "-42"
+    },
+    {
+      "input": 9007199254740991,
+      "expected": "9007199254740991"
+    },
+    {
+      "input": "",
+      "expected": "\"\""
+    },
+    {
+      "input": "hello",
+      "expected": "\"hello\""
+    },
+    {
+      "input": "中\n\u0001",
+      "expected": "\"中\\n\\u0001\""
+    },
+    {
+      "input": "😀",
+      "expected": "\"😀\""
+    },
+    {
+      "input": [
+        1,
+        "x",
+        null,
+        true
+      ],
+      "expected": "[1,\"x\",null,true]"
+    },
+    {
+      "input": {
+        "b": 1,
+        "a": 2
+      },
+      "expected": "{\"a\":2,\"b\":1}"
+    },
+    {
+      "input": {
+        "z": 0,
+        "a": [
+          true,
+          null
+        ],
+        "nested": {
+          "b": "x",
+          "a": "y"
+        }
+      },
+      "expected": "{\"a\":[true,null],\"nested\":{\"a\":\"y\",\"b\":\"x\"},\"z\":0}"
+    },
+    {
+      "input": {
+        "": 1,
+        "😀": 2
+      },
+      "expected": "{\"😀\":2,\"\":1}"
+    },
+    {
+      "input": {
+        "quote\"\\\b\f\n\r\t": "control\u0000\u001f"
+      },
+      "expected": "{\"quote\\\"\\\\\\b\\f\\n\\r\\t\":\"control\\u0000\\u001f\"}"
+    }
+  ]
+}
