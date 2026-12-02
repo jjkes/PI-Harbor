@@ -1525,6 +1525,30 @@ pub fn session_permission_mode(db: &Database, id: &str) -> Result<Option<String>
         .optional()?)
 }
 
+/// Persist the permission ceiling a remote turn must not exceed. The column is
+/// nullable; a missing row means the turn no longer exists, which callers
+/// treat as a failed admission rather than a wider mode.
+pub fn set_turn_permission_ceiling(db: &Database, turn_id: &str, mode: &str) -> Result<bool> {
+    if !is_valid_permission_mode(mode) || mode == "inherit" {
+        return Err(anyhow!("invalid permission ceiling: {mode}"));
+    }
+    Ok(db
+        .conn()
+        .prepare_cached("UPDATE turns SET permission_ceiling = ?1 WHERE id = ?2")?
+        .execute(params![mode, turn_id])?
+        > 0)
+}
+
+/// The persisted ceiling for one turn, or None for a local/legacy turn.
+pub fn turn_permission_ceiling(db: &Database, turn_id: &str) -> Result<Option<String>> {
+    Ok(db
+        .conn()
+        .prepare_cached("SELECT permission_ceiling FROM turns WHERE id = ?1")?
+        .query_row(params![turn_id], |row| row.get::<_, Option<String>>(0))
+        .optional()?
+        .flatten())
+}
+
 /// Resolve the durable operating mode for authorization. Unknown sessions
 /// return None so callers can fail closed instead of trusting sidecar input.
 pub fn session_mode(db: &Database, id: &str) -> Result<Option<String>> {

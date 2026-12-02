@@ -4,6 +4,62 @@ use uuid::Uuid;
 
 use crate::db::{ms_to_ts, now_ms};
 
+/// The three permission modes, ordered from strictest to widest. The
+/// declaration order is the comparison order: `Ask < AcceptEdits < Auto`.
+///
+/// A turn can carry a ceiling (a remote turn's effective mode). Every tool
+/// admission then uses the strictest of the session/global mode, the caller's
+/// scope, and that ceiling, so no later widening can raise a running turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum PermissionMode {
+    Ask,
+    AcceptEdits,
+    Auto,
+}
+
+impl PermissionMode {
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        match value {
+            "ask" => Some(Self::Ask),
+            "accept-edits" => Some(Self::AcceptEdits),
+            "auto" => Some(Self::Auto),
+            _ => None,
+        }
+    }
+
+    /// Unknown strings fail closed: an unexpected persisted mode never
+    /// becomes a broader permission mode.
+    pub(crate) fn parse_or_ask(value: &str) -> Self {
+        Self::parse(value).unwrap_or(Self::Ask)
+    }
+
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::AcceptEdits => "accept-edits",
+            Self::Auto => "auto",
+        }
+    }
+}
+
+/// The strictest mode in a set; an empty set is `Ask`.
+pub(crate) fn strictest(modes: impl IntoIterator<Item = PermissionMode>) -> PermissionMode {
+    modes.into_iter().min().unwrap_or(PermissionMode::Ask)
+}
+
+/// Collapse a resolved base mode and an optional per-turn ceiling. An
+/// unparsable ceiling fails closed to `Ask`; an absent ceiling leaves the
+/// base mode untouched.
+pub(crate) fn resolve_effective_mode(base: &str, ceiling: Option<&str>) -> String {
+    let base = PermissionMode::parse_or_ask(base);
+    match ceiling {
+        None => base.as_str().to_string(),
+        Some(value) => strictest([base, PermissionMode::parse_or_ask(value)])
+            .as_str()
+            .to_string(),
+    }
+}
+
 /// Longest string leaf kept in a permission request's args preview. Full args
 /// (e.g. a Write's whole file content) would otherwise cross every stdio/IPC
 /// hop and stall the renderer right as the dialog opens.
@@ -427,6 +483,40 @@ mod tests {
 
     fn no_grants() -> HashMap<String, Vec<String>> {
         HashMap::new()
+    }
+
+    #[test]
+    fn permission_modes_order_from_strictest_to_widest() {
+        assert!(PermissionMode::Ask < PermissionMode::AcceptEdits);
+        assert!(PermissionMode::AcceptEdits < PermissionMode::Auto);
+        assert_eq!(strictest([]), PermissionMode::Ask);
+        assert_eq!(
+            strictest([
+                PermissionMode::Auto,
+                PermissionMode::Ask,
+                PermissionMode::AcceptEdits,
+            ]),
+            PermissionMode::Ask
+        );
+        assert_eq!(
+            PermissionMode::parse("accept-edits"),
+            Some(PermissionMode::AcceptEdits)
+        );
+        assert_eq!(PermissionMode::parse("inherit"), None);
+    }
+
+    #[test]
+    fn resolve_effective_mode_never_widens_and_fails_closed() {
+        assert_eq!(resolve_effective_mode("auto", None), "auto");
+        assert_eq!(resolve_effective_mode("auto", Some("ask")), "ask");
+        assert_eq!(resolve_effective_mode("ask", Some("auto")), "ask");
+        assert_eq!(
+            resolve_effective_mode("accept-edits", Some("auto")),
+            "accept-edits"
+        );
+        // An unexpected ceiling string must never mean "auto".
+        assert_eq!(resolve_effective_mode("auto", Some("nonsense")), "ask");
+        assert_eq!(resolve_effective_mode("nonsense", None), "ask");
     }
 
     #[test]

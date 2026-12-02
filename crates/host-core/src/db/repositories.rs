@@ -231,6 +231,9 @@ impl Database {
             30 => {
                 super::session_progress_migration::migrate(&conn, path)?;
             }
+            31 => {
+                super::turn_permission_ceiling_migration::migrate(&conn, path)?;
+            }
             legacy @ 1..=6 => {
                 let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
                 drop(conn);
@@ -309,6 +312,10 @@ impl Database {
         }
         if migrated_version == 30 {
             super::session_progress_migration::migrate(&conn, path)?;
+            migrated_version = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        }
+        if migrated_version == 31 {
+            super::turn_permission_ceiling_migration::migrate(&conn, path)?;
         }
         // Ownership decides what boot maintenance may settle: a second
         // host-core over the same directory must not close live work that the

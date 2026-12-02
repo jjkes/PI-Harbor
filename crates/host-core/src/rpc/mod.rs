@@ -3719,6 +3719,28 @@ async fn handle_request(
                 .get("sessionId")
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| rpc_err(1002, "sessionId required", "INVALID_PARAMS"))?;
+            let permission_ceiling = match params.get("permissionCeiling") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(value)) => Some(
+                    crate::permissions::PermissionMode::parse(value)
+                        .ok_or_else(|| {
+                            rpc_err(
+                                1002,
+                                "permissionCeiling must be ask, accept-edits, or auto",
+                                "INVALID_PARAMS",
+                            )
+                        })?
+                        .as_str()
+                        .to_string(),
+                ),
+                Some(_) => {
+                    return Err(rpc_err(
+                        1002,
+                        "permissionCeiling must be a string",
+                        "INVALID_PARAMS",
+                    ))
+                }
+            };
             let st = state.lock().await;
             let provider = params.get("providerId").and_then(Value::as_str);
             let model = params.get("modelId").and_then(Value::as_str);
@@ -3729,6 +3751,14 @@ async fn handle_request(
                 None => sessions::begin_turn(&st.db, session_id, provider, model),
             }
             .map_err(session_collaboration_rpc_err)?;
+            // The ceiling belongs to this turn, not to the session: a remote
+            // turn keeps its admission mode even if the session is widened
+            // while it runs. It is persisted so a host-core restart while the
+            // sidecar keeps running cannot forget it.
+            if let Some(ceiling) = permission_ceiling {
+                sessions::set_turn_permission_ceiling(&st.db, &turn_id, &ceiling)
+                    .map_err(|error| rpc_err(1000, error.to_string(), "INTERNAL"))?;
+            }
             Ok(json!({ "turnId": turn_id }))
         }
         "session.recordUsage" => {
@@ -3774,6 +3804,8 @@ async fn handle_request(
                     .unwrap_or(false),
             )
             .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?;
+            // The column is intentionally kept; the turn id is never reused,
+            // and retaining it makes a postmortem readable.
             let mut response = json!({ "ok": result.updated });
             if let Some(notification) = result.notification {
                 response["notification"] = json!(notification);
@@ -4587,6 +4619,19 @@ async fn handle_request(
                         }
                         _ => effective_pm,
                     };
+                    // A per-turn ceiling narrows tool admission below both the
+                    // session mode and a subagent's scope. It is read from the
+                    // durable turn so a host-core restart cannot drop it. An
+                    // absent ceiling leaves local turns exactly as before.
+                    let turn_ceiling = match p.turn_id.as_deref() {
+                        Some(turn_id) => sessions::turn_permission_ceiling(&st.db, turn_id)
+                            .map_err(|error| rpc_err(1000, error.to_string(), "INTERNAL"))?,
+                        None => None,
+                    };
+                    let effective_pm = crate::permissions::resolve_effective_mode(
+                        &effective_pm,
+                        turn_ceiling.as_deref(),
+                    );
                     // Resolve the tool root from the persisted session instead of
                     // the mutable global workspace. This keeps background turns
                     // isolated when the renderer switches between project tabs.
@@ -4642,8 +4687,15 @@ async fn handle_request(
                     // skip the prompt only while those roots remain valid.
                     // Execution revalidates visualization roots and runs the
                     // symlink-aware path resolver; root identity is not cached.
-                    // A contract mode's hard deny is never bypassed.
+                    // A contract mode's hard deny is never bypassed, and a
+                    // remote `ask` ceiling keeps its approval card even here.
+                    let ceiling_requires_approval =
+                        turn_ceiling.as_deref().is_some_and(|ceiling| {
+                            crate::permissions::PermissionMode::parse_or_ask(ceiling)
+                                == crate::permissions::PermissionMode::Ask
+                        });
                     if auto.is_none()
+                        && !ceiling_requires_approval
                         && contained_write_auto_allowed(
                             remote_workspace.is_some(),
                             &durable_mode,
@@ -5325,6 +5377,15 @@ async fn handle_request(
                         })
                 })
                 .unwrap_or_else(|| "ask".into());
+            // Optional turn-scoped ceiling for callers that evaluate a tool
+            // decision ahead of execution. The execution gate repeats this.
+            let turn_ceiling = match params.get("turnId").and_then(Value::as_str) {
+                Some(turn_id) => sessions::turn_permission_ceiling(&st.db, turn_id)
+                    .map_err(|error| rpc_err(1000, error.to_string(), "INTERNAL"))?,
+                None => None,
+            };
+            let effective_pm =
+                crate::permissions::resolve_effective_mode(&effective_pm, turn_ceiling.as_deref());
             let args = params.get("args").cloned().unwrap_or_else(|| json!({}));
             let workspace_path = resolve_tool_workspace_for_call(&st, session_id, &args)?;
             let external_path_permission =
@@ -7770,6 +7831,278 @@ mod tests {
             groups_after_delete["groups"][0]["primaryPath"],
             json!(remaining_canonical)
         );
+    }
+
+    /// A remote turn pins its effective permission mode on the durable turn.
+    /// Tool admission must take the strictest of that ceiling and the session
+    /// mode, and the ceiling must disappear when the turn ends.
+    #[tokio::test]
+    async fn remote_turn_permission_ceiling_narrows_tool_decisions() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let mut app_state = AppState::open(data_dir.path()).unwrap();
+        app_state.handshook = true;
+        let state = Arc::new(Mutex::new(app_state));
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let call = |method: &'static str, params: Value| {
+            handle_request(state.clone(), method, params, tx.clone())
+        };
+
+        let created = call("session.create", json!({ "mode": "agent" }))
+            .await
+            .unwrap();
+        let session_id = created["session"]["id"].as_str().unwrap().to_string();
+        // `session.create` only inherits a permission mode from a parent
+        // session; set the stored mode explicitly for this fixture.
+        let configured = call(
+            "session.configure",
+            json!({ "id": session_id, "mode": "agent", "permissionMode": "auto" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(configured["session"]["permissionMode"], "auto");
+        let begun = call(
+            "session.beginTurn",
+            json!({
+                "sessionId": session_id,
+                "providerId": "p",
+                "modelId": "m",
+                "permissionCeiling": "ask"
+            }),
+        )
+        .await
+        .unwrap();
+        let turn_id = begun["turnId"].as_str().unwrap().to_string();
+        let args = json!({ "path": "out.txt", "content": "x" });
+
+        // Same session and tool under `auto` would be allowed; the turn's
+        // `ask` ceiling must still produce an approval card.
+        let narrowed = call(
+            "permissions.evaluate",
+            json!({
+                "sessionId": session_id,
+                "turnId": turn_id,
+                "toolName": "Write",
+                "args": args,
+                "mode": "agent"
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(
+            narrowed["decision"].is_null(),
+            "ceiling must require approval, got {narrowed}"
+        );
+
+        // The ceiling is durable: a late call under the finished turn still
+        // runs under it, so a host restart or delayed tool cannot widen it.
+        let after_end = call(
+            "permissions.evaluate",
+            json!({
+                "sessionId": session_id,
+                "turnId": turn_id,
+                "toolName": "Write",
+                "args": args,
+                "mode": "agent"
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(after_end["decision"].is_null());
+
+        // A new turn without a ceiling follows the session's `auto` mode.
+        call(
+            "session.endTurn",
+            json!({ "turnId": turn_id, "status": "completed", "createNotification": false }),
+        )
+        .await
+        .unwrap();
+        let local = call(
+            "session.beginTurn",
+            json!({ "sessionId": session_id, "providerId": "p", "modelId": "m" }),
+        )
+        .await
+        .unwrap();
+        let local_turn_id = local["turnId"].as_str().unwrap();
+        let local_decision = call(
+            "permissions.evaluate",
+            json!({
+                "sessionId": session_id,
+                "turnId": local_turn_id,
+                "toolName": "Write",
+                "args": args,
+                "mode": "agent"
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(local_decision["decision"], "allow-once");
+        call(
+            "session.endTurn",
+            json!({ "turnId": local_turn_id, "status": "completed", "createNotification": false }),
+        )
+        .await
+        .unwrap();
+
+        // An unknown ceiling is a parameter error, never a silent default.
+        let rejected = call(
+            "session.beginTurn",
+            json!({
+                "sessionId": session_id,
+                "providerId": "p",
+                "modelId": "m",
+                "permissionCeiling": "everything"
+            }),
+        )
+        .await;
+        assert!(rejected.is_err(), "unknown ceiling must be rejected");
+    }
+
+    /// The ceiling lives on the turn row, not in process memory: a host-core
+    /// restart while the sidecar keeps running must not widen the turn.
+    #[tokio::test]
+    async fn permission_ceiling_survives_a_host_restart() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let (session_id, turn_id) = {
+            let mut app_state = AppState::open(data_dir.path()).unwrap();
+            app_state.handshook = true;
+            let state = Arc::new(Mutex::new(app_state));
+            let (tx, _rx) = mpsc::unbounded_channel();
+            let call = |method: &'static str, params: Value| {
+                handle_request(state.clone(), method, params, tx.clone())
+            };
+            let created = call("session.create", json!({ "mode": "agent" }))
+                .await
+                .unwrap();
+            let session_id = created["session"]["id"].as_str().unwrap().to_string();
+            call(
+                "session.configure",
+                json!({ "id": session_id, "mode": "agent", "permissionMode": "auto" }),
+            )
+            .await
+            .unwrap();
+            let begun = call(
+                "session.beginTurn",
+                json!({
+                    "sessionId": session_id,
+                    "providerId": "p",
+                    "modelId": "m",
+                    "permissionCeiling": "ask"
+                }),
+            )
+            .await
+            .unwrap();
+            (session_id, begun["turnId"].as_str().unwrap().to_string())
+        };
+
+        let mut app_state = AppState::open(data_dir.path()).unwrap();
+        app_state.handshook = true;
+        let state = Arc::new(Mutex::new(app_state));
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let decision = handle_request(
+            state,
+            "permissions.evaluate",
+            json!({
+                "sessionId": session_id,
+                "turnId": turn_id,
+                "toolName": "Write",
+                "args": { "path": "out.txt", "content": "x" },
+                "mode": "agent"
+            }),
+            tx,
+        )
+        .await
+        .unwrap();
+        assert!(
+            decision["decision"].is_null(),
+            "ceiling must survive restart, got {decision}"
+        );
+    }
+
+    /// The real execution gate (not just `permissions.evaluate`) must honour a
+    /// remote ceiling: `auto` session plus `ask` ceiling still asks before a
+    /// tool runs.
+    #[tokio::test]
+    async fn tools_execute_honours_a_turn_permission_ceiling() {
+        let Some(shell_id) = available_test_shell_id() else {
+            return;
+        };
+        let data_dir = tempfile::tempdir().unwrap();
+        let project = data_dir.path().join("project");
+        fs::create_dir_all(&project).unwrap();
+        let mut app_state = AppState::open(data_dir.path()).unwrap();
+        app_state.handshook = true;
+        let session = sessions::create_session(
+            &app_state.db,
+            Some("Ceiling execution".into()),
+            Some("agent".into()),
+            None,
+            None,
+            Some(project.to_string_lossy().into_owned()),
+        )
+        .unwrap();
+        sessions::configure_session_with_thinking(
+            &app_state.db,
+            &session.id,
+            "agent",
+            None,
+            None,
+            None,
+            Some("auto"),
+        )
+        .unwrap();
+        let state = Arc::new(Mutex::new(app_state));
+        let begun = handle_request(
+            state.clone(),
+            "session.beginTurn",
+            json!({
+                "sessionId": session.id,
+                "providerId": "p",
+                "modelId": "m",
+                "permissionCeiling": "ask"
+            }),
+            mpsc::unbounded_channel().0,
+        )
+        .await
+        .unwrap();
+        let turn_id = begun["turnId"].as_str().unwrap().to_string();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let exec_state = state.clone();
+        let session_id = session.id.clone();
+        let execution = tokio::spawn(async move {
+            handle_request(
+                exec_state,
+                "tools.execute",
+                json!({
+                    "sessionId": session_id,
+                    "turnId": turn_id,
+                    "toolCallId": "ceiling-exec",
+                    "toolName": "Bash",
+                    "args": { "command": sleeping_bash_command() },
+                    "expectedCommandShellId": shell_id,
+                    "expectedCommandShellDialect": crate::tools::shell::dialect_for_id(&shell_id),
+                    "mode": "agent"
+                }),
+                tx,
+            )
+            .await
+        });
+        let permission = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+            .await
+            .expect("the ask ceiling must produce a permission request")
+            .unwrap();
+        let permission: Value = serde_json::from_str(&permission).unwrap();
+        assert_eq!(permission["method"], "permissions.request");
+        let request_id = permission["params"]["requestId"].as_str().unwrap();
+        handle_request(
+            state,
+            "permissions.resolve",
+            json!({ "requestId": request_id, "decision": "deny" }),
+            mpsc::unbounded_channel().0,
+        )
+        .await
+        .unwrap();
+        let result = execution.await.unwrap().unwrap();
+        assert_eq!(result["errorCode"], "TOOL_DENIED");
     }
 
     /// ADR 0334: `fastMode` is an optional boolean on create and configure;

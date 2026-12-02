@@ -73,8 +73,20 @@ fn v30_migration_preserves_sessions_and_adds_progress_storage() {
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
     assert_eq!(version, crate::db::SCHEMA_VERSION);
-    assert_eq!(crate::db::SCHEMA_VERSION, 31);
+    assert_eq!(crate::db::SCHEMA_VERSION, 32);
     assert!(crate::db::migration_backup_path(&path, 30).exists());
+    let has_ceiling_column: bool = db
+        .conn()
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('turns') WHERE name = 'permission_ceiling')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(
+        has_ceiling_column,
+        "v31 to v32 adds turns.permission_ceiling"
+    );
     assert!(repository::session_exists(db.conn(), &session_id).unwrap());
     // A session that predates the tables reads the documented defaults.
     let settings = settings_get(&db, &json!({"sessionId": session_id})).unwrap();
