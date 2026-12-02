@@ -21,6 +21,10 @@
     "./changelog-loader": {
       "types": "./dist/changelog-loader.d.ts",
       "import": "./dist/changelog-loader.js"
+    },
+    "./relay": {
+      "types": "./dist/relay/index.d.ts",
+      "import": "./dist/relay/index.js"
     }
   },
   "scripts": {

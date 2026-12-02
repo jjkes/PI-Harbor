@@ -33,6 +33,19 @@ export const RACP_SHIPPED_BINDINGS: readonly RacpBinding[] = ["RACP-WS"];
 
 export const RACP_WS_SUBPROTOCOL = "pi-racp.v1.jsonrpc" as const;
 
+/**
+ * Close code for a connection the Host drops because the credential behind it
+ * is no longer trusted — a revoked device, a removed trust-chain entry, or
+ * sharing turned off (spec §4.6). It sits in the private 4000-4999 range and
+ * mirrors `WEB_ACCESS_CLOSE_UNAUTHORIZED`, which means the same thing on the
+ * web bridge: this credential is spent. It is deliberately not one of the
+ * transport codes 1000/1001/1002/1013, so it cannot be read as "normal close",
+ * "server going away", "protocol mismatch", or "rate limited". RACP clients
+ * reconnect on any close; the next upgrade is refused by authentication, so
+ * the code records the reason rather than steering the retry.
+ */
+export const RACP_CLOSE_REVOKED = 4401 as const;
+
 export const RACP_ROLES = ["viewer", "controller", "approver", "owner"] as const;
 export type RacpRole = (typeof RACP_ROLES)[number];
 
@@ -945,6 +958,39 @@ export function toRacpErrorCode(localCode: string): string {
 
 export function racpErrorIsRegistered(code: RacpErrorCode): boolean {
   return Object.values(ErrorCodes).includes(code);
+}
+
+/**
+ * A failure that crosses the RACP boundary. Defined in `shared` so the client
+ * entry (`@pi-harbor/racp/client`) never has to load Agent Host server code.
+ */
+export class RacpError extends Error {
+  readonly code: string;
+  readonly retriable: boolean;
+  readonly details?: unknown;
+
+  constructor(
+    code: RacpErrorCode | string,
+    message: string,
+    options: { retriable?: boolean; details?: unknown } = {},
+  ) {
+    super(message);
+    this.name = "RacpError";
+    this.code = code;
+    const registered = (RACP_ERROR_CODES as Record<string, RacpErrorSpec>)[code];
+    this.retriable = options.retriable ?? (registered ? registered.retriable === true : false);
+    this.details = options.details;
+  }
+
+  toRemoteError(traceId: string): RacpRemoteError {
+    return {
+      code: this.code,
+      message: this.message,
+      retriable: this.retriable,
+      traceId,
+      ...(this.details === undefined ? {} : { details: this.details }),
+    };
+  }
 }
 
 // ---------------------------------------------------------------------------

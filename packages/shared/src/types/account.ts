@@ -1,0 +1,239 @@
+import Type from "typebox";
+import type { ConnectionPath } from "../relay/link.js";
+
+type Static<T extends Type.TSchema> = Type.Static<T>;
+
+/*
+ * The account surface between Electron main and the renderer (detailed design
+ * §7.2). Main synthesises `AccountState` from the relay client's snapshot; it
+ * never carries a token, a private key, a vault key, a pairing code or a
+ * recovery key.
+ */
+
+export const ACCOUNT_TRUST_STATES = [
+  "signedOut",
+  "genesisPending",
+  "pendingPairing",
+  "trusted",
+  "recoveryReview",
+  "disabled",
+  "removed",
+] as const;
+export type AccountTrust = (typeof ACCOUNT_TRUST_STATES)[number];
+
+export const ACCOUNT_DISABLED_REASONS = [
+  "ledger_invalid",
+  "ledger_fork",
+  "unsigned_self",
+  "genesis_changed",
+] as const;
+export type AccountDisabledReason = (typeof ACCOUNT_DISABLED_REASONS)[number];
+
+export const SHARING_STATUSES = ["off", "connecting", "online", "reconnecting", "offline"] as const;
+export type SharingStatus = (typeof SHARING_STATUSES)[number];
+
+/** Mirrors the host-core permission ceiling (host-core `permissions.rs`). */
+export const PERMISSION_CEILINGS = ["ask", "accept-edits", "auto"] as const;
+/**
+ * Literal by literal: `Type.Union` over a mapped array widens the static type to
+ * `never`, which would make every payload with a ceiling unconstructible.
+ */
+export const PermissionCeilingSchema = Type.Union([
+  Type.Literal("ask"),
+  Type.Literal("accept-edits"),
+  Type.Literal("auto"),
+]);
+export type PermissionCeiling = Static<typeof PermissionCeilingSchema>;
+
+export interface AccountRelayInfo {
+  /** False when the build carries no relay origin. */
+  configured: boolean;
+  /** The origin baked into the build; never a user-editable field. */
+  origin: string | null;
+  displayName: string | null;
+  reachable: boolean | null;
+}
+
+export interface AccountDeviceView {
+  deviceId: string;
+  /** The first 12 characters of `deviceId`, in groups of four. */
+  fingerprint: string;
+  label: string;
+  platform: string;
+  joinedAt: string;
+  via: "genesis" | "pairing" | "recovery";
+  isSelf: boolean;
+  online: boolean;
+  sharing: boolean;
+  /**
+   * How this device is reached right now: a direct peer-to-peer path, or
+   * forwarded by the relay. Absent while the device is offline or before the
+   * first connection, so the UI never guesses.
+   */
+  path?: ConnectionPath;
+  vaultAccess: boolean;
+  lastSignedAt?: string;
+}
+
+export interface AccountPendingDeviceView {
+  deviceId: string;
+  fingerprint: string;
+  label: string;
+  platform: string;
+  seenAt: string;
+}
+
+export interface AccountPairingView {
+  outgoing?: { pairingId: string; expiresAt: string; state: "open" | "expired" | "invalidated" };
+  incoming?: { pairingId: string; label: string; platform: string; fingerprint: string };
+}
+
+export interface AccountSharingView {
+  enabled: boolean;
+  status: SharingStatus;
+  ceiling: PermissionCeiling;
+  localApprovalOnly: boolean;
+  availableHosts: number;
+  inboundQueued: number;
+  inboundRunning: number;
+}
+
+export interface AccountRemovalView {
+  deviceId: string;
+  label: string;
+  at: string;
+  hosts: { deviceId: string; label: string; acked: boolean }[];
+}
+
+export interface AccountRecoveryView {
+  state: "unset" | "active" | "pending";
+  effectiveAt?: string;
+  initiatedBy?: string;
+  reviewNeedsKey?: boolean;
+}
+
+export interface AccountVaultSyncView {
+  enabled: boolean;
+  backend: "account" | "s3" | null;
+  lastSyncedAt?: string;
+  conflicts: number;
+  rollback: boolean;
+  fork: boolean;
+  rotationPending: boolean;
+  authRequired: boolean;
+}
+
+export const ACCOUNT_ALERT_KINDS = [
+  "recovery_join",
+  "device_removed",
+  "recovery_pending",
+  "ledger_stale",
+] as const;
+export type AccountAlertKind = (typeof ACCOUNT_ALERT_KINDS)[number];
+
+export interface AccountAlert {
+  id: string;
+  at: string;
+  deviceLabel?: string;
+  kind: AccountAlertKind;
+}
+
+export interface AccountState {
+  relay: AccountRelayInfo;
+  email: string | null;
+  trust: AccountTrust;
+  disabledReason?: AccountDisabledReason;
+  self?: { deviceId: string; fingerprint: string; label: string; platform: string };
+  /** `os` when the platform keystore protects the secret, `fallback` otherwise. */
+  secretProtection: "os" | "fallback";
+  devices: AccountDeviceView[];
+  pendingDevices: AccountPendingDeviceView[];
+  pairing: AccountPairingView;
+  sharing: AccountSharingView;
+  removals: AccountRemovalView[];
+  undeliveredWithdrawals: { hostDeviceId: string; label: string; since: string }[];
+  recovery: AccountRecoveryView;
+  vaultSync: AccountVaultSyncView;
+  alerts: AccountAlert[];
+}
+
+/* IPC request bodies. Main validates each one before it acts on it. */
+
+export const AccountSignInRequestSchema = Type.Object(
+  {
+    email: Type.String({ minLength: 3, maxLength: 254 }),
+    password: Type.String({ minLength: 1, maxLength: 200 }),
+    setupCode: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
+  },
+  { additionalProperties: false },
+);
+export type AccountSignInRequest = Static<typeof AccountSignInRequestSchema>;
+
+export const AccountCompleteGenesisRequestSchema = Type.Object(
+  { includeRecovery: Type.Boolean() },
+  { additionalProperties: false },
+);
+export type AccountCompleteGenesisRequest = Static<typeof AccountCompleteGenesisRequestSchema>;
+
+export const AccountChangePasswordRequestSchema = Type.Object(
+  {
+    current: Type.String({ minLength: 1, maxLength: 200 }),
+    next: Type.String({ minLength: 8, maxLength: 200 }),
+  },
+  { additionalProperties: false },
+);
+export type AccountChangePasswordRequest = Static<typeof AccountChangePasswordRequestSchema>;
+
+export const AccountSetDeviceLabelRequestSchema = Type.Object(
+  { label: Type.String({ minLength: 1, maxLength: 64 }) },
+  { additionalProperties: false },
+);
+export type AccountSetDeviceLabelRequest = Static<typeof AccountSetDeviceLabelRequestSchema>;
+
+export const AccountPairingJoinRequestSchema = Type.Object(
+  { code: Type.String({ minLength: 1, maxLength: 64 }) },
+  { additionalProperties: false },
+);
+export type AccountPairingJoinRequest = Static<typeof AccountPairingJoinRequestSchema>;
+
+export const AccountPairingAcceptRequestSchema = Type.Object(
+  { pairingId: Type.String({ minLength: 1, maxLength: 32 }), grantVault: Type.Boolean() },
+  { additionalProperties: false },
+);
+export type AccountPairingAcceptRequest = Static<typeof AccountPairingAcceptRequestSchema>;
+
+export const AccountPairingCancelRequestSchema = Type.Object(
+  {
+    pairingId: Type.String({ minLength: 1, maxLength: 32 }),
+    reason: Type.Union([Type.Literal("user"), Type.Literal("fingerprint_mismatch")]),
+  },
+  { additionalProperties: false },
+);
+export type AccountPairingCancelRequest = Static<typeof AccountPairingCancelRequestSchema>;
+
+export const AccountRemoveDeviceRequestSchema = Type.Object(
+  { deviceId: Type.String({ minLength: 1, maxLength: 32 }) },
+  { additionalProperties: false },
+);
+export type AccountRemoveDeviceRequest = Static<typeof AccountRemoveDeviceRequestSchema>;
+
+export const AccountSetSharingRequestSchema = Type.Object(
+  { enabled: Type.Boolean() },
+  { additionalProperties: false },
+);
+export type AccountSetSharingRequest = Static<typeof AccountSetSharingRequestSchema>;
+
+export const AccountSetSharingPolicyRequestSchema = Type.Object(
+  {
+    ceiling: Type.Optional(PermissionCeilingSchema),
+    localApprovalOnly: Type.Optional(Type.Boolean()),
+  },
+  { additionalProperties: false },
+);
+export type AccountSetSharingPolicyRequest = Static<typeof AccountSetSharingPolicyRequestSchema>;
+
+/** A device fingerprint, `k3m9-x2pq-7tvd` (overview §8.1). */
+export function deviceFingerprint(deviceId: string): string {
+  const head = deviceId.slice(0, 12);
+  return [head.slice(0, 4), head.slice(4, 8), head.slice(8, 12)].filter(Boolean).join("-");
+}

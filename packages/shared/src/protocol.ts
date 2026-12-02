@@ -520,8 +520,25 @@ export const IPC = {
     webAccessConfigure: "pi-harbor/webAccess/configure",
     webAccessRevokeSessions: "pi-harbor/webAccess/revokeSessions",
     workPanelTabMenu: "pi-harbor/workPanel/tabMenu",
+    /** Account and remote sharing (detailed design §7.2). */
+    accountGetState: "pi-harbor/account/getState",
+    accountSignIn: "pi-harbor/account/signIn",
+    accountCompleteGenesis: "pi-harbor/account/completeGenesis",
+    accountSignOut: "pi-harbor/account/signOut",
+    accountChangePassword: "pi-harbor/account/changePassword",
+    accountSetDeviceLabel: "pi-harbor/account/setDeviceLabel",
+    accountPairingCreate: "pi-harbor/account/pairingCreate",
+    accountPairingJoin: "pi-harbor/account/pairingJoin",
+    accountPairingAccept: "pi-harbor/account/pairingAccept",
+    accountPairingCancel: "pi-harbor/account/pairingCancel",
+    accountRemoveDevice: "pi-harbor/account/removeDevice",
+    accountClearPendingDevice: "pi-harbor/account/clearPendingDevice",
+    accountSetSharing: "pi-harbor/account/setSharing",
+    accountSetSharingPolicy: "pi-harbor/account/setSharingPolicy",
   },
   event: {
+    /** The whole desensitised account state after any account mutation. */
+    accountChanged: "pi-harbor/account/event/changed",
     pluginChanged: "pi-harbor/event/pluginChanged",
     /** Progress of an install or update, while it is still running. */
     pluginInstallProgress: "pi-harbor/plugin/event/installProgress",
