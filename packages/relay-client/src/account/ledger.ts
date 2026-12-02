@@ -161,6 +161,15 @@ export class LedgerClient {
   }
 
   /**
+   * `relayAppendedAt` of the last record held here, or `null` before genesis.
+   * The recovery key in force is a function of that time (§3.9): a replacement
+   * still inside its 72-hour wait must not count as usable yet.
+   */
+  headAppendedAt(): string | null {
+    return this.records.at(-1)?.relayAppendedAt ?? null;
+  }
+
+  /**
    * Fold the local copy. This is the trust anchor: a record that fails the
    * fold is reported, never repaired (detailed design §3.4).
    */

@@ -74,6 +74,13 @@ export const AccountDocumentSchema = Type.Object(
      * `POST /v1/ledger` that appends it (detailed design §3.5, §3.7).
      */
     ownSigned: Type.Array(Bytes32Schema, { maxItems: MAX_LOCAL_RECORDS }),
+    /**
+     * `true` while a device that joined with the recovery key still owes the
+     * review (detailed design §3.9). A restart before that confirmation stays in
+     * `recoveryReview`: being listed on the chain is not consent to resume
+     * sharing from a device the user has not looked at yet.
+     */
+    reviewPending: Type.Optional(Type.Boolean()),
     updatedAt: TimestampSchema,
   },
   { additionalProperties: false },

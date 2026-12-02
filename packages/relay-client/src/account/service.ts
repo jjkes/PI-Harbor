@@ -1,9 +1,11 @@
 import type { DeviceDescriptor, LedgerHead, LoginDevice, LoginRequest, RecoveryDescriptor } from "@pi-harbor/shared/relay";
 import type { CryptoProvider, WebSocketFactory } from "../protocol/crypto.js";
-import type { TrustState } from "../protocol/ledger-fold.js";
+import { type TrustState, recoveryAt } from "../protocol/ledger-fold.js";
 import {
+  decodeRecoveryKey,
   deriveRecoverySignSeed,
   encodeRecoveryKey,
+  RECOVERY_CODE_CHARACTERS,
   RECOVERY_KEY_BYTES,
   recoverySignPub,
 } from "../protocol/recovery-codes.js";
@@ -135,10 +137,10 @@ export interface RecoveryWrapPort {
 }
 
 /**
- * The recovery key held for `completeGenesis` (detailed design §3.9, P-03). The
- * key is in memory only: `create` mints it, `discard` forgets it, and committing
- * the genesis entry consumes it. A crash before that leaves the account in
- * `genesisPending`, which is exactly where the user has to generate a new one.
+ * The recovery key on this device (detailed design §3.9). The key is in memory
+ * only: `create` mints it, `discard` forgets it, and committing the genesis
+ * entry or a successful `use` consumes it. A crash before either leaves the
+ * account where it was, which is exactly where the user has to type a key again.
  */
 export interface RecoveryService {
   /** Mint R and answer the code to show once. */
@@ -147,6 +149,12 @@ export interface RecoveryService {
   pending(): boolean;
   /** Forget the held key without committing it. */
   discard(): void;
+  /**
+   * Join with R: derive the signing key, check the chain says this key is in
+   * force at its head, append `device.add { via: "recovery" }`, then hand this
+   * device to `recoveryReview`. Only valid in `pendingPairing` (§3.9, P-11).
+   */
+  use(recoveryKey: string): Promise<void>;
 }
 
 export interface AccountServiceOptions {
@@ -581,6 +589,7 @@ export class DefaultAccountService {
       },
       pending: () => this.recoveryKey !== null,
       discard: () => this.forgetRecoveryKey(),
+      use: (recoveryKey) => this.recoveryUse(recoveryKey),
     };
   }
 
@@ -595,6 +604,52 @@ export class DefaultAccountService {
       });
     }
     return key;
+  }
+
+  /**
+   * Join with the recovery key (§3.9, P-11). The chain is the only authority:
+   * the key must be the one in force at the head, and the new device may only
+   * add itself. The review gate that follows is what stops a stolen key from
+   * silently resuming a user's sharing — see `decideState`.
+   */
+  private async recoveryUse(code: string): Promise<void> {
+    this.assertUsable();
+    if (this.state !== "pendingPairing") throw new AccountStateError("recoveryUse", this.state);
+    const key = decodeRecoveryKey(code);
+    if (key === null) {
+      throw new RelayError({
+        code: "RECOVERY_KEY_INVALID",
+        message: `a recovery key is ${RECOVERY_CODE_CHARACTERS} Crockford characters`,
+      });
+    }
+    const identity = this.requireIdentity();
+    const seed = deriveRecoverySignSeed(key, this.options.crypto);
+    try {
+      const signPub = encodeBase64Url(recoverySignPub(key, this.options.crypto));
+      const after = await this.refreshChain();
+      // A chain the fold rejected already turned this into `disabled`; there is
+      // nothing to append to and no state to report.
+      if (after === "disabled") return;
+      const ledger = this.requireLedger();
+      const at = ledger.headAppendedAt();
+      const trust = ledger.state();
+      const active = trust === null || at === null ? null : recoveryAt(trust, at);
+      if (active === null || active.signPub !== signPub) {
+        throw new RelayError({
+          code: "RECOVERY_KEY_INVALID",
+          message: "this recovery key is not the one in force on this account's chain",
+        });
+      }
+      await ledger.append(
+        ledger.buildDeviceAdd(descriptorOf(identity), { vaultAccess: true, via: "recovery" }),
+        { id: "recovery", seed },
+      );
+      await this.documents.update((document) => ({ ...document, reviewPending: true }));
+      this.setState("recoveryReview");
+    } finally {
+      seed.fill(0);
+      key.fill(0);
+    }
   }
 
   /**
@@ -755,9 +810,11 @@ export class DefaultAccountService {
   private pullChainFromLink(): Promise<void> {
     const inFlight = this.pullInFlight;
     if (inFlight !== null) return inFlight;
-    const started = this.refreshChain().finally(() => {
-      if (this.pullInFlight === started) this.pullInFlight = null;
-    });
+    const started: Promise<void> = this.refreshChain()
+      .then(() => undefined)
+      .finally(() => {
+        if (this.pullInFlight === started) this.pullInFlight = null;
+      });
     this.pullInFlight = started;
     return started;
   }
@@ -824,7 +881,7 @@ export class DefaultAccountService {
    * Reload the local copy, pull what is missing, persist the head and decide
    * the state. A broken chain disables the account instead of being repaired.
    */
-  private async refreshChain(): Promise<void> {
+  private async refreshChain(): Promise<AccountState> {
     const identity = this.requireIdentity();
     const ledger = this.ledgerClient ?? this.createLedger(identity);
     this.ledgerClient = ledger;
@@ -832,24 +889,36 @@ export class DefaultAccountService {
       await ledger.load();
       await ledger.pull();
     } catch (error) {
-      if (this.failToDisabled(error)) return;
+      if (this.failToDisabled(error)) return this.state;
       throw error;
     }
     // A pull that the link asked for can finish after sign-out; it must not
     // resurrect the session it was started for.
     if (this.tokens.currentAccessToken() === null) {
       this.ledgerClient = null;
-      return;
+      return this.state;
     }
     this.setState(this.decideState(ledger.state()));
+    return this.state;
   }
 
+  /**
+   * Where the chain says this device is (§3.13). The persisted review flag
+   * outranks "this device is on the chain": a device admitted with the recovery
+   * key stays in `recoveryReview` across restarts until the user confirms which
+   * devices to keep (§3.9).
+   */
   private decideState(trust: TrustState | null): AccountState {
     const deviceId = this.requireIdentity().deviceId;
     if (trust === null) return "genesisPending";
-    if (trust.devices.has(deviceId)) return "trusted";
+    if (trust.devices.has(deviceId)) return this.reviewPending() ? "recoveryReview" : "trusted";
     if (trust.everSeen.has(deviceId)) return "removed";
     return "pendingPairing";
+  }
+
+  /** The persisted "review not finished" flag; only `confirmReview` clears it. */
+  private reviewPending(): boolean {
+    return this.documents.current()?.reviewPending === true;
   }
 
   /** Map a ledger failure to `disabled`; false when the error is not ours. */

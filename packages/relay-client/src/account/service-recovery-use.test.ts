@@ -1,0 +1,135 @@
+import { describe, expect, it } from "vitest";
+import {
+  createAccountHarness,
+  type FakeRelay,
+  TEST_EMAIL,
+  TEST_PASSWORD,
+  testDevice,
+} from "../../test/account-harness.js";
+import { encodeRecoveryKey } from "../protocol/recovery-codes.js";
+import { nodeCrypto } from "../protocol/node-crypto.js";
+import { createNodeSigningPort } from "../node.js";
+import { cryptoSecretProtector } from "./store.js";
+import { AccountStateError, isRelayError } from "./errors.js";
+import { DefaultAccountService } from "./service.js";
+
+/*
+ * Joining with the recovery key (detailed design §3.9, P-11). The device that
+ * holds R appends its own `device.add` signed by that key, and then stops at the
+ * review gate: being on the chain is not the same as the user having agreed to
+ * what the chain now says.
+ */
+
+/** A port that derives a deterministic, shape-valid wrapPub from the key (§3.9). */
+function fakeWrapPort() {
+  return {
+    async wrapPubOf(recoveryKey: Uint8Array): Promise<string> {
+      return Buffer.from(nodeCrypto.x25519PublicKey(recoveryKey)).toString("base64url");
+    },
+  };
+}
+
+async function failureOf(call: Promise<unknown>): Promise<unknown> {
+  try {
+    await call;
+  } catch (error) {
+    return error;
+  }
+  throw new Error("expected the call to fail");
+}
+
+/** The device that opened the account, holding the recovery key it minted. */
+async function ownerWithRecoveryKey(seed: number) {
+  const harness = createAccountHarness({
+    identity: testDevice(seed, "Genesis device"),
+    recoveryWrap: fakeWrapPort(),
+  });
+  await harness.service.signIn({ email: TEST_EMAIL, password: TEST_PASSWORD, setupCode: "activate" });
+  const { recoveryKey } = harness.service.recovery.create();
+  await harness.service.completeGenesis({ includeRecovery: true });
+  expect(harness.service.getSnapshot().state).toBe("trusted");
+  return { ...harness, recoveryKey };
+}
+
+/** A signed-in device of the same account that the chain does not list yet. */
+async function pendingDevice(seed: number, relay: FakeRelay) {
+  const harness = createAccountHarness({ identity: testDevice(seed, "Replacement laptop"), relay });
+  await harness.service.signIn({ email: TEST_EMAIL, password: TEST_PASSWORD });
+  expect(harness.service.getSnapshot().state).toBe("pendingPairing");
+  return harness;
+}
+
+describe("AccountService recovery use", () => {
+  it("joins with the recovery key and stops at the review gate", async () => {
+    const owner = await ownerWithRecoveryKey(91);
+    const joiner = await pendingDevice(92, owner.relay);
+
+    await joiner.service.recovery.use(owner.recoveryKey);
+
+    expect(joiner.service.getSnapshot().state).toBe("recoveryReview");
+    const added = owner.relay.records.at(-1)?.entry;
+    expect(added?.kind).toBe("device.add");
+    expect(added?.signer).toBe("recovery");
+    if (added?.kind !== "device.add") throw new Error("the relay holds no device.add entry");
+    expect(added.body.via).toBe("recovery");
+    expect(added.body.vaultAccess).toBe(true);
+    expect(added.body.device.deviceId).toBe(joiner.service.getSnapshot().deviceId);
+    // The flag is persisted: a restart must not read "on the chain" as consent.
+    expect(joiner.store.peek()?.reviewPending).toBe(true);
+  });
+
+  it("stays in the review after a restart", async () => {
+    const owner = await ownerWithRecoveryKey(93);
+    const joiner = await pendingDevice(94, owner.relay);
+    await joiner.service.recovery.use(owner.recoveryKey);
+    joiner.service.dispose();
+
+    const restarted = new DefaultAccountService({
+      relayOrigin: joiner.store.peek()?.relayOrigin ?? "",
+      store: joiner.store,
+      protector: cryptoSecretProtector(nodeCrypto, Uint8Array.from({ length: 32 }, (_, index) => index)),
+      crypto: nodeCrypto,
+      signing: createNodeSigningPort(),
+      platform: "test",
+      hostId: "host_test",
+      deviceLabel: "Test Desktop",
+      fetch: owner.relay.fetch,
+      now: joiner.clock.now,
+    });
+    await restarted.start();
+
+    expect(restarted.getSnapshot().state).toBe("recoveryReview");
+    restarted.dispose();
+  });
+
+  it("refuses a key the chain does not have in force", async () => {
+    const owner = await ownerWithRecoveryKey(95);
+    const joiner = await pendingDevice(96, owner.relay);
+    const entriesBefore = owner.relay.records.length;
+
+    const failure = await failureOf(
+      joiner.service.recovery.use(encodeRecoveryKey(nodeCrypto.randomBytes(32))),
+    );
+
+    expect(isRelayError(failure) && failure.code).toBe("RECOVERY_KEY_INVALID");
+    // Nothing was appended and the device is still waiting for a way in.
+    expect(owner.relay.records).toHaveLength(entriesBefore);
+    expect(joiner.service.getSnapshot().state).toBe("pendingPairing");
+  });
+
+  it("refuses a code that is not a recovery key at all", async () => {
+    const owner = await ownerWithRecoveryKey(97);
+    const joiner = await pendingDevice(98, owner.relay);
+
+    const failure = await failureOf(joiner.service.recovery.use("not-a-recovery-key"));
+
+    expect(isRelayError(failure) && failure.code).toBe("RECOVERY_KEY_INVALID");
+    expect(joiner.service.getSnapshot().state).toBe("pendingPairing");
+  });
+
+  it("is only available to a device that is waiting to be admitted", async () => {
+    const owner = await ownerWithRecoveryKey(99);
+
+    await expect(owner.service.recovery.use(owner.recoveryKey)).rejects.toBeInstanceOf(AccountStateError);
+  });
+});
