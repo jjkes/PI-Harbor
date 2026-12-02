@@ -40,8 +40,10 @@ services:
     depends_on:
       relay:
         condition: service_healthy
-    environment:
-      RELAY_PUBLIC_HOST: ${RELAY_PUBLIC_HOST:?set RELAY_PUBLIC_HOST to the DNS name in RELAY_PUBLIC_URL}
+    # The same file fills the Caddyfile placeholder: `{$RELAY_PUBLIC_HOST}` is read
+    # from the container environment, not interpolated by compose.
+    env_file:
+      - relay.env
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data
