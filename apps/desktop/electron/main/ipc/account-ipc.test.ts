@@ -88,6 +88,10 @@ function harness(options: { mainWindow?: boolean; fail?: Failure } = {}) {
     signOut: async () => accountState,
     changePassword: async () => accountState,
     setDeviceLabel: async () => accountState,
+    recoveryCreate: () => {
+      calls.push("recoveryCreate");
+      return { recoveryKey: "0P1Q-2R3S-4T5V-6W7X-8Y9Z-0A1B-2C3D-4E5F-6G7H" };
+    },
     pairingCreate: async () => {
       calls.push("pairingCreate");
       return { pairingId: "AAECAwQFBgc", code: "K3M9-X2PQ-7TVD-C4HN-8RSW", expiresAt: "2026-12-01T08:05:00.000Z" };

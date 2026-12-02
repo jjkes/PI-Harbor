@@ -25,6 +25,7 @@ import type {
 } from "@pi-harbor/shared";
 import type { ConnectionPath } from "@pi-harbor/shared/relay";
 import { DefaultAccountService, type SecretProtector } from "@pi-harbor/relay-client/account";
+import type { VaultCryptoPort } from "./vault-crypto-port";
 import {
   createNodeSigningPort,
   createWebSocketFactory,
@@ -80,6 +81,12 @@ export type AccountController = {
   changePassword(input: AccountChangePasswordRequest): Promise<AccountState>;
   setDeviceLabel(label: string): Promise<AccountState>;
   /**
+   * P-03: mints the recovery key and answers the code once (§3.9). The key stays in
+   * Main's memory until `completeGenesis` commits it, and the code is in this reply
+   * only — never in `AccountState`.
+   */
+  recoveryCreate(): { recoveryKey: string };
+  /**
    * P-05: opens a mailbox and answers the code once (§3.8). The code is in this
    * reply only — it is never logged, persisted, or included in a state push.
    */
@@ -109,6 +116,12 @@ export interface AccountControllerOptions {
    * known, which is the state before the link layer reports one.
    */
   paths?: AccountDevicePathsPort;
+  /**
+   * Where the recovery wrapping public key comes from (§3.9). Absent means a
+   * recovery genesis cannot be committed, and Main says so instead of writing an
+   * entry whose recovery key nobody could use.
+   */
+  vaultCrypto?: VaultCryptoPort;
 }
 
 export function createAccountController(options: AccountControllerOptions): AccountController {
@@ -164,6 +177,18 @@ export function createAccountController(options: AccountControllerOptions): Acco
       // the service stays relay-less and every device renders offline.
       sockets: createWebSocketFactory((url, protocols) => new WebSocket(url, protocols)),
       ...(options.now === undefined ? {} : { now: options.now }),
+      // The recovery wrapping key is derived in host-core; Main only asks for the
+      // public half (§3.9). Without the port the services refuses a recovery genesis.
+      ...(options.vaultCrypto === undefined
+        ? {}
+        : {
+            recoveryWrap: {
+              wrapPubOf: (recoveryKey: Uint8Array) =>
+                (options.vaultCrypto as VaultCryptoPort).recoveryWrapPub(
+                  Buffer.from(recoveryKey).toString("base64url"),
+                ),
+            },
+          }),
     });
     unsubscribe = created.onChange(() => scheduleEmit());
     service = created;
@@ -283,6 +308,16 @@ export function createAccountController(options: AccountControllerOptions): Acco
   }
 
   /**
+   * Synchronous on purpose: the service only mints a random key and keeps it, so
+   * there is nothing to await and no window in which two callers could race for
+   * the same mailbox-free state.
+   */
+  function recoveryCreate(): { recoveryKey: string } {
+    assertUsable();
+    return requireService().recovery.create();
+  }
+
+  /**
    * The code is minted in the service and handed straight back: it must not be
    * written anywhere, so the state push that follows carries no mailbox code.
    */
@@ -339,6 +374,7 @@ export function createAccountController(options: AccountControllerOptions): Acco
     signOut,
     changePassword,
     setDeviceLabel,
+    recoveryCreate,
     pairingCreate,
     pairingJoin,
     pairingAccept,
