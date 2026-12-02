@@ -200,3 +200,69 @@ describe("AccountService recovery review", () => {
     expect(joiner.service.getSnapshot().state).toBe("recoveryReview");
   });
 });
+
+describe("AccountService recovery replace", () => {
+  it("takes effect at once when the key in force co-signs", async () => {
+    const owner = await ownerWithRecoveryKey(111);
+    const before = owner.service.getSnapshot().trust?.recovery.active;
+
+    const replacement = await owner.service.recovery.replace({ currentRecoveryKey: owner.recoveryKey });
+
+    expect(replacement.effectiveAt).toBeNull();
+    expect(replacement.recoveryKey).not.toBe(owner.recoveryKey);
+    const trust = owner.service.getSnapshot().trust;
+    expect(trust?.recovery.pending).toBeUndefined();
+    expect(trust?.recovery.active).toBeDefined();
+    expect(trust?.recovery.active).not.toEqual(before);
+    const entry = owner.relay.records.at(-1)?.entry;
+    expect(entry?.kind).toBe("recovery.set");
+    expect(entry?.cosig?.recoveryNew).toBeDefined();
+    expect(entry?.cosig?.recoveryOld).toBeDefined();
+  });
+
+  it("waits 72 hours when the chain has no key in force yet", async () => {
+    // A genesis without a recovery key leaves nothing to co-sign, so the first
+    // replacement waits (§3.4 rule 5, §3.9).
+    const harness = createAccountHarness({
+      identity: testDevice(112, "Genesis device"),
+      recoveryWrap: fakeWrapPort(),
+    });
+    await harness.service.signIn({ email: TEST_EMAIL, password: TEST_PASSWORD, setupCode: "activate" });
+    await harness.service.completeGenesis({ includeRecovery: false });
+
+    const replacement = await harness.service.recovery.replace();
+
+    expect(replacement.effectiveAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+    const trust = harness.service.getSnapshot().trust;
+    expect(trust?.recovery.active).toBeUndefined();
+    expect(trust?.recovery.pending?.signer).toBe(harness.service.getSnapshot().deviceId);
+    const entry = harness.relay.records.at(-1)?.entry;
+    expect(entry?.kind).toBe("recovery.set");
+    expect(entry?.cosig?.recoveryOld).toBeUndefined();
+  });
+
+  it("refuses to replace the key in force without that key", async () => {
+    const owner = await ownerWithRecoveryKey(113);
+    const before = owner.service.getSnapshot().trust?.recovery.active;
+    const entriesBefore = owner.relay.records.length;
+
+    const failure = await failureOf(
+      owner.service.recovery.replace({ currentRecoveryKey: encodeRecoveryKey(nodeCrypto.randomBytes(32)) }),
+    );
+
+    expect(isRelayError(failure) && failure.code).toBe("RECOVERY_KEY_INVALID");
+    // Nothing was written and the old key is still the one in force.
+    expect(owner.relay.records).toHaveLength(entriesBefore);
+    expect(owner.service.getSnapshot().trust?.recovery.active).toEqual(before);
+  });
+
+  it("is only available to a trusted device", async () => {
+    const harness = createAccountHarness({
+      identity: testDevice(114, "Genesis device"),
+      recoveryWrap: fakeWrapPort(),
+    });
+    await harness.service.signIn({ email: TEST_EMAIL, password: TEST_PASSWORD, setupCode: "activate" });
+
+    await expect(harness.service.recovery.replace()).rejects.toBeInstanceOf(AccountStateError);
+  });
+});

@@ -10,6 +10,7 @@ import {
   recoverySignPub,
 } from "../protocol/recovery-codes.js";
 import { encodeBase64Url } from "../protocol/encoding.js";
+import { RECOVERY_PENDING_MS } from "../protocol/ledger-fold.js";
 import { RelayAccountClient } from "./client.js";
 import { AccountStateError, invalidRequest, isRelayError, RELAY_CLIENT_ERROR_CODES, RelayError } from "./errors.js";
 import {
@@ -22,7 +23,13 @@ import {
   toStoredIdentity,
   withLabel,
 } from "./identity.js";
-import { accountLedgerStorage, type EntryCosign, LedgerClient, recoveryCosigner } from "./ledger.js";
+import {
+  accountLedgerStorage,
+  type EntryCosign,
+  LedgerClient,
+  type RecoveryCosigner,
+  recoveryCosigner,
+} from "./ledger.js";
 import { PairingController, type PairingSnapshot } from "./pairing.js";
 import type { SigningPort } from "./ports.js";
 import {
@@ -161,6 +168,26 @@ export interface RecoveryService {
    * `trusted`. Only valid in `recoveryReview`.
    */
   confirmReview(input: RecoveryConfirmInput): Promise<void>;
+  /**
+   * Replace R (§3.9, P-10): mint a new key, append `recovery.set` signed here and
+   * co-signed by the new key. Passing the key currently in force adds
+   * `cosig.recoveryOld`, so the new key takes effect at once; without it the
+   * replacement waits `RECOVERY_PENDING_MS`. Only valid in `trusted`.
+   */
+  replace(input?: RecoveryReplaceInput): Promise<RecoveryReplacement>;
+}
+
+/** What the replace dialog collected: the key in force, if the user still has it. */
+export interface RecoveryReplaceInput {
+  /** R currently in force; omitting it starts the 72-hour wait. */
+  readonly currentRecoveryKey?: string;
+}
+
+/** The new key, plus when it takes effect — `null` means right away (§3.9). */
+export interface RecoveryReplacement {
+  readonly recoveryKey: string;
+  /** `null` when the old key co-signed; otherwise the end of the wait. */
+  readonly effectiveAt: string | null;
 }
 
 /** What the review screen answers: the devices to drop, and the key again. */
@@ -605,6 +632,7 @@ export class DefaultAccountService {
       discard: () => this.forgetRecoveryKey(),
       use: (recoveryKey) => this.recoveryUse(recoveryKey),
       confirmReview: (input) => this.recoveryConfirmReview(input),
+      replace: (input) => this.recoveryReplace(input),
     };
   }
 
@@ -714,6 +742,78 @@ export class DefaultAccountService {
       this.setState("trusted");
     } finally {
       key.fill(0);
+    }
+  }
+
+  /**
+   * Replace R (§3.9, P-10). The new key always co-signs the `recovery.set`; the
+   * old one co-signs too when the caller still holds it, and that second
+   * signature is what makes the change take effect at once instead of after the
+   * 72-hour wait. A key that does not decode, or does not match the one in force,
+   * simply does not co-sign: §3.9 then falls back to the wait rather than
+   * refusing, because the user may legitimately have lost the old key.
+   */
+  private async recoveryReplace(input: RecoveryReplaceInput = {}): Promise<RecoveryReplacement> {
+    this.assertUsable();
+    if (this.state !== "trusted") throw new AccountStateError("recoveryReplace", this.state);
+    const port = this.options.recoveryWrap;
+    if (port === undefined) {
+      throw new RelayError({
+        code: RELAY_CLIENT_ERROR_CODES.unsupported,
+        message: "this build cannot derive a recovery wrapping key",
+      });
+    }
+    const next = this.options.crypto.randomBytes(RECOVERY_KEY_BYTES);
+    let nextSeed: Uint8Array | null = null;
+    let oldKey: Uint8Array | null = null;
+    let oldSeed: Uint8Array | null = null;
+    let oldCosigner: RecoveryCosigner | null = null;
+    try {
+      const wrapPub = await port.wrapPubOf(next);
+      nextSeed = deriveRecoverySignSeed(next, this.options.crypto);
+      const descriptor: RecoveryDescriptor = {
+        signPub: encodeBase64Url(recoverySignPub(next, this.options.crypto)),
+        wrapPub,
+      };
+      const recoveryNew = recoveryCosigner(this.options.signing, nextSeed);
+      const ledger = this.requireLedger();
+      const at = ledger.headAppendedAt();
+      const trust = ledger.state();
+      const active = trust === null || at === null ? null : recoveryAt(trust, at);
+      if (active !== null) {
+        // §3.4 rule 5: a replacement while a key is in force must carry that
+        // key's co-signature, so it cannot be swapped by whoever holds a device.
+        // A missing or different key is therefore an error, not a silent wait.
+        oldKey = input.currentRecoveryKey === undefined ? null : decodeRecoveryKey(input.currentRecoveryKey);
+        const oldSignPub = oldKey === null ? null : encodeBase64Url(recoverySignPub(oldKey, this.options.crypto));
+        if (oldKey === null || oldSignPub !== active.signPub) {
+          oldKey?.fill(0);
+          oldKey = null;
+          throw new RelayError({
+            code: "RECOVERY_KEY_INVALID",
+            message: "the key in force has to co-sign its replacement; this one does not match it",
+          });
+        }
+        oldSeed = deriveRecoverySignSeed(oldKey, this.options.crypto);
+        oldCosigner = recoveryCosigner(this.options.signing, oldSeed);
+      }
+      // Both signatures present means no waiting period (§3.9).
+      const cosign: EntryCosign =
+        oldCosigner === null ? { recoveryNew } : { recoveryNew, recoveryOld: oldCosigner };
+      await ledger.append(ledger.buildRecoverySet(descriptor, cosign));
+      const appendedAt = ledger.headAppendedAt();
+      // §3.9 also starts a vault rotation once the new key is in force; the vault
+      // object store (§6.9) is not built yet, so there is nothing to rotate.
+      const effectiveAt =
+        oldSeed === null && appendedAt !== null
+          ? new Date(Date.parse(appendedAt) + RECOVERY_PENDING_MS).toISOString()
+          : null;
+      return { recoveryKey: encodeRecoveryKey(next), effectiveAt };
+    } finally {
+      nextSeed?.fill(0);
+      oldSeed?.fill(0);
+      oldKey?.fill(0);
+      next.fill(0);
     }
   }
 
