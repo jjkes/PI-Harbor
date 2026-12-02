@@ -1,0 +1,302 @@
+import { randomUUID } from "node:crypto";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import { createAdminSurface, type AdminResponse } from "../admin/surface.js";
+import { type LinkHub, createLinkHub } from "../link/hub.js";
+import { createPairingMailbox } from "../pairing/mailbox.js";
+import { createChallengeStore } from "../auth/challenge.js";
+import { createRateLimiter } from "../auth/limiter.js";
+import { LIMITS, type RelayConfig } from "../config.js";
+import type { RelayDb } from "../db/relay-db.js";
+import { clientIp, type RelayHandler, type RelayRequest, type RelayResponse, type RelayServices } from "./context.js";
+import { isRelayHttpError, RelayHttpError } from "./errors.js";
+import { createRouter, type RouteDefinition } from "./router.js";
+import { AUTH_ROUTES } from "./routes-auth.js";
+import { DEVICE_ROUTES } from "./routes-devices.js";
+import { LEDGER_ROUTES } from "./routes-ledger.js";
+import { PAIRING_ROUTES } from "./routes-pairing.js";
+
+/** The routes this relay build serves (detailed design §2.4). */
+export const RELAY_ROUTES: readonly RouteDefinition<RelayHandler>[] = [
+  ...AUTH_ROUTES,
+  ...DEVICE_ROUTES,
+  ...LEDGER_ROUTES,
+  ...PAIRING_ROUTES,
+];
+
+export interface RelayAddress {
+  readonly host: string;
+  readonly port: number;
+}
+
+export interface RelayServerOptions {
+  readonly config: RelayConfig;
+  readonly db: RelayDb;
+  /** Injected clock; tests advance it by hand, production passes `Date.now`. */
+  readonly now?: () => number;
+  /** The SQLite file behind `db`, so the admin overview can show its size. */
+  readonly dbPath?: string;
+}
+
+export interface RelayServer {
+  /** `http://host:port` once listening, `config.publicOrigin` before that. */
+  readonly url: string;
+  listen(): Promise<RelayAddress>;
+  /** Idempotent; waits for in-flight requests to finish. */
+  close(): Promise<void>;
+}
+
+const BODY_TOO_LARGE = 413;
+
+/** How often the pairing mailbox is swept for expiry (detailed design §2.7). */
+const PAIRING_SWEEP_INTERVAL_MS = 30_000;
+
+/**
+ * The relay's HTTP surface (detailed design §2.4): JSON in, JSON out, one
+ * `requestId` per request, a 64 KiB body cap, and an error body for every
+ * failure. The server owns only transport concerns; every rule lives in a route.
+ */
+export function createRelayServer(options: RelayServerOptions): RelayServer {
+  const now = options.now ?? Date.now;
+  /*
+   * The link hub comes first: the pairing mailbox pushes its `pairing.event`
+   * frames over the device long connection, so it needs a hub to notify.
+   */
+  const link: LinkHub = createLinkHub({ config: options.config, db: options.db, now });
+  const services: RelayServices = {
+    config: options.config,
+    db: options.db,
+    now,
+    challenges: createChallengeStore({ now }),
+    limiter: createRateLimiter({ now }),
+    pairings: createPairingMailbox({
+      db: options.db,
+      now,
+      notify: (accountId, deviceId, frame) => link.notifyDevice(accountId, deviceId, frame),
+    }),
+  };
+  const router = createRouter<RelayHandler>(RELAY_ROUTES);
+  /*
+   * `null` when RELAY_ADMIN_SECRET is unset: the admin pages then do not exist
+   * at all, and their path falls through to the ordinary 404 (admin/surface.ts).
+   */
+  const admin = createAdminSurface({
+    config: options.config,
+    db: options.db,
+    now,
+    ...(options.dbPath === undefined ? {} : { dbPath: options.dbPath }),
+  });
+  let address: RelayAddress | null = null;
+  let closing: Promise<void> | null = null;
+  /*
+   * The device long connection shares this listener: `ws` takes over the
+   * `upgrade` event, so `/v1/link` never reaches the JSON handler below.
+   */
+  const server = createServer((request, response) => {
+    void handle(request, response);
+  });
+  link.attach(server);
+
+  /*
+   * The mailbox's own sweeper (detailed design §2.7): every thirty seconds it
+   * expires mailboxes, tells both sides, and deletes rows a day past expiry.
+   * `unref` keeps the timer from holding the process open; `close()` clears it.
+   */
+  const pairingSweep = setInterval(() => {
+    try {
+      services.pairings.sweep();
+    } catch (error) {
+      process.emitWarning(`the pairing mailbox sweep failed: ${String(error)}`);
+    }
+  }, PAIRING_SWEEP_INTERVAL_MS);
+  pairingSweep.unref();
+
+  async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    const requestId = randomUUID();
+    try {
+      const url = new URL(request.url ?? "/", "http://relay.invalid");
+      if (admin !== null && admin.matches(url.pathname)) {
+        const result = await admin.handle({
+          method: request.method ?? "GET",
+          pathname: url.pathname,
+          query: url.searchParams,
+          headers: request.headers,
+          clientIp: clientIp(options.config, request.headers, request.socket.remoteAddress),
+          form: () => readFormBody(request),
+        });
+        writeAdmin(response, requestId, result);
+        return;
+      }
+      const match = router.match(request.method ?? "GET", url.pathname);
+      if (match === null) throw new RelayHttpError({ status: 404, code: "RELAY_NOT_FOUND", message: "no such route" });
+      const body = await readJsonBody(request);
+      const context: RelayRequest = {
+        method: request.method ?? "GET",
+        pathname: url.pathname,
+        query: url.searchParams,
+        params: match.params,
+        headers: request.headers,
+        body,
+        clientIp: clientIp(options.config, request.headers, request.socket.remoteAddress),
+        requestId,
+      };
+      const result = await match.value(context, services);
+      write(response, requestId, result.status, result.body, result.headers);
+    } catch (error) {
+      writeFailure(response, requestId, error);
+    }
+  }
+
+  return {
+    get url(): string {
+      if (address === null) return options.config.publicOrigin;
+      const host = address.host === "0.0.0.0" || address.host === "::" || address.host === "" ? "127.0.0.1" : address.host;
+      return `http://${host.includes(":") ? `[${host}]` : host}:${address.port}`;
+    },
+    listen(): Promise<RelayAddress> {
+      return new Promise((resolve, reject) => {
+        const onError = (error: Error) => {
+          server.off("listening", onListening);
+          reject(error);
+        };
+        const onListening = () => {
+          server.off("error", onError);
+          const bound = server.address() as AddressInfo | null;
+          if (bound === null) {
+            reject(new Error("the relay server reports no listening address"));
+            return;
+          }
+          address = { host: options.config.listen.host, port: bound.port };
+          resolve(address);
+        };
+        server.once("error", onError);
+        server.once("listening", onListening);
+        server.listen({ host: options.config.listen.host, port: options.config.listen.port });
+      });
+    },
+    close(): Promise<void> {
+      if (closing !== null) return closing;
+      closing = new Promise<void>((resolve, reject) => {
+        clearInterval(pairingSweep);
+        link.closeAll();
+        server.close((error) => {
+          if (error !== undefined) reject(error);
+          else resolve();
+        });
+        server.closeAllConnections();
+      });
+      return closing;
+    },
+  };
+}
+
+/**
+ * One JSON value per request, read to at most `LIMITS.httpBodyMaxBytes`. A body
+ * over the cap is refused without being buffered further (detailed design §2.4).
+ */
+async function readJsonBody(request: IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of request) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+    size += buffer.byteLength;
+    if (size > LIMITS.httpBodyMaxBytes) {
+      throw new RelayHttpError({
+        status: BODY_TOO_LARGE,
+        code: "RELAY_BAD_REQUEST",
+        message: `the request body is at most ${LIMITS.httpBodyMaxBytes} bytes`,
+      });
+    }
+    chunks.push(buffer);
+  }
+  if (size === 0) return undefined;
+  const text = Buffer.concat(chunks).toString("utf8");
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new RelayHttpError({ status: 400, code: "RELAY_BAD_REQUEST", message: "the request body is not valid JSON" });
+  }
+}
+
+function write(
+  response: ServerResponse,
+  requestId: string,
+  status: number,
+  body: unknown,
+  headers?: Readonly<Record<string, string>>,
+): void {
+  response.writeHead(status, {
+    "cache-control": "no-store",
+    "x-request-id": requestId,
+    ...(body === undefined ? {} : { "content-type": "application/json; charset=utf-8" }),
+    ...headers,
+  });
+  if (body === undefined || status === 204) {
+    response.end();
+    return;
+  }
+  response.end(JSON.stringify(body));
+}
+
+/**
+ * A known failure keeps its status, code and (for a rate limit) `Retry-After`.
+ * Anything else is a defect: the client gets a request id and nothing else, and
+ * the detail goes to the log without tokens, passwords or challenge values
+ * (there are none in an HTTP request body worth printing).
+ */
+function writeFailure(response: ServerResponse, requestId: string, error: unknown): void {
+  if (response.headersSent) {
+    response.end();
+    return;
+  }
+  if (isRelayHttpError(error)) {
+    const retryAfter = error.retryAfterSeconds;
+    write(
+      response,
+      requestId,
+      error.status,
+      error.status === 500 ? error.toErrorBody(requestId) : error.toErrorBody(),
+      retryAfter === undefined ? undefined : { "retry-after": String(retryAfter) },
+    );
+    return;
+  }
+  const detail = error instanceof Error ? `${error.name}: ${error.message}` : "not an Error";
+  console.error(`relay request ${requestId} failed: ${detail}`);
+  write(response, requestId, 500, { code: "RELAY_INTERNAL", message: "the relay failed to handle the request", requestId });
+}
+
+/** An admin form body is at most this large; the forms carry a few short fields. */
+const ADMIN_FORM_MAX_BYTES = 8 * 1024;
+
+/**
+ * The `application/x-www-form-urlencoded` body of an admin `POST`. `/v1` keeps
+ * its JSON-only reader; only the admin forms parse this way.
+ */
+async function readFormBody(request: IncomingMessage): Promise<URLSearchParams> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of request) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+    size += buffer.byteLength;
+    if (size > ADMIN_FORM_MAX_BYTES) {
+      throw new RelayHttpError({
+        status: BODY_TOO_LARGE,
+        code: "RELAY_BAD_REQUEST",
+        message: `the admin form body is at most ${ADMIN_FORM_MAX_BYTES} bytes`,
+      });
+    }
+    chunks.push(buffer);
+  }
+  return new URLSearchParams(Buffer.concat(chunks).toString("utf8"));
+}
+
+/** An admin response is HTML with its own headers, which carry its security policy. */
+function writeAdmin(response: ServerResponse, requestId: string, result: AdminResponse): void {
+  response.writeHead(result.status, {
+    "cache-control": "no-store",
+    "x-request-id": requestId,
+    ...(result.body === "" ? {} : { "content-type": "text/html; charset=utf-8" }),
+    ...result.headers,
+  });
+  response.end(result.body);
+}

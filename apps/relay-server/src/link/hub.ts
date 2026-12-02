@@ -1,0 +1,231 @@
+import type { IncomingMessage, Server } from "node:http";
+import type { Duplex } from "node:stream";
+import { LINK_SUBPROTOCOL, type LinkFrame } from "@pi-harbor/shared/relay";
+import { WebSocketServer } from "ws";
+import type { RelayConfig } from "../config.js";
+import type { RelayDb } from "../db/relay-db.js";
+import { type LinkConnection, createLinkConnection } from "./connection.js";
+import { CLOSE_GOING_AWAY, CLOSE_NORMAL, CLOSE_POLICY, LINK_SWEEP_INTERVAL_MS, LINK_UPLOAD_LIMIT } from "./frames.js";
+import { type Presence, createPresence } from "./presence.js";
+import { type RouteDirectory, type RouteTable, createRouteTable } from "./routes.js";
+
+/*
+ * The device long connection endpoint (detailed design §2.8): `GET /v1/link`,
+ * upgraded to `pi-relay.link.v1`. The hub owns the one copy of the online view,
+ * the route table and the per-device connection map, and it runs the single
+ * sweeper that drives every deadline the link has.
+ */
+
+export const LINK_PATH = "/v1/link";
+
+/** How often the injected clock is consulted for a blocked device or a disabled account. */
+const DEVICE_CHECK_INTERVAL_MS = 1_000;
+
+export interface LinkHubOptions {
+  readonly config: RelayConfig;
+  readonly db: RelayDb;
+  readonly now?: () => number;
+}
+
+export interface LinkHub {
+  /** The path this hub answers an upgrade on. */
+  readonly path: string;
+  /** Registers the `upgrade` listener; call once, before `listen`. */
+  attach(server: Server): void;
+  /** Shutdown: every connection closes with 1001 and no route is replayed. */
+  closeAll(): void;
+  connectionCount(): number;
+  /**
+   * Deliver one server-initiated frame (a `pairing.event`) to a device's live
+   * connection. `false` when that device has no ready connection; nothing is
+   * queued, because both pairing ends poll the mailbox after reconnecting.
+   */
+  notifyDevice(accountId: string, deviceId: string, frame: LinkFrame): boolean;
+  /** The route table, for the admin and debug surface. */
+  readonly routes: RouteTable;
+  /** One sweeper pass. The hub calls it on a timer; tests may call it directly. */
+  tick(): void;
+}
+
+export function createLinkHub(options: LinkHubOptions): LinkHub {
+  const now = options.now ?? Date.now;
+  const db = options.db;
+  /** Every connection that has not finished yet, handshaking or ready. */
+  const connections = new Set<LinkConnection>();
+  /** The one live connection per device, keyed by account and then by device. */
+  const sessions = new Map<string, Map<string, LinkConnection>>();
+
+  const presence: Presence = createPresence({
+    db,
+    now,
+    deliver(accountId, frame, exceptDeviceId) {
+      const held = sessions.get(accountId);
+      if (held === undefined) return;
+      for (const [deviceId, session] of held) {
+        if (deviceId === exceptDeviceId) continue;
+        session.send(frame);
+      }
+    },
+  });
+
+  const directory: RouteDirectory = {
+    session(accountId, deviceId) {
+      return sessions.get(accountId)?.get(deviceId) ?? null;
+    },
+    view(accountId, deviceId) {
+      const entry = presence.view(accountId, deviceId);
+      return { online: entry.online, sharing: entry.sharing };
+    },
+  };
+  const routes = createRouteTable({ db, now, directory });
+
+  const selectDevice = db.connection.prepare(
+    `SELECT d.relay_state, a.status AS account_status
+     FROM devices d JOIN accounts a ON a.id = d.account_id
+     WHERE d.account_id = ? AND d.device_id = ?`,
+  );
+
+  const wss = new WebSocketServer({
+    noServer: true,
+    maxPayload: LINK_UPLOAD_LIMIT,
+    handleProtocols: (protocols) => (protocols.has(LINK_SUBPROTOCOL) ? LINK_SUBPROTOCOL : false),
+  });
+
+  let sweeper: NodeJS.Timeout | null = null;
+  let nextDeviceCheck = 0;
+  let attached = false;
+
+  function register(session: LinkConnection): void {
+    const held = sessions.get(session.accountId);
+    const previous = held?.get(session.deviceId);
+    // One live connection per device: the newer one wins, the older says 1000.
+    if (previous !== undefined && previous !== session) previous.close(CLOSE_NORMAL, "superseded by a newer connection");
+    if (held === undefined) {
+      const created = new Map<string, LinkConnection>();
+      created.set(session.deviceId, session);
+      sessions.set(session.accountId, created);
+      return;
+    }
+    held.set(session.deviceId, session);
+  }
+
+  /** `true` when this session was still the device's current connection. */
+  function unregister(session: LinkConnection): boolean {
+    const held = sessions.get(session.accountId);
+    if (held?.get(session.deviceId) !== session) return false;
+    held.delete(session.deviceId);
+    if (held.size === 0) sessions.delete(session.accountId);
+    return true;
+  }
+
+  function notifyDevice(accountId: string, deviceId: string, frame: LinkFrame): boolean {
+    const session = sessions.get(accountId)?.get(deviceId);
+    if (session === undefined) return false;
+    session.send(frame);
+    return true;
+  }
+
+  function accept(socket: import("ws").WebSocket): void {
+    const connection = createLinkConnection(socket, {
+      config: options.config,
+      db,
+      now,
+      presence,
+      routes,
+      register,
+      unregister,
+      released: (session) => {
+        connections.delete(session);
+      },
+    });
+    connections.add(connection);
+  }
+
+  /** A device removed, blocked or under a disabled account may not hold a link. */
+  function checkDevices(): void {
+    for (const connection of connections) {
+      if (!connection.ready) continue;
+      const row = selectDevice.get(connection.accountId, connection.deviceId);
+      if (row === undefined || String(row.relay_state) === "blocked") {
+        connection.block("DEVICE_BLOCKED");
+        continue;
+      }
+      if (String(row.account_status) === "disabled") connection.block("RELAY_ACCOUNT_DISABLED");
+    }
+  }
+
+  function tick(): void {
+    const at = now();
+    for (const connection of connections) connection.tick(at);
+    routes.sweep(at);
+    if (at >= nextDeviceCheck) {
+      nextDeviceCheck = at + DEVICE_CHECK_INTERVAL_MS;
+      checkDevices();
+    }
+  }
+
+  function offersLinkProtocol(request: IncomingMessage): boolean {
+    const header = request.headers["sec-websocket-protocol"];
+    const value = Array.isArray(header) ? header.join(",") : header;
+    if (value === undefined) return false;
+    return value.split(",").some((entry) => entry.trim() === LINK_SUBPROTOCOL);
+  }
+
+  function refuse(socket: Duplex, status: number, reason: string): void {
+    // No `Sec-WebSocket-Accept`, so a client cannot mistake this for a handshake.
+    socket.end(`HTTP/1.1 ${status} ${reason}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+  }
+
+  function onUpgrade(request: IncomingMessage, socket: Duplex, head: Buffer): void {
+    let pathname: string;
+    try {
+      pathname = new URL(request.url ?? "/", "http://relay.invalid").pathname;
+    } catch {
+      refuse(socket, 400, "Bad Request");
+      return;
+    }
+    if (request.method !== "GET" || pathname !== LINK_PATH) {
+      refuse(socket, 404, "Not Found");
+      return;
+    }
+    if (!offersLinkProtocol(request)) {
+      // A link without the subprotocol is a client that speaks something else.
+      refuse(socket, 400, "Bad Request");
+      return;
+    }
+    wss.handleUpgrade(request, socket, head, (ws) => {
+      accept(ws);
+    });
+  }
+
+  return {
+    path: LINK_PATH,
+    notifyDevice,
+    routes,
+    attach(server: Server): void {
+      if (attached) return;
+      attached = true;
+      server.on("upgrade", onUpgrade);
+      sweeper = setInterval(tick, LINK_SWEEP_INTERVAL_MS);
+      // The sweeper must never be the reason the process stays alive.
+      sweeper.unref();
+    },
+    closeAll(): void {
+      // Before the connections close: their route closes must not touch a
+      // database the caller is about to shut down.
+      routes.shutdown();
+      if (sweeper !== null) {
+        clearInterval(sweeper);
+        sweeper = null;
+      }
+      for (const connection of [...connections]) connection.close(CLOSE_GOING_AWAY, "the relay is shutting down");
+      connections.clear();
+      sessions.clear();
+    },
+    connectionCount(): number {
+      return connections.size;
+    },
+    tick,
+  };
+}
+
