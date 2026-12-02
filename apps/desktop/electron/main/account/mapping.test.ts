@@ -220,7 +220,11 @@ describe("toAccountState", () => {
       reachable: null,
       secretProtection: "os",
     });
-    assert.deepEqual(pending.recovery, { state: "pending" });
+    // A replacement inside its wait reports when it takes effect (§3.9, P-10).
+    assert.deepEqual(pending.recovery, {
+      state: "pending",
+      effectiveAt: "2026-12-03T00:00:00.000Z",
+    });
 
     const unset = toAccountState({
       snapshot: snapshot({ trust: trust([]) }),

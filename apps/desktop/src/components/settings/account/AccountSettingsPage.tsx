@@ -38,6 +38,7 @@ import { SignInSection } from "./SignInSection";
 import { DevicesSection } from "./DevicesSection";
 import { SharingSection } from "./SharingSection";
 import { PairingSection } from "./PairingDialogs";
+import { RecoverySection } from "./RecoveryDialogs";
 
 export function AccountSettingsPage() {
   const { t } = useTranslation();
@@ -171,6 +172,7 @@ export function AccountSettingsPage() {
       {sections.sharing ? <SharingSection state={state} /> : null}
 
       {sections.pairing ? <PairingSection state={state} /> : null}
+      {sections.pairing ? <RecoverySection state={state} /> : null}
 
       {sections.advanced ? <AdvancedSection /> : null}
 

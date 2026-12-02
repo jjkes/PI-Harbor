@@ -21,6 +21,7 @@ import {
   deviceFingerprint,
 } from "@pi-harbor/shared";
 import type { ConnectionPath } from "@pi-harbor/shared/relay";
+import { RECOVERY_PENDING_MS } from "@pi-harbor/relay-client/protocol";
 
 /* The relay client's shape, restated structurally. */
 
@@ -55,7 +56,10 @@ export interface SnapshotTrust {
   readonly devices: ReadonlyMap<string, SnapshotDevice>;
   readonly recovery: {
     readonly active?: unknown;
-    readonly pending?: { readonly relayAppendedAt: string } | undefined;
+    /** The entry that started the wait, and the device that signed it (§3.9). */
+    readonly pending?:
+      | { readonly relayAppendedAt: string; readonly signer?: string | undefined }
+      | undefined;
   };
 }
 
@@ -193,7 +197,7 @@ export function toAccountState(input: AccountStateInput): AccountState {
     sharing: SHARING_OFF,
     removals: [],
     undeliveredWithdrawals: [],
-    recovery: toRecovery(snapshot?.trust ?? null),
+    recovery: toRecovery(snapshot?.trust ?? null, state),
     vaultSync: VAULT_SYNC_OFF,
     alerts: [],
   };
@@ -303,13 +307,29 @@ function toPairingView(pairing: PairingSnapshotLike | null | undefined): Account
 }
 
 /**
- * The recovery key in force, as far as the folded chain shows it. The waiting
- * period, `effectiveAt` and `initiatedBy` belong to the recovery implementation
- * (§3.9), which this client does not have, so they stay absent.
+ * The recovery key in force, as the folded chain shows it (§3.9). A replacement
+ * still inside its 72-hour wait reports when it takes effect and who started it,
+ * so P-10 can say both instead of only "pending".
  */
-function toRecovery(trust: SnapshotTrust | null): AccountRecoveryView {
-  if (trust === null) return { state: "unset" };
-  if (trust.recovery.pending !== undefined) return { state: "pending" };
-  if (trust.recovery.active !== undefined) return { state: "active" };
-  return { state: "unset" };
+function toRecovery(trust: SnapshotTrust | null, state: AccountTrust): AccountRecoveryView {
+  // The review gate outranks the key itself: until the user confirms, this
+  // device is not trusted and the dialog asks for the key again.
+  const reviewNeedsKey = state === "recoveryReview";
+  if (trust === null) return reviewNeedsKey ? { state: "unset", reviewNeedsKey } : { state: "unset" };
+  const pending = trust.recovery.pending;
+  if (pending !== undefined) {
+    const signer = pending.signer;
+    const initiatedBy =
+      signer === undefined ? undefined : (trust.devices.get(signer)?.descriptor.label ?? signer);
+    return {
+      state: "pending",
+      effectiveAt: new Date(Date.parse(pending.relayAppendedAt) + RECOVERY_PENDING_MS).toISOString(),
+      ...(initiatedBy === undefined ? {} : { initiatedBy }),
+      ...(reviewNeedsKey ? { reviewNeedsKey } : {}),
+    };
+  }
+  if (trust.recovery.active !== undefined) {
+    return reviewNeedsKey ? { state: "active", reviewNeedsKey } : { state: "active" };
+  }
+  return reviewNeedsKey ? { state: "unset", reviewNeedsKey } : { state: "unset" };
 }
