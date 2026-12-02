@@ -1,6 +1,13 @@
-import type { DeviceDescriptor, LedgerHead, LoginDevice, LoginRequest } from "@pi-harbor/shared/relay";
+import type { DeviceDescriptor, LedgerHead, LoginDevice, LoginRequest, RecoveryDescriptor } from "@pi-harbor/shared/relay";
 import type { CryptoProvider, WebSocketFactory } from "../protocol/crypto.js";
 import type { TrustState } from "../protocol/ledger-fold.js";
+import {
+  deriveRecoverySignSeed,
+  encodeRecoveryKey,
+  RECOVERY_KEY_BYTES,
+  recoverySignPub,
+} from "../protocol/recovery-codes.js";
+import { encodeBase64Url } from "../protocol/encoding.js";
 import { RelayAccountClient } from "./client.js";
 import { AccountStateError, isRelayError, RELAY_CLIENT_ERROR_CODES, RelayError } from "./errors.js";
 import {
@@ -13,7 +20,7 @@ import {
   toStoredIdentity,
   withLabel,
 } from "./identity.js";
-import { accountLedgerStorage, LedgerClient } from "./ledger.js";
+import { accountLedgerStorage, type EntryCosign, LedgerClient, recoveryCosigner } from "./ledger.js";
 import { PairingController, type PairingSnapshot } from "./pairing.js";
 import type { SigningPort } from "./ports.js";
 import {
@@ -116,6 +123,32 @@ export interface PairingService {
   snapshot(): PairingSnapshot | null;
 }
 
+/**
+ * Where the recovery key's wrapping public key comes from (§3.9, §6.7). That
+ * derivation runs in host-core and nowhere else, so the service asks for the
+ * public half instead of computing it — two implementations of a clamp is how a
+ * recovery key ends up unlocking nothing.
+ */
+export interface RecoveryWrapPort {
+  /** `wrapPub` as base64url, for the recovery descriptor; throws if it cannot derive. */
+  wrapPubOf(recoveryKey: Uint8Array): Promise<string>;
+}
+
+/**
+ * The recovery key held for `completeGenesis` (detailed design §3.9, P-03). The
+ * key is in memory only: `create` mints it, `discard` forgets it, and committing
+ * the genesis entry consumes it. A crash before that leaves the account in
+ * `genesisPending`, which is exactly where the user has to generate a new one.
+ */
+export interface RecoveryService {
+  /** Mint R and answer the code to show once. */
+  create(): { recoveryKey: string };
+  /** True while a key is waiting to be committed. */
+  pending(): boolean;
+  /** Forget the held key without committing it. */
+  discard(): void;
+}
+
 export interface AccountServiceOptions {
   /** Relay origin from build configuration; there is no `setRelayUrl` (§3.13). */
   relayOrigin: string;
@@ -151,6 +184,12 @@ export interface AccountServiceOptions {
   };
   /** Diagnostics for the link: socket errors, malformed frames, failed pulls. */
   log?: (message: string) => void;
+  /**
+   * Where the recovery wrapping public key is derived (§3.9). Absent means
+   * `completeGenesis({ includeRecovery: true })` cannot run, and it says so
+   * instead of writing a genesis entry with an unusable recovery key.
+   */
+  recoveryWrap?: RecoveryWrapPort;
 }
 
 export type Unsubscribe = () => void;
@@ -186,6 +225,10 @@ export class DefaultAccountService {
    * hold it once and still see every mailbox opened later.
    */
   readonly pairing: PairingService;
+  /** The recovery key held for `completeGenesis` (§3.9); never persisted. */
+  readonly recovery: RecoveryService;
+  /** R itself, while a genesis entry is being prepared. */
+  private recoveryKey: Uint8Array | null = null;
   private readonly timers: LinkTimerPort;
   private readonly connectionPathSelector: ConnectionPathSelector;
   private readonly changeListeners = new Set<(snapshot: AccountSnapshot) => void>();
@@ -250,6 +293,7 @@ export class DefaultAccountService {
       onChange: () => this.emit(),
     });
     this.pairing = this.createPairingPort(this.pairingController);
+    this.recovery = this.createRecoveryPort();
   }
 
   /** Self-check, load, refresh, pull. Safe to call more than once. */
@@ -292,6 +336,7 @@ export class DefaultAccountService {
   async dispose(): Promise<void> {
     this.disposed = true;
     this.stopLink();
+    this.forgetRecoveryKey();
     this.pairingController.dispose();
     this.connectionPathSelector.dispose();
     this.changeListeners.clear();
@@ -374,17 +419,28 @@ export class DefaultAccountService {
     await this.queue.run(async () => {
       this.assertUsable();
       if (this.state !== "genesisPending") throw new AccountStateError("completeGenesis", this.state);
-      if (input.includeRecovery) {
-        throw new RelayError({
-          code: RELAY_CLIENT_ERROR_CODES.unsupported,
-          message: "recovery keys are not part of the account client yet",
-        });
-      }
       const identity = this.requireIdentity();
       const ledger = this.requireLedger();
-      const result = await ledger.append(ledger.buildGenesis(descriptorOf(identity)));
-      await this.documents.update((document) => ({ ...document, genesisHash: result.entryHash }));
-      this.setState("trusted");
+      // A recovery key leaves this object the moment the genesis entry commits or
+      // the append fails: either way the user has to generate a new one, which is
+      // what §3.9 asks for.
+      let recoveryKey: Uint8Array | null = input.includeRecovery ? this.takeRecoveryKey() : null;
+      let seed: Uint8Array | null = null;
+      try {
+        let options: { recovery?: RecoveryDescriptor; cosign?: EntryCosign } = {};
+        if (recoveryKey !== null) {
+          const built = await this.recoveryGenesis(recoveryKey);
+          options = built.options;
+          seed = built.seed;
+        }
+        const result = await ledger.append(ledger.buildGenesis(descriptorOf(identity), options));
+        await this.documents.update((document) => ({ ...document, genesisHash: result.entryHash }));
+        this.setState("trusted");
+      } finally {
+        seed?.fill(0);
+        recoveryKey?.fill(0);
+        recoveryKey = null;
+      }
     });
   }
 
@@ -505,6 +561,74 @@ export class DefaultAccountService {
   /** A mailbox is opened and confirmed from a trusted device only (§3.8). */
   private requirePairingState(operation: string): void {
     if (this.state !== "trusted") throw new AccountStateError(operation, this.state);
+  }
+
+  /**
+   * The §3.9 recovery port. `create` mints R and keeps it here — not in the
+   * document, not in a snapshot — and `discard` or a committed genesis entry is
+   * what clears it. Generating a new one wipes the previous key first, so two
+   * recovery keys never coexist.
+   */
+  private createRecoveryPort(): RecoveryService {
+    return {
+      create: () => {
+        this.assertUsable();
+        if (this.state !== "genesisPending") throw new AccountStateError("recoveryCreate", this.state);
+        this.forgetRecoveryKey();
+        const key = this.options.crypto.randomBytes(RECOVERY_KEY_BYTES);
+        this.recoveryKey = key;
+        return { recoveryKey: encodeRecoveryKey(key) };
+      },
+      pending: () => this.recoveryKey !== null,
+      discard: () => this.forgetRecoveryKey(),
+    };
+  }
+
+  /** Take the held key for the genesis entry; it leaves this object for good. */
+  private takeRecoveryKey(): Uint8Array {
+    const key = this.recoveryKey;
+    this.recoveryKey = null;
+    if (key === null) {
+      throw new RelayError({
+        code: "RECOVERY_KEY_INVALID",
+        message: "no recovery key was created for this account",
+      });
+    }
+    return key;
+  }
+
+  /**
+   * The recovery descriptor and co-signature the genesis entry carries (§3.9).
+   * `wrapPub` comes from host-core: the wrapping derivation runs there only.
+   */
+  private async recoveryGenesis(key: Uint8Array): Promise<{
+    options: { recovery: RecoveryDescriptor; cosign: EntryCosign };
+    seed: Uint8Array;
+  }> {
+    const port = this.options.recoveryWrap;
+    if (port === undefined) {
+      throw new RelayError({
+        code: RELAY_CLIENT_ERROR_CODES.unsupported,
+        message: "this build cannot derive a recovery wrapping key",
+      });
+    }
+    const wrapPub = await port.wrapPubOf(key);
+    const seed = deriveRecoverySignSeed(key, this.options.crypto);
+    return {
+      options: {
+        recovery: {
+          signPub: encodeBase64Url(recoverySignPub(key, this.options.crypto)),
+          wrapPub,
+        },
+        cosign: { recoveryNew: recoveryCosigner(this.options.signing, seed) },
+      },
+      seed,
+    };
+  }
+
+  private forgetRecoveryKey(): void {
+    this.recoveryKey?.fill(0);
+    this.recoveryKey = null;
   }
 
   /**

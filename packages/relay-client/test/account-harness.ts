@@ -24,7 +24,7 @@ import {
   memoryAccountStore,
   type SecretProtector,
 } from "../src/account/store.js";
-import { DefaultAccountService, type AccountSnapshot } from "../src/account/service.js";
+import { DefaultAccountService, type AccountSnapshot, type RecoveryWrapPort } from "../src/account/service.js";
 import { emptyAccountDocument } from "../src/account/store.js";
 import { type DeviceIdentity, toStoredIdentity } from "../src/account/identity.js";
 import { encodeBase64Url } from "../src/protocol/encoding.js";
@@ -531,6 +531,8 @@ export function createAccountHarness(
     relay?: FakeRelay;
     /** A socket factory, so the device link opens and `pairing.event` can arrive. */
     sockets?: WebSocketFactory;
+    /** Where the recovery wrapping public key comes from (§3.9). */
+    recoveryWrap?: RecoveryWrapPort;
   } = {},
 ): AccountHarness {
   const clock = new FakeClock();
@@ -558,6 +560,7 @@ export function createAccountHarness(
     fetch: relay.fetch,
     now: clock.now,
     ...(options.sockets === undefined ? {} : { sockets: options.sockets }),
+    ...(options.recoveryWrap === undefined ? {} : { recoveryWrap: options.recoveryWrap }),
   });
   service.onChange((snapshot) => snapshots.push(snapshot));
   service.onAccessToken((event) => accessTokens.push(event.token));

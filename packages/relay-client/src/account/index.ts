@@ -95,6 +95,8 @@ export {
   type DisabledReason,
   type HostCandidate,
   type PairingService,
+  type RecoveryService,
+  type RecoveryWrapPort,
   type SignInInput,
   type Unsubscribe,
 } from "./service.js";

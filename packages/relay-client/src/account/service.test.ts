@@ -9,7 +9,7 @@ import {
   TEST_PASSWORD,
   testDevice,
 } from "../../test/account-harness.js";
-import { AccountStateError, isRelayError, RELAY_CLIENT_ERROR_CODES, type RelayError } from "./errors.js";
+import { AccountStateError, isRelayError, type RelayError } from "./errors.js";
 import type { AccountSnapshot } from "./service.js";
 import { entryHash } from "../protocol/index.js";
 
@@ -172,12 +172,13 @@ describe("AccountService genesis", () => {
     expect(error).toBeInstanceOf(AccountStateError);
   });
 
-  it("reports recovery keys as unsupported", async () => {
+  it("needs a recovery key before a recovery genesis", async () => {
     const { service } = harness();
     await service.signIn({ email: TEST_EMAIL, password: TEST_PASSWORD, setupCode: "activate-code" });
     const error = await failureOf(service.completeGenesis({ includeRecovery: true }));
     expect(isRelayError(error)).toBe(true);
-    expect((error as RelayError).code).toBe(RELAY_CLIENT_ERROR_CODES.unsupported);
+    // No key was minted, so there is nothing to commit (§3.9, P-03).
+    expect((error as RelayError).code).toBe("RECOVERY_KEY_INVALID");
   });
 });
 
