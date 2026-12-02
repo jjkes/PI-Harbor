@@ -521,6 +521,9 @@ export class AgentHost {
       pairedDevice: principal.pairedDevice ?? false,
       approverOverride: principal.approverOverride ?? false,
     });
+    const permissionCeilingExempt =
+      (principal.pairedDevice === true && !this.policy.applyCeilingToPairedDevices) ||
+      principal.approverOverride === true;
     const admission: RacpTurnAdmission = forceQueue ? "queue" : params.admission ?? "reject_if_busy";
     const busy = this.isBusy(state);
     let turn: TurnRecord;
@@ -538,6 +541,8 @@ export class AgentHost {
         ...(params.input.voiceOrigin ? { voiceOrigin: params.input.voiceOrigin } : {}),
         ...(params.input.attachments ? { attachments: params.input.attachments } : {}),
         effectivePermissionMode,
+        permissionCeilingExempt,
+        permissionCeiling: effectivePermissionMode,
         ...(idempotencyKey ? { idempotencyKey } : {}),
         inputHash,
         createdAt: this.clock.now(),
@@ -561,6 +566,7 @@ export class AgentHost {
         ...(params.input.voiceOrigin ? { voiceOrigin: params.input.voiceOrigin } : {}),
         ...(params.input.attachments ? { attachments: params.input.attachments } : {}),
         effectivePermissionMode,
+        permissionCeiling: effectivePermissionMode,
         ...(idempotencyKey ? { idempotencyKey } : {}),
         principal,
       });
@@ -989,6 +995,18 @@ export class AgentHost {
         const turn = this.ensureTurn(state, record.id);
         this.startingQueuedTurns.set(sessionId, turn);
         try {
+          // Re-apply the current policy at delivery: a ceiling tightened while
+          // this entry waited must narrow it, and a widened policy must never
+          // widen an entry that was admitted under a stricter one.
+          const permissionCeiling = record.permissionCeilingExempt
+            ? record.effectivePermissionMode
+            : effectiveRemotePermissionMode({
+                sessionMode: record.effectivePermissionMode,
+                policy: this.policy,
+                pairedDevice: false,
+                approverOverride: false,
+              });
+          turn.effectivePermissionMode = permissionCeiling;
           const started = await this.runtime.prompt({
             sessionId,
             content: record.content,
@@ -996,7 +1014,8 @@ export class AgentHost {
             ...(record.userMessageId ? { userMessageId: record.userMessageId } : {}),
             ...(record.voiceOrigin ? { voiceOrigin: record.voiceOrigin } : {}),
             ...(record.attachments ? { attachments: record.attachments } : {}),
-            effectivePermissionMode: record.effectivePermissionMode,
+            effectivePermissionMode: permissionCeiling,
+            permissionCeiling,
             ...(record.idempotencyKey ? { idempotencyKey: record.idempotencyKey } : {}),
             principal: { subject: record.principalSubject, roles: ["controller"] },
           });

@@ -451,3 +451,77 @@ describe("owner-only workspace tool boundary", () => {
     await client.close();
   });
 });
+
+/**
+ * T-HP-06 (spec §4.6, overview §12 item 2): revoking a device used to leave
+ * its established sockets usable until they reconnected. The revoke must
+ * close them and release what they held.
+ */
+describe("device revocation closes live connections", () => {
+  it("closes a revoked device's connection and releases its subscriptions", async () => {
+    const h = await harness();
+    const ownerSide = await h.connect(OWNER_TOKEN);
+    const viewerSide = await h.connect(VIEWER_TOKEN);
+    try {
+      await viewerSide.client.request("session/attach", { sessionId: "s1" });
+      await viewerSide.client.request("events/subscribe", { scope: "host" });
+      expect(h.host.hub.subscriptionCount()).toBe(1);
+      expect(h.server.connectionCount()).toBe(2);
+
+      const revoked = await ownerSide.client.request<{ revoked: boolean }>("session/revoke", { deviceId: "dev_viewer" });
+      expect(revoked.revoked).toBe(true);
+      await flush();
+
+      // The socket is gone, closed by the Host with the revocation code
+      // (`RACP_CLOSE_REVOKED`, pinned here as a wire value).
+      expect(viewerSide.link().isOpen).toBe(false);
+      expect(viewerSide.link().lastClose).toEqual({ code: 4401, reason: "REVOKED" });
+      // Its host subscription is released, not left fanning out to a dead socket.
+      expect(h.host.hub.subscriptionCount()).toBe(0);
+      expect(h.server.connectionCount()).toBe(1);
+      // And the revoked credential cannot open a new one.
+      await expect(h.connect(VIEWER_TOKEN)).rejects.toMatchObject({ code: "REMOTE_AUTH_FAILED" });
+    } finally {
+      await ownerSide.client.close();
+    }
+  });
+
+  it("closes only the revoked subject and leaves no dangling index entries", async () => {
+    const h = await harness();
+    const ownerSide = await h.connect(OWNER_TOKEN);
+    const viewerSide = await h.connect(VIEWER_TOKEN);
+    try {
+      expect(h.server.connectionCountFor("dev_owner")).toBe(1);
+      expect(h.server.connectionCountFor("dev_viewer")).toBe(1);
+
+      const revoked = await ownerSide.client.request<{ revoked: boolean }>("session/revoke", { deviceId: "dev_viewer" });
+      expect(revoked.revoked).toBe(true);
+      await flush();
+
+      expect(ownerSide.link().isOpen).toBe(true);
+      expect(viewerSide.link().isOpen).toBe(false);
+      expect(h.server.connectionCountFor("dev_owner")).toBe(1);
+      expect(h.server.connectionCountFor("dev_viewer")).toBe(0);
+      expect(h.server.connectionCount()).toBe(1);
+      // Closing an already-closed subject is a no-op, not a phantom connection.
+      expect(h.server.closeConnectionsFor("dev_viewer", 4401, "REVOKED")).toBe(0);
+      expect(h.server.closeConnectionsFor("nobody", 4401, "REVOKED")).toBe(0);
+    } finally {
+      await ownerSide.client.close();
+    }
+  });
+
+  it("answers a device that revokes itself before closing it", async () => {
+    const h = await harness();
+    const { client, link } = await h.connect(OWNER_TOKEN);
+    const revoked = await client.request<{ revoked: boolean }>("session/revoke", { deviceId: "dev_owner" });
+    // The response is observed even though the caller is the device being closed.
+    expect(revoked.revoked).toBe(true);
+    await flush();
+    expect(link().isOpen).toBe(false);
+    expect(link().lastClose).toEqual({ code: 4401, reason: "REVOKED" });
+    expect(h.server.connectionCount()).toBe(0);
+    expect(h.host.hub.subscriptionCount()).toBe(0);
+    expect((await h.store.listDevices()).find((device) => device.deviceId === "dev_owner")?.revokedAt).toBeTruthy();
+  });
+});

@@ -41,6 +41,13 @@ export type TurnStartRequest = {
   voiceOrigin?: VoiceOrigin;
   attachments?: AgentPromptAttachment[];
   effectivePermissionMode: RacpPermissionMode;
+  /**
+   * Mode to pin on the durable turn when the input originates remotely.
+   * Remote admission always sets it, even when it equals the session mode, so
+   * widening the session mid-turn cannot widen the turn. Local callers omit
+   * it and keep the session-follows behavior.
+   */
+  permissionCeiling?: RacpPermissionMode;
   idempotencyKey?: string;
   principal: Principal;
 };
@@ -87,6 +94,15 @@ export type QueuedTurnRecord = {
   voiceOrigin?: VoiceOrigin;
   attachments?: AgentPromptAttachment[];
   effectivePermissionMode: RacpPermissionMode;
+  /** Pinned durable-turn ceiling; restored entries keep the persisted mode. */
+  permissionCeiling?: RacpPermissionMode;
+  /**
+   * The principal was exempt from the remote ceiling at admission. Delivery
+   * re-applies the current non-exempt ceiling to queued entries; an exempt
+   * entry keeps its admission mode. Restored entries default to non-exempt,
+   * which fails closed if policy tightened while the Host was down.
+   */
+  permissionCeilingExempt?: boolean;
   idempotencyKey?: string;
   /** Stable hash of the input, so a reused key with different input is a conflict. */
   inputHash: string;

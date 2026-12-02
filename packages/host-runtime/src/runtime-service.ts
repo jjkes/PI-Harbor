@@ -8,6 +8,7 @@ import {
   type AgentEventEnvelope,
   type AgentStatus,
   type AskToolResolution,
+  type RacpPermissionMode,
   type Risk,
   type UiMessage,
 } from "@pi-harbor/shared";
@@ -313,7 +314,22 @@ export class RuntimeService implements RuntimePort {
     const launch = await this.options.launch.resolve(sessionId, session, settings ?? {});
     sidecar.setProjectInstructionRoot(sessionId, launch.projectPath);
 
-    const turnId = await this.beginTurn(sessionId, launch.providerId, launch.modelId, sessionMessage?.origin.messageId);
+    // Remote admission supplies an explicit ceiling and pins even a mode that
+    // equals the session's, so widening the session cannot widen the turn.
+    // Callers without that field only pin a narrowing override; local turns
+    // keep the historical session-follows behavior.
+    const permissionCeiling =
+      request.permissionCeiling ??
+      (request.effectivePermissionMode && this.sessionModeDiffers(session, request.effectivePermissionMode)
+        ? request.effectivePermissionMode
+        : undefined);
+    const turnId = await this.beginTurn(
+      sessionId,
+      launch.providerId,
+      launch.modelId,
+      sessionMessage?.origin.messageId,
+      permissionCeiling ? { permissionCeiling } : undefined,
+    );
 
     let content = sessionMessage?.content ?? request.content;
     let command: string | undefined;
@@ -521,13 +537,26 @@ export class RuntimeService implements RuntimePort {
     }
   }
 
-  /** Open a durable turn row and take ownership of the session for it. */
-  async beginTurn(sessionId: string, providerId: string, modelId: string, sessionMessageId?: string): Promise<string> {
+  /**
+   * Open a durable turn row and take ownership of the session for it.
+   *
+   * `permissionCeiling` pins a remote turn's admission mode on the turn
+   * itself, so widening the session while it runs cannot raise it. Local
+   * turns omit the option and keep the historical behavior.
+   */
+  async beginTurn(
+    sessionId: string,
+    providerId: string,
+    modelId: string,
+    sessionMessageId?: string,
+    options?: { permissionCeiling?: RacpPermissionMode },
+  ): Promise<string> {
     const turn = await this.requireHost().call<{ turnId?: string }>("session.beginTurn", {
       sessionId,
       providerId,
       modelId,
       ...(sessionMessageId ? { sessionMessageId } : {}),
+      ...(options?.permissionCeiling ? { permissionCeiling: options.permissionCeiling } : {}),
     });
     const turnId = String(turn?.turnId ?? "").trim();
     if (!turnId) throw new Error("session.beginTurn returned no turn");

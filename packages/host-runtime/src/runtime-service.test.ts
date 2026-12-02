@@ -226,6 +226,52 @@ describe("RuntimeService prompt lifecycle", () => {
     expect(host.messages.get("s1")?.[0]?.id).toBe(userRow.id);
   });
 
+  it("pins a narrower per-turn ceiling on the durable turn", async () => {
+    const { host, sidecar, service } = build();
+    host.session = { ...host.session, permissionMode: "auto" };
+
+    await service.prompt({
+      sessionId: "s1",
+      content: "remote turn",
+      effectivePermissionMode: "ask",
+      principal: owner,
+    });
+
+    const begin = host.calls.find((call) => call.method === "session.beginTurn");
+    expect(begin?.params.permissionCeiling).toBe("ask");
+    const prompt = sidecar.calls.find((call) => call.method === "agent.prompt");
+    expect(prompt?.params.permissionMode).toBe("ask");
+  });
+
+  it("omits the ceiling when the effective mode matches the session", async () => {
+    const { host, service } = build();
+
+    await service.prompt({
+      sessionId: "s1",
+      content: "local turn",
+      effectivePermissionMode: "ask",
+      principal: owner,
+    });
+
+    const begin = host.calls.find((call) => call.method === "session.beginTurn");
+    expect(begin?.params).not.toHaveProperty("permissionCeiling");
+  });
+
+  it("pins an explicit ceiling even when it matches the session mode", async () => {
+    const { host, service } = build();
+
+    await service.prompt({
+      sessionId: "s1",
+      content: "remote turn at the session mode",
+      effectivePermissionMode: "ask",
+      permissionCeiling: "ask",
+      principal: owner,
+    });
+
+    const begin = host.calls.find((call) => call.method === "session.beginTurn");
+    expect(begin?.params.permissionCeiling).toBe("ask");
+  });
+
   it("keeps a client-chosen UUID as the durable user row id", async () => {
     const { host, service } = build();
     const id = "6f1c1e2a-3b4d-4c5e-8f6a-7b8c9d0e1f2a";

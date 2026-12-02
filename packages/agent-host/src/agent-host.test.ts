@@ -5,6 +5,7 @@ import type {
   AskToolResolution,
   RacpEventEnvelope,
   RacpItemSummary,
+  RacpPolicy,
   UiMessage,
 } from "@pi-harbor/shared";
 
@@ -130,7 +131,12 @@ function envelope(sessionId: string, turnId: string | undefined, event: AgentEve
   return { sessionId, ...(turnId ? { turnId } : {}), ts: Date.parse("2026-09-10T00:00:01.000Z"), event };
 }
 
-function build(options: { permissionMode?: SessionSummary["permissionMode"]; queueStore?: MemoryQueueStore; allowRemoteSessionGrants?: boolean } = {}) {
+function build(options: {
+  permissionMode?: SessionSummary["permissionMode"];
+  queueStore?: MemoryQueueStore;
+  allowRemoteSessionGrants?: boolean;
+  policy?: Partial<RacpPolicy>;
+} = {}) {
   const runtime = new FakeRuntime();
   const sessions = new FakeSessions();
   sessions.summaries.set("s1", summary("s1", options.permissionMode));
@@ -145,6 +151,7 @@ function build(options: { permissionMode?: SessionSummary["permissionMode"]; que
     queueStore: options.queueStore,
     limits: { maxQueuedTurnsPerSession: 2 },
     allowRemoteSessionGrants: options.allowRemoteSessionGrants,
+    policy: options.policy,
   });
   const received: RacpEventEnvelope[] = [];
   const sub = host.subscribe(viewer, { scope: "session", sessionId: "s1" }, { deliver: (event) => received.push(event), close: () => {} });
@@ -513,6 +520,39 @@ describe("AgentHost turns", () => {
     expect(runtime.aborts).toEqual([{ sessionId: "s1", turnId: "rt_2" }]);
     await host.stopTurn(controller, queued.turn.id);
     expect(runtime.stops).toEqual(["s1"]);
+  });
+
+  it("re-applies a tightened policy ceiling when a queued turn is delivered", async () => {
+    const { host, runtime } = build({
+      permissionMode: "auto",
+      queueStore: new MemoryQueueStore(),
+      policy: { remoteMaxPermissionMode: "auto", applyCeilingToPairedDevices: true },
+    });
+    const first = await host.startTurn(controller, {
+      sessionId: "s1",
+      input: { text: "one" },
+      context: { requestId: "ceiling-r1" },
+    });
+    host.ingest(envelope("s1", first.turn.id, { type: "agent_start" }));
+    const queued = await host.startTurn(controller, {
+      sessionId: "s1",
+      admission: "queue",
+      input: { text: "two" },
+      context: { requestId: "ceiling-r2" },
+    });
+    expect(queued.turn.effectivePermissionMode).toBe("auto");
+
+    // The Host tightens sharing while the entry waits.
+    host.policy.remoteMaxPermissionMode = "ask";
+    host.ingest(envelope("s1", first.turn.id, { type: "agent_end", messageIds: [] }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(runtime.prompts.map((prompt) => prompt.effectivePermissionMode)).toEqual([
+      "auto",
+      "ask",
+    ]);
+    expect(runtime.prompts[1]?.permissionCeiling).toBe("ask");
+    expect(host.getTurn(queued.turn.id).effectivePermissionMode).toBe("ask");
   });
 
   it("does not let a late prompt acknowledgement revive a terminal turn", async () => {

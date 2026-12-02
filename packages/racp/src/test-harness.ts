@@ -14,6 +14,8 @@ export class MemoryLink {
   /** Frames the server sent, for assertions. */
   readonly toClient: string[] = [];
   readonly toServer: string[] = [];
+  /** The close this link last delivered, for assertions on code and reason. */
+  lastClose?: { code: number; reason: string };
 
   get isOpen(): boolean {
     return this.open;
@@ -58,6 +60,7 @@ export class MemoryLink {
   drop(code = 1006, reason = "dropped"): void {
     if (!this.open) return;
     this.open = false;
+    this.lastClose = { code, reason };
     queueMicrotask(() => {
       this.serverHandlers.close?.();
       this.clientHandlers.close?.({ code, reason });
@@ -225,7 +228,12 @@ export type Harness = {
 export async function harness(options: { limits?: Partial<import("@pi-harbor/shared").RacpLimits>; operations?: Partial<RacpHostOperations> } = {}): Promise<Harness> {
   const { host, runtime, sessions, approvals } = buildHost(options.limits);
   const { store, authenticator } = await credentialStore();
-  const operations = { ...fakeOperations(sessions), ...options.operations };
+  const operations = {
+    ...fakeOperations(sessions),
+    // Revocation is part of the Host port set; a test overrides it to fail or delay.
+    revokeDevice: (deviceId: string) => store.revokeDevice(deviceId, "2026-09-18T00:00:02.000Z"),
+    ...options.operations,
+  };
   const server = new RacpServer({
     agentHost: host,
     operations,

@@ -1,4 +1,4 @@
-import { RacpError } from "@pi-harbor/agent-host";
+import { RacpError } from "@pi-harbor/shared";
 import {
   RACP_EVENT_NOTIFICATION,
   RACP_INITIALIZED_NOTIFICATION,

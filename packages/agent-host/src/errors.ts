@@ -1,35 +1,6 @@
-import type { RacpRemoteError } from "@pi-harbor/shared";
-import { RACP_ERROR_CODES, type RacpErrorCode } from "@pi-harbor/shared";
+import { RacpError, type RacpErrorCode } from "@pi-harbor/shared";
 
-/**
- * A failure that crosses the Agent Host boundary. The code is a shared
- * `AppError` code (spec §13); `retriable` follows the RACP table unless the
- * thrower overrides it.
- */
-export class RacpError extends Error {
-  readonly code: string;
-  readonly retriable: boolean;
-  readonly details?: unknown;
-
-  constructor(code: RacpErrorCode | string, message: string, options: { retriable?: boolean; details?: unknown } = {}) {
-    super(message);
-    this.name = "RacpError";
-    this.code = code;
-    const registered = (RACP_ERROR_CODES as Record<string, { retriable: boolean | "maybe" }>)[code];
-    this.retriable = options.retriable ?? (registered ? registered.retriable === true : false);
-    this.details = options.details;
-  }
-
-  toRemoteError(traceId: string): RacpRemoteError {
-    return {
-      code: this.code,
-      message: this.message,
-      retriable: this.retriable,
-      traceId,
-      ...(this.details === undefined ? {} : { details: this.details }),
-    };
-  }
-}
+export { RacpError };
 
 export function racpError(
   code: RacpErrorCode | string,

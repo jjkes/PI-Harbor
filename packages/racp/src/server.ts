@@ -22,6 +22,7 @@ import {
 import * as Value from "typebox/value";
 
 import type { ConnectionAuth, DeviceTokenAuthenticator } from "./auth.js";
+import { ConnectionRegistry } from "./connection-registry.js";
 import type { RacpHostOperations } from "./host-operations.js";
 import { TerminalOwnership } from "./terminal-ownership.js";
 import {
@@ -77,6 +78,7 @@ export class RacpConnection {
   readonly subscriptions = new Map<string, Subscription>();
   readonly terminals = new Set<string>();
   private readonly pendingServerRequests = new Map<string, ServerRequestWaiter>();
+  private readonly afterResponse: Array<() => void> = [];
   private serverRequestCounter = 0;
   private closed = false;
 
@@ -128,6 +130,7 @@ export class RacpConnection {
   close(code: number, reason: string): void {
     if (this.closed) return;
     this.closed = true;
+    this.afterResponse.length = 0;
     for (const waiter of this.pendingServerRequests.values()) {
       clearTimeout(waiter.timer);
       waiter.reject(new RacpError("AGENT_UNAVAILABLE", "connection closed"));
@@ -142,6 +145,22 @@ export class RacpConnection {
 
   get isClosed(): boolean {
     return this.closed;
+  }
+
+  /** Run `callback` once the response to the current request has been written. */
+  onAfterResponse(callback: () => void): void {
+    if (this.closed) return;
+    this.afterResponse.push(callback);
+  }
+
+  runAfterResponse(): void {
+    for (const callback of this.afterResponse.splice(0)) {
+      try {
+        callback();
+      } catch (error) {
+        this.server.log("warn", "racp after-response callback failed", { connectionId: this.id, error: String(error) });
+      }
+    }
   }
 }
 
@@ -158,6 +177,7 @@ export class RacpServer {
   readonly policy: RacpPolicy;
   readonly capabilities: RacpServerCapabilities;
   private readonly connections = new Map<string, RacpConnection>();
+  private readonly connectionRegistry = new ConnectionRegistry();
   private readonly terminalOwnership = new TerminalOwnership();
   private readonly handlers: Map<RacpOperation, OperationHandler>;
   private readonly now: () => number;
@@ -217,6 +237,7 @@ export class RacpServer {
     }
     const connection = new RacpConnection(auth, transport, this);
     this.connections.set(connection.id, connection);
+    this.connectionRegistry.add(auth.principal.subject, connection.id);
     const initializeTimer = setTimeout(() => {
       if (!connection.initialized) {
         this.options.log("warn", "racp connection closed: initialize deadline", { connectionId: connection.id });
@@ -251,17 +272,43 @@ export class RacpServer {
   close(): void {
     this.closed = true;
     for (const connection of [...this.connections.values()]) {
-      connection.close(1001, "server closing");
-      this.release(connection);
+      this.release(connection, 1001, "server closing");
     }
+  }
+
+  /**
+   * Close every connection authenticated as `subject` (spec §4.6). Subscriptions,
+   * server requests and terminal/workspace ownership are released before the
+   * transport closes, so nothing keeps fanning out to a dead socket. Returns how
+   * many connections this call closed; a connection that already vanished from
+   * the map only leaves the index.
+   */
+  closeConnectionsFor(subject: string, code: number, reason: string): number {
+    let closed = 0;
+    for (const connectionId of this.connectionRegistry.idsFor(subject)) {
+      const connection = this.connections.get(connectionId);
+      if (!connection) {
+        this.connectionRegistry.remove(subject, connectionId);
+        continue;
+      }
+      this.release(connection, code, reason);
+      closed += 1;
+    }
+    return closed;
+  }
+
+  /** Number of connections currently indexed for `subject`; diagnostics and tests. */
+  connectionCountFor(subject: string): number {
+    return this.connectionRegistry.idsFor(subject).length;
   }
 
   private traceId(): string {
     return `trace_${randomUUID()}`;
   }
 
-  private release(connection: RacpConnection): void {
+  private release(connection: RacpConnection, code = 1000, reason = "closed"): void {
     if (!this.connections.delete(connection.id)) return;
+    this.connectionRegistry.remove(connection.principal.subject, connection.id);
     for (const subscription of connection.subscriptions.values()) {
       this.options.agentHost.unsubscribe(subscription.id, subscription.sessionId);
     }
@@ -274,7 +321,7 @@ export class RacpServer {
     void this.options.operations.workspaceTools?.disconnect(connection.id).catch(() => {
       this.options.log("warn", "workspace tool disconnect cleanup failed", { connectionId: connection.id });
     });
-    connection.close(1000, "closed");
+    connection.close(code, reason);
     this.options.log("info", "racp connection released", { connectionId: connection.id });
   }
 
@@ -300,6 +347,7 @@ export class RacpServer {
     try {
       const result = await this.dispatch(connection, message.method, message.params, traceId);
       connection.send({ jsonrpc: "2.0", id: message.id, result });
+      connection.runAfterResponse();
     } catch (error) {
       if (!(error instanceof RacpError)) {
         this.options.log("error", "racp operation failed", { method: message.method, traceId, error: String(error) });
@@ -345,6 +393,11 @@ export class RacpServer {
       log: this.options.log,
       terminalOwnership: this.terminalOwnership,
       getConnection: (connectionId) => this.getConnection(connectionId),
+      closeConnectionsFor: (subject, code, reason) => {
+        connection.onAfterResponse(() => {
+          this.closeConnectionsFor(subject, code, reason);
+        });
+      },
     };
     return handler(context, (params ?? {}) as Record<string, unknown>);
   }

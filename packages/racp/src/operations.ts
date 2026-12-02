@@ -1,6 +1,7 @@
 import type { AgentHost, Principal } from "@pi-harbor/agent-host";
-import { RacpError } from "@pi-harbor/agent-host";
+import { RacpError } from "@pi-harbor/shared";
 import {
+  RACP_CLOSE_REVOKED,
   RACP_MAX_TERMINAL_INPUT_BYTES,
   RacpApprovalResponseSchema,
   WorkspaceToolExecuteSchema, WorkspaceToolAbortSchema, WorkspaceFilesRequestSchema,
@@ -42,6 +43,8 @@ export type OperationContext = {
   log: (level: "info" | "warn" | "error", message: string, data?: Record<string, unknown>) => void;
   terminalOwnership: TerminalOwnership;
   getConnection: (connectionId: string) => RacpConnection | undefined;
+  /** Close connections of `subject` after the response to the current request is written. */
+  closeConnectionsFor: (subject: string, code: number, reason: string) => void;
 };
 
 export type OperationHandler = (context: OperationContext, params: Record<string, unknown>) => Promise<unknown>;
@@ -338,7 +341,11 @@ export function createOperations(): Map<RacpOperation, OperationHandler> {
     const input = check(Type.Object({ deviceId: Type.String({ minLength: 1 }) }), params);
     const revoke = context.operations.revokeDevice;
     if (!revoke) throw new RacpError("CAPABILITY_UNAVAILABLE", "device revocation is not offered by this Host");
-    return { revoked: await revoke(input.deviceId) };
+    const revoked = await revoke(input.deviceId);
+    // Drop live credentials only after the caller has its answer: a device may
+    // revoke itself, and it still needs to observe the successful response.
+    if (revoked) context.closeConnectionsFor(input.deviceId, RACP_CLOSE_REVOKED, "REVOKED");
+    return { revoked };
   });
   handlers.set("session/archive", unavailable("session archival"));
 
