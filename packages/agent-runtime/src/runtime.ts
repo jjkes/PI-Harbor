@@ -808,19 +808,28 @@ const SILENT_TURN_NUDGE = [
 ].join("\n");
 
 /**
- * Autonomous plan/goal execution: collaboration prompts ask the model to
- * narrate progress ("Writing it now.") then call a tool. Models often emit
- * that narration as a finished assistant message with `finish_reason: stop`
- * and no toolCall, so the runtime treats it as the final answer and ends the
- * run mid-task (#43). One automatic continue with this nudge, then stop.
+ * A visible progress update is not a stopping point (ADR 0356). Models often
+ * emit their narration as a finished assistant message with
+ * `finish_reason: stop` and no toolCall, so the runtime treats it as the final
+ * answer and ends the run mid-task (#43). Every Agent turn — an ordinary prompt
+ * as much as approved plan/goal execution — continues with this nudge per
+ * stall, bounded by PROGRESS_TURN_NUDGE_LIMIT until a tool batch proves the work
+ * moved on.
  */
 const PROGRESS_TURN_NUDGE = [
   "<progress_only_recovery>",
-  "Your last message announced next steps but contained no tool call, so the autonomous run would have stopped mid-task.",
-  "Continue the approved plan now: either call the tools for the work you just described, or write the final self-contained completion report.",
-  "Do not announce intent without a tool call in the same message.",
+  "Your last message reported progress or announced next steps but contained no tool call, so the run would have stopped mid-task.",
+  "Continue the work now: call the tools for the work you just described, and report progress only beside the tool calls it describes.",
+  "Do not end a turn with a progress report while work remains. Write the final report only when the requested work is complete and verified.",
   "</progress_only_recovery>",
 ].join("\n");
+
+/**
+ * Consecutive progress-only continuations allowed before the runtime accepts
+ * that the model has nothing further to do. Reset by any response that
+ * carries a tool call.
+ */
+export const PROGRESS_TURN_NUDGE_LIMIT = 3;
 
 /**
  * Some OpenAI-style models emit their internal parallel-call wrapper as
@@ -1960,10 +1969,15 @@ export class DesktopAgentRuntime {
   private allowSilentCompletion = false;
   private silentTurnRerunInProgress = false;
   private suppressSilentTurnRunEnd = false;
-  /** Autonomous plan/goal execution: one progress-only continue (#43). */
+  /** Approved plan/goal execution runs its own loop. */
   private autonomousExecution = false;
   private pendingProgressTurnRerun = false;
-  private progressTurnRerunAttempted = false;
+  /**
+   * Progress-only nudges spent since the last response that carried a tool
+   * call. Consecutive narration without work stays bounded; a real tool batch
+   * re-arms the budget (ADR 0356).
+   */
+  private progressTurnNudges = 0;
   private progressTurnRerunInProgress = false;
   private suppressProgressTurnRunEnd = false;
   private activeToolCalls = new Map<
@@ -8547,7 +8561,7 @@ export class DesktopAgentRuntime {
     this.silentTurnRerunInProgress = false;
     this.suppressSilentTurnRunEnd = false;
     this.pendingProgressTurnRerun = false;
-    this.progressTurnRerunAttempted = false;
+    this.progressTurnNudges = 0;
     this.progressTurnRerunInProgress = false;
     this.suppressProgressTurnRunEnd = false;
     this.providerRetryAbort?.abort();
@@ -8732,9 +8746,9 @@ export class DesktopAgentRuntime {
   }
 
   /**
-   * Continue once after an autonomous progress-only assistant message
-   * (text, no toolCall). Mirrors `rerunSilentTurn` but keeps the visible
-   * text and only appends PROGRESS_TURN_NUDGE (#43).
+   * Continue after a progress-only assistant message (text, no toolCall) in
+   * any turn. Mirrors `rerunSilentTurn` but keeps the visible text and only
+   * appends PROGRESS_TURN_NUDGE (#43, ADR 0356).
    */
   private async rerunProgressOnlyTurn(): Promise<void> {
     if (!this.pendingProgressTurnRerun) return;
@@ -10462,18 +10476,25 @@ export class DesktopAgentRuntime {
               streamMs,
             );
           }
-          // Autonomous plan/goal: clearly forward-looking text without a tool
-          // call is probably progress, not a final answer. Nudge once (#43).
+          // Real tool work re-arms the nudges, so stalls separated by work are
+          // independent episodes while pure narration stays bounded (ADR 0356).
+          if (!failed && !aborted && messageRequestsTools(event.message)) {
+            this.progressTurnNudges = 0;
+          }
+          // Agent turns: clearly forward-looking text without a tool call is
+          // progress, not a final answer, so it never ends the run while the
+          // nudge budget lasts (#43, ADR 0356). Plan and Goal negotiation turns
+          // answer with the contract itself and stay terminal.
           const progressOnlyTurn =
             !failed &&
             !aborted &&
             !silentTurn &&
-            this.autonomousExecution &&
+            this.mode === "agent" &&
             !this.silentTurnRerunAttempted &&
-            !this.progressTurnRerunAttempted &&
+            this.progressTurnNudges < PROGRESS_TURN_NUDGE_LIMIT &&
             isProgressOnlyAssistantTurn(event.message);
           if (progressOnlyTurn) {
-            this.progressTurnRerunAttempted = true;
+            this.progressTurnNudges += 1;
             this.pendingProgressTurnRerun = true;
             this.suppressProgressTurnRunEnd = true;
             this.currentAssistant = {

@@ -9556,32 +9556,41 @@ must keep splitting are covered by `markdown-blocks.test.mjs`.
 - **Milestone**: M5
 - **Status**: Unit-covered (`runtime.test.ts`); full provider/UI journey Draft
 
-#### E2E-146a: Approved Plan/Goal progress text continues once
+#### E2E-146a: Progress text continues the turn in any mode
 
-- **Preconditions**: A project-bound session has an approved Plan or Goal and a
-  deterministic provider fixture. One fixture ends with short forward-looking
-  progress text and no tool call; a second ends with a normal final report;
+- **Preconditions**: A project-bound session has a deterministic provider
+  fixture, and runs first as an ordinary Agent prompt and then as an approved
+  Plan or Goal. One fixture ends with short forward-looking progress text and no
+  tool call; a second ends with a normal final report; a third repeats the
+  progress text without ever calling a tool;
 - **Steps**:
-  1. Start the approved execution with the progress-only fixture and inspect
-     the transcript while the runtime recovers.
+  1. Run the progress-only fixture in both entries and inspect the transcript
+     while the runtime recovers.
   2. Inspect the model request context, lifecycle events, and visible message
      ids after the continuation completes.
   3. Repeat with the normal final-report fixture.
   4. Repeat the progress fixture with a continuation that emits a real tool
      call, then inspect the tool result and final report.
+  5. Repeat the narrating fixture past the nudge budget and inspect where the
+     run stops.
 - **Expected**:
-  - The progress text remains in one assistant bubble and causes exactly one
-    continuation. The provider receives the user/execution context without the
-    prior assistant message at the end, and the continuation carries the
-    progress nudge.
+- **Expected**:
+  - The progress text remains in one assistant bubble and continues the run
+    instead of ending it, in an ordinary Agent prompt as well as in approved
+    execution. The provider receives the user context without the prior
+    assistant message at the end, and the continuation carries the progress
+    nudge.
   - The first attempt's `agent_start`, `turn_start`, `turn_end`, and
     `agent_end` are suppressed; the reused bubble id and one terminal lifecycle
     are visible to the UI. The nudge is removed after the run.
-  - A continuation tool call proceeds through the ordinary autonomous loop;
-    it does not create a duplicate assistant bubble or lifecycle.
+  - A continuation tool call proceeds through the ordinary loop; it does not
+    create a duplicate assistant bubble or lifecycle, and it re-arms the nudge
+    budget for the next stall.
+  - A third consecutive narration produces no fourth continuation: the nudge
+    budget (3) bounds pure narration, and the turn ends with the last progress
+    bubble visible.
   - A normal final report, including one recovered after silent-turn recovery,
-    does not cause an unnecessary progress continuation. Ordinary Agent text
-    answers remain unchanged.
+    does not cause an unnecessary progress continuation.
 - **Specs linked**: `03-runtime/02-agent-runtime.md` §5e/§5e.1/§7,
   `03-runtime/08-error-codes.md` §3.2
 - **Acceptance**: C (chat & stream), F (persistence), H (diagnostics), Quality

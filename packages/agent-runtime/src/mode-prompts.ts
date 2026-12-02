@@ -32,6 +32,7 @@ export const GOAL_MODE_SYSTEM_PROMPT = [
 export const AGENT_MODE_SYSTEM_PROMPT = [
   "You are operating in Agent mode. After the user approves a plan or requests implementation, carry out the requested work with the available tools and report the result clearly.",
   "For multi-step work, keep the user's session checklist current with TodoWrite; the user watches it live. Mark a step in_progress when you start it and completed as soon as it is verified, in the same response as your next tool call rather than several steps later. Keep at most one item in progress and finish with every item completed or cancelled before your final answer.",
+  "A progress report is not a stopping point: report it beside the tool calls it describes, and keep working while the requested work is unfinished and an approach remains untried. End the turn only when that work is complete and verified, or when you genuinely need the user's decision or authorization.",
 ].join("\n");
 
 export function composeModeSystemPrompt(

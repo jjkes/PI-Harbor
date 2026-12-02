@@ -131,11 +131,16 @@ describe("output budget with superseded instruction snapshots", () => {
 
     await runtime.prompt("Continue");
 
-    expect(requests).toHaveLength(1);
-    const [request] = requests;
-    expect(request.max_output_tokens).toBe(OUTPUT);
-    expect(instructionItems(request)).toHaveLength(1);
-    expect(JSON.stringify(request.input)).not.toContain("update-0:");
+    // The fixture answers "Continuing.", which is forward-looking text without
+    // a tool call, so the Agent turn continues (ADR 0356). Every request in
+    // that run must still carry the configured budget measured against one
+    // folded instruction snapshot.
+    expect(requests.length).toBeGreaterThanOrEqual(1);
+    for (const request of requests) {
+      expect(request.max_output_tokens).toBe(OUTPUT);
+      expect(instructionItems(request)).toHaveLength(1);
+      expect(JSON.stringify(request.input)).not.toContain("update-0:");
+    }
   });
 
   it("keeps a delegate's output budget when instruction updates follow its usage anchor", async () => {

@@ -8456,3 +8456,37 @@ must keep splitting are covered by `markdown-blocks.test.mjs`.
   Downloads are denied. Tab ids are capabilities scoped to the owning session.
 - **Consequences:** browser actions now have a permission decision and an owner;
   existing global cookies do not migrate to project partitions. See ADR 0353.
+
+## 2026-12-02 — A progress report keeps the turn open (D687)
+
+- **Decision:** the progress-only recovery is armed on every Agent turn, not
+  only on an approved Plan or Goal execution. A Plan or Goal negotiation turn
+  stays terminal, because there the answer is the contract itself. A successful,
+  non-aborted assistant
+  message that requests no tool and whose visible text carries a forward-looking
+  action signal ("Writing the remaining note", "the next step is …") continues
+  the run instead of ending it. `PROGRESS_TURN_NUDGE_LIMIT` (3) bounds
+  consecutive continuations, and any response that carries a tool call re-arms
+  that budget, so narration separated by real work gets its own allowance while
+  a model that only narrates cannot loop. The nudge is mode-neutral and asks for
+  the final report only once the work is complete and verified. The Agent mode
+  prompt states the same contract: report progress beside the tool calls it
+  describes, and end the turn only when the work is complete and verified or the
+  agent genuinely needs the user's decision or authorization.
+- **Why:** a turn's only completion signal is the shape of the settled message,
+  so "progress reported, no tool call" was indistinguishable from "task done".
+  The existing recovery (#43) covered exactly that shape but was gated on
+  `autonomousExecution`, which every ordinary Agent prompt sets to `false`: the
+  protection was absent in the mode most sessions work in, and users paid for it
+  with a manual "continue".
+- **Verification:** `progress-turn.test.ts` (shape), `runtime.test.ts` (an
+  ordinary Agent turn continues; consecutive narration is bounded at the limit;
+  a tool-calling response re-arms the budget; the approved-execution tests keep
+  their single-continuation behavior), `mode-prompts.test.ts` (the Agent stop
+  contract).
+- **Consequences:** no database, host RPC, IPC, protocol, settings, or plugin
+  contract change; the recovery stays invisible (same bubble, single terminal
+  lifecycle, nudge removed afterwards). A stall costs up to three extra provider
+  requests, and the changed nudge and Agent prompt miss the prompt cache once
+  after upgrading. Stop remains the way to end a turn at a milestone. See
+  ADR 0356 and `03-runtime/02-agent-runtime.md` §5e.1.

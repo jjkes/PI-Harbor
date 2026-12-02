@@ -23,6 +23,7 @@ import {
   delegateWorktreeNote,
   looksLikePseudoToolCall,
   toolResultFromUi,
+  PROGRESS_TURN_NUDGE_LIMIT,
   PLAN_DEBATE_SEAT_WATCHDOG_MS,
   type CompactionStrategy,
   type PluginToolDef,
@@ -5084,7 +5085,7 @@ describe("DesktopAgentRuntime plan transitions", () => {
     (runtime as any).silentTurnRerunAttempted = true;
     (runtime as any).pendingSilentTurnRerun = true;
     (runtime as any).suppressProgressTurnRunEnd = true;
-    (runtime as any).progressTurnRerunAttempted = true;
+    (runtime as any).progressTurnNudges = PROGRESS_TURN_NUDGE_LIMIT;
     (runtime as any).pendingProgressTurnRerun = true;
     (runtime as any).progressTurnRerunInProgress = true;
     agent.continue = vi.fn(async () => undefined);
@@ -5113,7 +5114,7 @@ describe("DesktopAgentRuntime plan transitions", () => {
     expect((runtime as any).silentTurnRerunAttempted).toBe(false);
     expect((runtime as any).pendingSilentTurnRerun).toBe(false);
     expect((runtime as any).suppressProgressTurnRunEnd).toBe(false);
-    expect((runtime as any).progressTurnRerunAttempted).toBe(false);
+    expect((runtime as any).progressTurnNudges).toBe(0);
     expect((runtime as any).pendingProgressTurnRerun).toBe(false);
     expect((runtime as any).progressTurnRerunInProgress).toBe(false);
 
@@ -7152,6 +7153,176 @@ describe("DesktopAgentRuntime assistant thinking events", () => {
         }),
       }),
     );
+
+    await runtime.dispose();
+  });
+
+  it("continues an ordinary Agent turn that only reported progress", async () => {
+    const onEvent = vi.fn();
+    const runtime = createRuntime({ onEvent });
+    const agent = (runtime as any).agent;
+    const handleAgentEvent = (runtime as any).handleAgentEvent.bind(runtime);
+    const progressMessage = assistantMessage({
+      content: [
+        { type: "text", text: "Staged the config. Next I am writing the handler." },
+      ],
+    });
+    const finalMessage = assistantMessage({
+      content: [{ type: "text", text: "Wrote the handler and verified it." }],
+    });
+
+    agent.prompt = vi.fn(async () => {
+      agent.state.messages = [
+        { role: "user", content: "finish the change", timestamp: 1 },
+        progressMessage,
+      ];
+      await handleAgentEvent({ type: "message_start", message: progressMessage });
+      await handleAgentEvent({ type: "message_end", message: progressMessage });
+      await handleAgentEvent({ type: "turn_end" });
+      await handleAgentEvent({ type: "agent_end", messages: [] });
+    });
+    agent.waitForIdle = vi.fn(async () => undefined);
+    agent.continue = vi.fn(async () => {
+      // The progress text stays visible but leaves model context, because
+      // continue() refuses a transcript that ends in an assistant message.
+      expect(
+        agent.state.messages.filter((message: any) => message.role !== "system").at(-1)?.role,
+      ).toBe("user");
+      expect(agent.state.systemPrompt).toContain("<progress_only_recovery>");
+      await handleAgentEvent({ type: "agent_start" });
+      await handleAgentEvent({ type: "turn_start" });
+      await handleAgentEvent({
+        type: "message_start",
+        message: { role: "assistant", content: [] },
+      });
+      await handleAgentEvent({ type: "message_end", message: finalMessage });
+      await handleAgentEvent({ type: "turn_end" });
+      await handleAgentEvent({ type: "agent_end", messages: [] });
+    });
+
+    await runtime.prompt("finish the change", "user-1");
+
+    const events = onEvent.mock.calls.map(([envelope]) => (envelope as any).event);
+    // The progress report continues the turn instead of ending it.
+    expect(agent.continue).toHaveBeenCalledOnce();
+    expect(events.filter((event) => event.type === "error")).toHaveLength(0);
+    expect(events.filter((event) => event.type === "message_start")).toHaveLength(1);
+    expect(events.filter((event) => event.type === "turn_end")).toHaveLength(1);
+    expect(events.filter((event) => event.type === "agent_end")).toHaveLength(1);
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "message_end",
+        message: expect.objectContaining({
+          status: "complete",
+          content: "Wrote the handler and verified it.",
+        }),
+      }),
+    );
+    expect(agent.state.systemPrompt).not.toContain("<progress_only_recovery>");
+
+    await runtime.dispose();
+  });
+
+  it("bounds consecutive progress-only turns that never call a tool", async () => {
+    const onEvent = vi.fn();
+    const runtime = createRuntime({ onEvent });
+    const agent = (runtime as any).agent;
+    const handleAgentEvent = (runtime as any).handleAgentEvent.bind(runtime);
+    const progress = () =>
+      assistantMessage({
+        content: [{ type: "text", text: "Next I am writing the handler." }],
+      });
+
+    agent.prompt = vi.fn(async () => {
+      const message = progress();
+      agent.state.messages = [
+        { role: "user", content: "finish the change", timestamp: 1 },
+        message,
+      ];
+      await handleAgentEvent({ type: "message_start", message });
+      await handleAgentEvent({ type: "message_end", message });
+      await handleAgentEvent({ type: "turn_end" });
+      await handleAgentEvent({ type: "agent_end", messages: [] });
+    });
+    agent.waitForIdle = vi.fn(async () => undefined);
+    agent.continue = vi.fn(async () => {
+      const message = progress();
+      await handleAgentEvent({ type: "agent_start" });
+      await handleAgentEvent({ type: "turn_start" });
+      await handleAgentEvent({
+        type: "message_start",
+        message: { role: "assistant", content: [] },
+      });
+      await handleAgentEvent({ type: "message_end", message });
+      await handleAgentEvent({ type: "turn_end" });
+      await handleAgentEvent({ type: "agent_end", messages: [] });
+    });
+
+    await runtime.prompt("finish the change", "user-1");
+
+    // Narration with no work behind it cannot loop: the nudge budget is the
+    // ceiling, and the transcript is left with one terminal turn.
+    expect(agent.continue).toHaveBeenCalledTimes(PROGRESS_TURN_NUDGE_LIMIT);
+    expect((runtime as any).progressTurnNudges).toBe(PROGRESS_TURN_NUDGE_LIMIT);
+    const events = onEvent.mock.calls.map(([envelope]) => (envelope as any).event);
+    expect(events.filter((event) => event.type === "error")).toHaveLength(0);
+    expect(events.filter((event) => event.type === "agent_end")).toHaveLength(1);
+
+    await runtime.dispose();
+  });
+
+  it("re-arms the progress nudge after a response that carried a tool call", async () => {
+    const runtime = createRuntime();
+    const internals = runtime as any;
+    const handleAgentEvent = internals.handleAgentEvent.bind(runtime);
+    const toolTurn = assistantMessage({
+      content: [{ type: "toolCall", id: "call-1", name: "Read", arguments: {} }],
+      stopReason: "toolUse",
+    });
+
+    internals.progressTurnNudges = PROGRESS_TURN_NUDGE_LIMIT;
+    await handleAgentEvent({ type: "agent_start" });
+    await handleAgentEvent({ type: "turn_start" });
+    await handleAgentEvent({
+      type: "message_start",
+      message: { role: "assistant", content: [] },
+    });
+    await handleAgentEvent({ type: "message_end", message: toolTurn });
+
+    // Work moved on, so the next stall gets its own full nudge budget.
+    expect(internals.progressTurnNudges).toBe(0);
+
+    await runtime.dispose();
+  });
+
+  it("leaves a Plan negotiation turn terminal when it only reports progress", async () => {
+    const onEvent = vi.fn();
+    const runtime = createRuntime({ onEvent, mode: "plan" });
+    const agent = (runtime as any).agent;
+    const handleAgentEvent = (runtime as any).handleAgentEvent.bind(runtime);
+    const progressMessage = assistantMessage({
+      content: [{ type: "text", text: "Next I am inspecting the session store." }],
+    });
+
+    agent.prompt = vi.fn(async () => {
+      agent.state.messages = [
+        { role: "user", content: "plan the change", timestamp: 1 },
+        progressMessage,
+      ];
+      await handleAgentEvent({ type: "message_start", message: progressMessage });
+      await handleAgentEvent({ type: "message_end", message: progressMessage });
+      await handleAgentEvent({ type: "turn_end" });
+      await handleAgentEvent({ type: "agent_end", messages: [] });
+    });
+    agent.waitForIdle = vi.fn(async () => undefined);
+    agent.continue = vi.fn(async () => undefined);
+
+    await runtime.prompt("plan the change", "user-1");
+
+    // Plan and Goal turns answer with the contract, so the work-in-progress
+    // recovery belongs to Agent turns only (ADR 0356).
+    expect(agent.continue).not.toHaveBeenCalled();
+    expect((runtime as any).progressTurnNudges).toBe(0);
 
     await runtime.dispose();
   });

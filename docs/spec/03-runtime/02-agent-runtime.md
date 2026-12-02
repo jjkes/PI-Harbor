@@ -433,28 +433,38 @@ no empty assistant message.
 Decision D193 and D446 (ADR 0239 amendment); see E2E-146 and
 E2E-SESSION-completion-notice-allows-silence.
 
-### 5e.1. Progress-only recovery for approved Plan/Goal execution
+### 5e.1. Progress-only recovery for every turn (ADR 0356)
 
-An approved Plan or Goal can still stop after a visible progress update when
-the model puts its narration in a text-only assistant message and emits the
-tool call in a later message. Ordinary Agent prompts do not use this recovery.
-The runtime only arms it for a successful, non-aborted message with no tool
-call whose visible text has a clear forward-looking action signal such as
-"Writing the remaining note" or "the next step is ...". A normal completion
-report such as "Implemented the approved plan" is terminal and is not nudged.
+A visible progress update is not a stopping point. The model often puts its
+narration in a text-only assistant message and emits the tool call in a later
+message, so a turn that only reported progress would end mid-task (#43). Every
+Agent turn recovers from it: an ordinary Agent prompt exactly like an approved
+Plan/Goal execution, which runs the same Agent mode. A Plan or Goal negotiation
+turn keeps its current behavior and stays terminal, because there the answer is
+the contract itself. The runtime arms the recovery for a successful,
+non-aborted message with no tool call whose visible text has a clear
+forward-looking action signal such as "Writing the remaining note" or "the next
+step is ...". A normal completion report such as "Implemented the approved
+plan" is terminal and is not nudged.
 
-The recovery is bounded to one attempt per approved execution. The progress
+The recovery is bounded per stall by `PROGRESS_TURN_NUDGE_LIMIT` (3)
+consecutive continuations, and any response that carries a tool call re-arms
+that budget: narration separated by real work gets its own allowance, while a
+model that keeps narrating without calling a tool cannot loop. The progress
 text remains in the current assistant bubble, while its assistant message is
 removed from model context before `continue()` so the provider never receives
 an invalid assistant-to-assistant transcript. The first attempt's
 `agent_start`, `turn_start`, `turn_end`, and `agent_end` are suppressed; the
 continuation reuses the same bubble id and emits the single terminal lifecycle.
 The progress nudge is attached to the system prompt for that continuation and
-removed afterwards. If the continuation produces a tool call, the normal
-autonomous loop proceeds; if it produces another text-only response, that
-response is terminal and cannot trigger a second progress nudge. A silent
-recovery that already ran in the same execution also prevents the recovered
-final report from being misclassified as progress.
+removed afterwards. If the continuation produces a tool call, the normal loop
+proceeds. A silent recovery that already ran in the same run prevents the
+recovered final report from being misclassified as progress.
+
+The Agent mode prompt states the same contract for the model: a progress report
+is reported beside the tool calls it describes, and the turn ends only when the
+requested work is complete and verified or the agent needs the user's decision
+or authorization.
 
 See E2E-146a.
 

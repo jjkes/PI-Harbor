@@ -59,5 +59,9 @@ describe("mode-specific system prompts", () => {
     // The checklist is watched live (ADR 0355), so steps update as they start and finish.
     expect(prompt).toContain("the user watches it live");
     expect(prompt).toContain("in the same response as your next tool call");
+    // A progress report is not a stopping point (ADR 0356).
+    expect(prompt).toContain("A progress report is not a stopping point");
+    expect(prompt).toContain("keep working while the requested work is unfinished");
+    expect(prompt).toContain("genuinely need the user's decision or authorization");
   });
 });
