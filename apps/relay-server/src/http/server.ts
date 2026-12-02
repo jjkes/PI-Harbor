@@ -8,6 +8,7 @@ import { createChallengeStore } from "../auth/challenge.js";
 import { createRateLimiter } from "../auth/limiter.js";
 import { LIMITS, type RelayConfig } from "../config.js";
 import type { RelayDb } from "../db/relay-db.js";
+import { createTrustCache, type TrustCache } from "../ledger/trust-state.js";
 import { clientIp, type RelayHandler, type RelayRequest, type RelayResponse, type RelayServices } from "./context.js";
 import { isRelayHttpError, RelayHttpError } from "./errors.js";
 import { createRouter, type RouteDefinition } from "./router.js";
@@ -36,6 +37,11 @@ export interface RelayServerOptions {
   readonly now?: () => number;
   /** The SQLite file behind `db`, so the admin overview can show its size. */
   readonly dbPath?: string;
+  /**
+   * The trust-state cache, injectable so a test (or the admin socket) can hold
+   * the same instance and invalidate one account. Defaults to a fresh cache.
+   */
+  readonly trust?: TrustCache;
 }
 
 export interface RelayServer {
@@ -74,6 +80,7 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
       now,
       notify: (accountId, deviceId, frame) => link.notifyDevice(accountId, deviceId, frame),
     }),
+    trust: options.trust ?? createTrustCache(options.db),
   };
   const router = createRouter<RelayHandler>(RELAY_ROUTES);
   /*

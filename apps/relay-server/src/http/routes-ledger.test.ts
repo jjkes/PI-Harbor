@@ -1,7 +1,9 @@
-import { createHash } from "node:crypto";
 import { type LedgerEntry, type LedgerHead, SIGNING_CONTEXTS, type TokenResponse } from "@pi-harbor/shared/relay";
-import { afterEach, describe, expect, it } from "vitest";
+import { createPrivateKey, createPublicKey, hkdfSync, randomBytes } from "node:crypto";
+import type { KeyObject } from "node:crypto";
 import { encodeBase64Url } from "../base64url.js";
+import type { JcsValue } from "../canonical.js";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   createTestDevice,
   errorOf,
@@ -15,6 +17,7 @@ import {
   type TestRelay,
   type TestResponse,
 } from "./test-harness.js";
+import { entryHashOf } from "./routes-ledger.js";
 
 const relays: TestRelay[] = [];
 
@@ -265,16 +268,24 @@ describe("ledger capacity", () => {
     const opened = await openChain(relay, device, tokens);
     const accountId = tokens.account.accountId;
     const connection = relay.db.connection;
-    // Fill the chain to the cap; the relay only needs the head to be consistent.
+    // Fill the chain to the cap with rows the fold accepts: each one is a real
+    // `device.update` signed by its own device, because the relay now folds what
+    // it stores (§2.6 step 6) and a fabricated row would not fold.
     const insert = connection.prepare(
-      "INSERT INTO ledger_entries (account_id, seq, entry_hash, kind, signer, body_json, relay_appended_at) VALUES (?, ?, ?, 'device.update', 'recovery', '{}', ?)",
+      "INSERT INTO ledger_entries (account_id, seq, entry_hash, kind, signer, body_json, relay_appended_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
     );
     let head = opened.entryHash;
     for (let seq = 1; seq <= 999; seq += 1) {
-      const hash = encodeBase64Url(new Uint8Array(createHash("sha256").update(`fill-${seq}`).digest()));
-      insert.run(accountId, seq, hash, Date.parse(AT));
+      const entry = signEntry(device, updateEntry(device, accountId, seq, head, `fill-${seq}`));
+      const hash = entryHashOf(entry);
+      // Older than an hour, so the append rate (step 5) is not what answers; the
+      // capacity rule (step 4) is.
+      insert.run(accountId, seq, hash, entry.kind, entry.signer, JSON.stringify(entry), Date.parse(AT) - 2 * 60 * 60 * 1000);
       head = hash;
     }
+    // The rows went in behind the server's back, so its cache still believes the
+    // head is the genesis entry; drop it the way `reset-trust` would.
+    relay.trust.invalidate(accountId);
 
     const refused = await append(relay, tokens.accessToken, signEntry(device, updateEntry(device, accountId, 1000, head, "one-too-many")), head);
     expect(refused.status).toBe(403);
@@ -293,5 +304,197 @@ describe("ledger capacity", () => {
     const accepted = await append(relay, tokens.accessToken, removal, head);
     expect(accepted.status).toBe(200);
     expect(parse<AppendBody>(accepted).seq).toBe(1000);
+  });
+});
+
+/* ---- recovery-signed entries (detailed design §2.6, §3.9) ---- */
+
+const ED25519_PKCS8_PREFIX = Buffer.from("302e020100300506032b657004220420", "hex");
+
+/**
+ * The signing half of the recovery key. Derived here with node's own HKDF so the
+ * relay's test does not depend on relay-client's provider plumbing; the salt and
+ * info strings are the ones §3.9 fixes.
+ */
+function recoverySigner(key: Uint8Array): { signPub: string; privateKey: KeyObject } {
+  const seed = new Uint8Array(
+    hkdfSync("sha256", key, Buffer.from("pi-relay.recovery.v1"), Buffer.from("sign"), 32),
+  );
+  const privateKey = createPrivateKey({
+    key: Buffer.concat([ED25519_PKCS8_PREFIX, Buffer.from(seed)]),
+    format: "der",
+    type: "pkcs8",
+  });
+  const spki = createPublicKey(privateKey).export({ format: "der", type: "spki" });
+  return { signPub: encodeBase64Url(new Uint8Array(spki.subarray(spki.length - 32))), privateKey };
+}
+
+/** A genesis entry that carries the recovery key, co-signed by it (§3.9). */
+function recoveryGenesis(
+  device: TestDevice,
+  accountId: string,
+  recovery: { signPub: string; wrapPub: string },
+  recoveryKey: KeyObject,
+): LedgerEntry {
+  const unsigned = {
+    v: 1,
+    account: accountId,
+    seq: 0,
+    prev: null,
+    at: AT,
+    kind: "genesis",
+    signer: device.deviceId,
+    body: { device: device.descriptor, vaultAccess: true, recovery },
+  } as unknown as JcsValue;
+  return {
+    ...(unsigned as unknown as Record<string, unknown>),
+    sig: signContent(device.privateKey, SIGNING_CONTEXTS.ledger, unsigned),
+    cosig: { recoveryNew: signContent(recoveryKey, SIGNING_CONTEXTS.ledgerCosign, unsigned) },
+  } as unknown as LedgerEntry;
+}
+
+/** `device.add { via: "recovery" }` signed by the recovery key. */
+function recoveryAdd(
+  accountId: string,
+  seq: number,
+  prev: string,
+  added: TestDevice,
+  recoveryKey: KeyObject,
+): LedgerEntry {
+  const unsigned = {
+    v: 1,
+    account: accountId,
+    seq,
+    prev,
+    at: AT,
+    kind: "device.add",
+    signer: "recovery",
+    body: { device: added.descriptor, vaultAccess: true, via: "recovery" },
+  } as unknown as JcsValue;
+  return {
+    ...(unsigned as unknown as Record<string, unknown>),
+    sig: signContent(recoveryKey, SIGNING_CONTEXTS.ledger, unsigned),
+  } as unknown as LedgerEntry;
+}
+
+describe("recovery-signed entries", () => {
+  it("lets a pending device add itself with the recovery key", async () => {
+    const relay = await start();
+    const owner = createTestDevice();
+    const { credentials, tokens } = await registerAccount(relay, owner);
+    const accountId = tokens.account.accountId;
+    const recovery = recoverySigner(new Uint8Array(randomBytes(32)));
+    const opened = await append(
+      relay,
+      tokens.accessToken,
+      recoveryGenesis(owner, accountId, { signPub: recovery.signPub, wrapPub: encodeBase64Url(new Uint8Array(randomBytes(32))) }, recovery.privateKey),
+      null,
+    );
+    expect(opened.status).toBe(200);
+    const genesis = parse<AppendBody>(opened);
+
+    // A phone signs in and is `pending`; with R it adds itself (§2.6 step 1).
+    const phone = createTestDevice();
+    const phoneTokens = parse<TokenResponse>(await login(relay, credentials, phone));
+    const added = await append(
+      relay,
+      phoneTokens.accessToken,
+      recoveryAdd(accountId, 1, genesis.entryHash, phone, recovery.privateKey),
+      genesis.entryHash,
+    );
+    expect(added.status).toBe(200);
+
+    const devices = parse<{ devices: { deviceId: string; relayState: string }[] }>(
+      await relay.request("/v1/devices", { token: phoneTokens.accessToken }),
+    );
+    expect(devices.devices.find((device) => device.deviceId === phone.deviceId)?.relayState).toBe("active");
+  });
+
+  it("refuses a recovery-signed entry whose signature is not the key in force", async () => {
+    const relay = await start();
+    const owner = createTestDevice();
+    const { credentials, tokens } = await registerAccount(relay, owner);
+    const accountId = tokens.account.accountId;
+    const recovery = recoverySigner(new Uint8Array(randomBytes(32)));
+    const impostor = recoverySigner(new Uint8Array(randomBytes(32)));
+    const opened = parse<AppendBody>(
+      await append(
+        relay,
+        tokens.accessToken,
+        recoveryGenesis(owner, accountId, { signPub: recovery.signPub, wrapPub: encodeBase64Url(new Uint8Array(randomBytes(32))) }, recovery.privateKey),
+        null,
+      ),
+    );
+
+    const phone = createTestDevice();
+    const phoneTokens = parse<TokenResponse>(await login(relay, credentials, phone));
+    const refused = await append(
+      relay,
+      phoneTokens.accessToken,
+      recoveryAdd(accountId, 1, opened.entryHash, phone, impostor.privateKey),
+      opened.entryHash,
+    );
+
+    expect(refused.status).toBe(403);
+    expect(errorOf(refused).code).toBe("LEDGER_INVALID");
+    expect(errorOf(refused).message).toContain("invalid_signature");
+  });
+
+  it("lets a pending device add only itself, not someone else", async () => {
+    const relay = await start();
+    const owner = createTestDevice();
+    const { credentials, tokens } = await registerAccount(relay, owner);
+    const accountId = tokens.account.accountId;
+    const recovery = recoverySigner(new Uint8Array(randomBytes(32)));
+    const opened = parse<AppendBody>(
+      await append(
+        relay,
+        tokens.accessToken,
+        recoveryGenesis(owner, accountId, { signPub: recovery.signPub, wrapPub: encodeBase64Url(new Uint8Array(randomBytes(32))) }, recovery.privateKey),
+        null,
+      ),
+    );
+
+    const phone = createTestDevice();
+    const stranger = createTestDevice();
+    const phoneTokens = parse<TokenResponse>(await login(relay, credentials, phone));
+    const refused = await append(
+      relay,
+      phoneTokens.accessToken,
+      recoveryAdd(accountId, 1, opened.entryHash, stranger, recovery.privateKey),
+      opened.entryHash,
+    );
+
+    expect(refused.status).toBe(403);
+    expect(errorOf(refused).code).toBe("DEVICE_PENDING");
+  });
+
+  it("folds what it stores: a plain device may not add another device", async () => {
+    const relay = await start();
+    const owner = createTestDevice();
+    const { tokens } = await registerAccount(relay, owner);
+    const opened = parse<AppendBody>(await append(relay, tokens.accessToken, genesisEntry(owner, tokens.account.accountId), null));
+    const other = createTestDevice();
+    const unsigned = {
+      v: 1,
+      account: tokens.account.accountId,
+      seq: 1,
+      prev: opened.entryHash,
+      at: AT,
+      kind: "device.add",
+      signer: owner.deviceId,
+      body: { device: other.descriptor, vaultAccess: true, via: "pairing" },
+    } as unknown as JcsValue;
+    const entry = {
+      ...(unsigned as unknown as Record<string, unknown>),
+      sig: signContent(owner.privateKey, SIGNING_CONTEXTS.ledger, unsigned),
+    } as unknown as LedgerEntry;
+
+    const refused = await append(relay, tokens.accessToken, entry, opened.entryHash);
+
+    expect(refused.status).toBe(403);
+    expect(errorOf(refused).code).toBe("LEDGER_INVALID");
+    // The device is not a Host: only a Host or the recovery key may add devices.
+    expect(errorOf(refused).message).toContain("signer_not_allowed");
   });
 });

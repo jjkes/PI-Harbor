@@ -15,6 +15,7 @@ import { loadRelayConfig, type RelayConfig } from "../config.js";
 import type { RelayDb } from "../db/relay-db.js";
 import { deviceIdFromSignPub } from "../device-id.js";
 import { type RelayRuntime, startRelay } from "../index.js";
+import { createTrustCache, type TrustCache } from "../ledger/trust-state.js";
 import { createRelayServer, type RelayServer } from "./server.js";
 
 /*
@@ -59,6 +60,11 @@ export interface TestRelay {
   readonly db: RelayDb;
   readonly runtime: RelayRuntime;
   readonly server: RelayServer;
+  /**
+   * The same trust-state cache the server uses, so a test that writes ledger rows
+   * straight into the database can invalidate it exactly as `reset-trust` does.
+   */
+  readonly trust: TrustCache;
   /** The clock the relay reads; tests move it instead of waiting. */
   setNow(ms: number): void;
   advance(ms: number): void;
@@ -100,9 +106,11 @@ export async function startTestRelay(
   const base: RelayConfig = loadRelayConfig(env);
   const config: RelayConfig = { ...base, listen: { host: "127.0.0.1", port: 0 } };
   const runtime = startRelay(config);
+  const trust = createTrustCache(runtime.db);
   const server = createRelayServer({
     config,
     db: runtime.db,
+    trust,
     now: () => clock,
     ...(options.withDbPath === true ? { dbPath: join(dataDir, "relay.sqlite") } : {}),
   });
@@ -114,6 +122,7 @@ export async function startTestRelay(
     db: runtime.db,
     runtime,
     server,
+    trust,
     setNow: (ms) => {
       clock = ms;
     },

@@ -141,16 +141,24 @@ function appendWithin(services: RelayServices, auth: AuthContext, body: LedgerAp
   if (canonicalJsonBytes(jcs(entry)).byteLength > LEDGER_ENTRY_MAX_BYTES) {
     throw forbidden("LEDGER_INVALID", `an entry is at most ${LEDGER_ENTRY_MAX_BYTES} bytes of canonical JSON`);
   }
-  // 1. What a submitting device is allowed to append.
+  // 1. What a submitting device is allowed to append (§2.6 step 1).
   const submitsGenesis = entry.kind === "genesis";
+  const recoverySigned = entry.signer === "recovery";
   if (auth.relayState !== "active" && !submitsGenesis) {
-    throw forbidden("DEVICE_PENDING", "a device that is not trusted yet can only append the genesis entry");
+    // A device that is not trusted yet may only open the chain, or add itself
+    // with the recovery key — the case where every other device is gone.
+    const selfAdd =
+      recoverySigned && entry.kind === "device.add" && entry.body.device.deviceId === auth.deviceId;
+    if (!selfAdd) {
+      throw forbidden(
+        "DEVICE_PENDING",
+        "a device that is not trusted yet can only append the genesis entry or add itself with the recovery key",
+      );
+    }
   }
-  // 2. A device signs for itself.
-  if (entry.signer === "recovery") {
-    throw forbidden("RELAY_FORBIDDEN", "recovery-signed entries are not accepted by this relay");
-  }
-  if (entry.signer !== auth.deviceId) {
+  // 2. A device signs for itself; a recovery-signed entry carries the key's
+  //    signature instead, and any logged-in device of the account may submit it.
+  if (!recoverySigned && entry.signer !== auth.deviceId) {
     throw forbidden("LEDGER_INVALID", "a device signs only its own entries");
   }
   if (entry.seq !== (head === null ? 0 : head.seq + 1)) {
@@ -159,15 +167,27 @@ function appendWithin(services: RelayServices, auth: AuthContext, body: LedgerAp
   if (entry.prev !== expectedHead) {
     throw forbidden("LEDGER_INVALID", "prev must be the current head");
   }
-  const signPub = deviceSignPub(db, auth.accountId, auth.deviceId);
-  if (submitsGenesis) checkGenesis(services, auth, entry, head, signPub);
-  // 4. Capacity, then the per-device append rate.
+  if (submitsGenesis) {
+    checkGenesis(services, auth, entry, head, deviceSignPub(db, auth.accountId, auth.deviceId));
+  }
+  // 3. Capacity, then the per-device append rate (§2.6 steps 4 and 5). The rate
+  //    query counts by signer, so recovery-signed entries never count against
+  //    the submitting device.
   enforceCapacity(db, auth.accountId, entry);
   enforceAppendRate(db, auth.accountId, auth.deviceId, now);
-  // 6. The signature, from the key the relay holds for the signer.
-  if (!verifySignature(SIGNING_CONTEXTS.ledger, signPub, jcs(unsigned), entry.sig)) {
-    throw forbidden("LEDGER_INVALID", "the entry signature is not valid");
+  // 4. The signature, from the key the relay holds for the signer. A recovery
+  //    key has no device row; the fold below verifies it against the key the
+  //    chain says is in force.
+  if (!recoverySigned) {
+    const signPub = deviceSignPub(db, auth.accountId, auth.deviceId);
+    if (!verifySignature(SIGNING_CONTEXTS.ledger, signPub, jcs(unsigned), entry.sig)) {
+      throw forbidden("LEDGER_INVALID", "the entry signature is not valid");
+    }
   }
+  // 5. The fold (§2.6 step 6): the same `applyRecord` the clients run, against
+  //    the state this relay derives from what it already stores. Nothing is
+  //    written until it passes.
+  const folded = services.trust.next(auth.accountId, entry, now);
   const entryHash = entryHashOf(entry);
   connection
     .prepare(
@@ -175,6 +195,7 @@ function appendWithin(services: RelayServices, auth: AuthContext, body: LedgerAp
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(auth.accountId, entry.seq, entryHash, entry.kind, entry.signer, JSON.stringify(entry), now);
+  services.trust.commit(auth.accountId, folded);
   applyDerivedState(services, auth, entry, now);
   return {
     status: 200,
