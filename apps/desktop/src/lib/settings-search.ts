@@ -15,6 +15,7 @@ export type SettingsTabId =
   | "mcp"
   | "subagents"
   | "projects"
+  | "account"
   | "sync"
   | "remoteHosts"
   | "voice"
@@ -289,6 +290,23 @@ export const SETTINGS_NAV: SettingsNavEntry[] = [
       "project.archive",
       "project.restore",
       "project.delete",
+    ],
+  },
+  {
+    id: "account",
+    labelKey: "settings.nav.account",
+    titleKey: "settings.account.title",
+    group: "system",
+    keywordKeys: [
+      "settings.account.title",
+      "settings.account.identity.title",
+      "settings.account.local.title",
+      "settings.account.local.recoveryReviewHint",
+      "settings.account.devices.title",
+      "settings.account.devices.vaultGranted",
+      "settings.account.sharing.title",
+      "settings.account.pairing.title",
+      "settings.account.advanced.title",
     ],
   },
   {

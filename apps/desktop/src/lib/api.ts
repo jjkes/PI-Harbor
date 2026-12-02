@@ -3,6 +3,17 @@ import type { WebAccessConfigureInput, WebAccessStatus } from "@pi-harbor/shared
 import { guardRemoteInvocation } from "./remote-ipc-safety";
 import { isRemoteSession, safeSessionSummary } from "./remote-session-safety";
 import type {
+  AccountChangePasswordRequest,
+  AccountCompleteGenesisRequest,
+  AccountPairingAcceptRequest,
+  AccountPairingCancelRequest,
+  AccountPairingJoinRequest,
+  AccountRemoveDeviceRequest,
+  AccountSetDeviceLabelRequest,
+  AccountSetSharingPolicyRequest,
+  AccountSetSharingRequest,
+  AccountSignInRequest,
+  AccountState,
   ConfigSyncTestInput,
   ConfigSyncTestResult,
   ScheduledTaskRun,
@@ -944,6 +955,43 @@ export const api = {
     if (!window.piDesktop?.on) return () => undefined;
     return window.piDesktop.on(IPC.event.webAccessChanged, (payload) =>
       listener(payload as WebAccessStatus),
+    );
+  },
+  /**
+   * Account and remote sharing (detailed design §7.2). Every mutation answers
+   * the whole desensitised `AccountState`, so the caller never merges fields by
+   * hand; a failure arrives as a rejected promise carrying the relay code.
+   */
+  accountGetState: () => invoke<AccountState>(IPC.invoke.accountGetState),
+  accountSignIn: (input: AccountSignInRequest) =>
+    invoke<AccountState>(IPC.invoke.accountSignIn, input),
+  accountCompleteGenesis: (input: AccountCompleteGenesisRequest) =>
+    invoke<AccountState>(IPC.invoke.accountCompleteGenesis, input),
+  accountSignOut: () => invoke<AccountState>(IPC.invoke.accountSignOut),
+  accountChangePassword: (input: AccountChangePasswordRequest) =>
+    invoke<AccountState>(IPC.invoke.accountChangePassword, input),
+  accountSetDeviceLabel: (input: AccountSetDeviceLabelRequest) =>
+    invoke<AccountState>(IPC.invoke.accountSetDeviceLabel, input),
+  accountPairingCreate: () => invoke<AccountState>(IPC.invoke.accountPairingCreate),
+  accountPairingJoin: (input: AccountPairingJoinRequest) =>
+    invoke<AccountState>(IPC.invoke.accountPairingJoin, input),
+  accountPairingAccept: (input: AccountPairingAcceptRequest) =>
+    invoke<AccountState>(IPC.invoke.accountPairingAccept, input),
+  accountPairingCancel: (input: AccountPairingCancelRequest) =>
+    invoke<AccountState>(IPC.invoke.accountPairingCancel, input),
+  accountRemoveDevice: (input: AccountRemoveDeviceRequest) =>
+    invoke<AccountState>(IPC.invoke.accountRemoveDevice, input),
+  /** Clearing a pending device only forgets it locally; the relay view returns. */
+  accountClearPendingDevice: (input: AccountRemoveDeviceRequest) =>
+    invoke<AccountState>(IPC.invoke.accountClearPendingDevice, input),
+  accountSetSharing: (input: AccountSetSharingRequest) =>
+    invoke<AccountState>(IPC.invoke.accountSetSharing, input),
+  accountSetSharingPolicy: (input: AccountSetSharingPolicyRequest) =>
+    invoke<AccountState>(IPC.invoke.accountSetSharingPolicy, input),
+  onAccountChanged: (listener: (state: AccountState) => void) => {
+    if (!window.piDesktop?.on) return () => undefined;
+    return window.piDesktop.on(IPC.event.accountChanged, (payload) =>
+      listener(payload as AccountState),
     );
   },
   chooseStorageDirectory: () => invoke<string | null>(IPC.invoke.storageChoose),

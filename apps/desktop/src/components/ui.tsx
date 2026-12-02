@@ -848,11 +848,17 @@ export function Badge({
   tone = "neutral",
   className,
   style,
+  title,
+  ariaLabel,
 }: {
   children: ReactNode;
   tone?: "neutral" | "success" | "error" | "warning";
   className?: string;
   style?: React.CSSProperties;
+  /** Native hover text; the caller passes already-localised copy. */
+  title?: string;
+  /** Accessible name when the visible text alone does not say enough. */
+  ariaLabel?: string;
 }) {
   return (
     <span
@@ -865,6 +871,8 @@ export function Badge({
         className,
       )}
       style={style}
+      title={title}
+      aria-label={ariaLabel}
     >
       {children}
     </span>

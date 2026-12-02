@@ -28,6 +28,7 @@ import {
   IconSearch,
   IconServer,
   IconSliders,
+  IconUser,
   IconSparkles,
   IconCloudDown,
   IconMic,
@@ -51,6 +52,7 @@ import { AgentMcpPage } from "../../components/settings/AgentMcpPage";
 import { AgentSubagentsPage } from "../../components/settings/AgentSubagentsPage";
 import { RemoteHostsPage } from "../../components/settings/RemoteHostsPage";
 import { VoiceSettingsSection } from "./voice/VoiceSettingsSection";
+import { AccountSettingsPage } from "../../components/settings/account/AccountSettingsPage";
 import {
   CommandShellRow,
   ContextUsageDisplayRow,
@@ -245,6 +247,7 @@ export function SettingsPage() {
       subagents: <IconBot size={14} />,
       projects: <IconArchive size={14} />,
       sync: <IconCloudDown size={14} />,
+      account: <IconUser size={14} />,
       remoteHosts: <IconGlobe size={14} />,
       voice: <IconMic size={14} />,
       about: <IconInfo size={14} />,
@@ -672,6 +675,7 @@ export function SettingsPage() {
           {tab === "projects" && <ProjectsPage />}
 
           {tab === "sync" && !tabHidden && <ConfigSyncPage />}
+          {tab === "account" && !tabHidden && <AccountSettingsPage />}
 
           {tab === "remoteHosts" && !tabHidden && <RemoteHostsPage />}
 
