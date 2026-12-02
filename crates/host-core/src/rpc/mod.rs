@@ -2753,11 +2753,22 @@ async fn handle_request(
             serde_json::to_value(catalog).map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))
         }
 
+        "account.createWrapKey" => {
+            let st = state.lock().await;
+            crate::account_rpc::create_wrap_key_rpc(&st.secrets, &params)
+                .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))
+        }
+
+        "account.recoveryWrapPub" => crate::account_rpc::recovery_wrap_pub_rpc(&params)
+            .map_err(|e| rpc_err(1002, e.to_string(), "INVALID_PARAMS")),
+
         "secrets.set" => {
             let secret_ref = params
                 .get("secretRef")
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| rpc_err(1002, "secretRef required", "INVALID_PARAMS"))?;
+            crate::account_rpc::reject_reserved_secret(secret_ref)
+                .map_err(|e| rpc_err(1003, e.to_string(), "FORBIDDEN"))?;
             let value = params
                 .get("value")
                 .and_then(|v| v.as_str())
@@ -2774,6 +2785,8 @@ async fn handle_request(
                 .get("secretRef")
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| rpc_err(1002, "secretRef required", "INVALID_PARAMS"))?;
+            crate::account_rpc::reject_reserved_secret(secret_ref)
+                .map_err(|e| rpc_err(1003, e.to_string(), "FORBIDDEN"))?;
             let st = state.lock().await;
             st.secrets
                 .delete(secret_ref)
@@ -2786,6 +2799,8 @@ async fn handle_request(
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| rpc_err(1002, "secretRef required", "INVALID_PARAMS"))?;
             let st = state.lock().await;
+            crate::account_rpc::reject_reserved_secret(secret_ref)
+                .map_err(|e| rpc_err(1003, e.to_string(), "FORBIDDEN"))?;
             Ok(json!({ "has": st.secrets.has(secret_ref) }))
         }
         "secrets.getForRuntime" => {
@@ -2793,6 +2808,8 @@ async fn handle_request(
                 .get("secretRef")
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| rpc_err(1002, "secretRef required", "INVALID_PARAMS"))?;
+            crate::account_rpc::reject_reserved_secret(secret_ref)
+                .map_err(|e| rpc_err(1003, e.to_string(), "FORBIDDEN"))?;
             let st = state.lock().await;
             let value = st
                 .secrets

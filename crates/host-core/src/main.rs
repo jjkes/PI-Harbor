@@ -1,3 +1,4 @@
+mod account_rpc;
 mod activation;
 mod agent_capabilities;
 mod artifacts;
@@ -42,8 +43,8 @@ mod user_skills;
 mod user_subagents;
 mod visualizations;
 mod workspace;
-// Vault wrapping keys (HC-05). Nothing calls it until the HC-06 RPC surface and
-// the P5 sealing code land, so the module is allowed to be unused for now.
+// Vault wrapping keys (HC-05). `account_rpc` calls the device and recovery
+// entries; the sealing half is P5, so the rest stays unused until then.
 #[allow(dead_code)]
 mod wrap;
 
