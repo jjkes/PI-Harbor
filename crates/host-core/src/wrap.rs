@@ -19,6 +19,7 @@ use hkdf::Hkdf;
 use rand::{rng, RngExt};
 use sha2::Sha256;
 use x25519_dalek::{PublicKey, StaticSecret};
+use zeroize::Zeroize;
 
 /// `DHKEM(X25519, HKDF-SHA256)`, RFC 9180 §7.1.
 const KEM_ID_X25519: u16 = 0x0020;
@@ -46,6 +47,11 @@ impl WrapKeyPair {
     /// The secret half, for the P5 sealing code that will call `diffie_hellman`.
     pub fn secret(&self) -> &StaticSecret {
         &self.secret
+    }
+
+    /// The raw secret bytes, for storing the device wrapping key.
+    pub fn secret_bytes(&self) -> [u8; 32] {
+        self.secret.to_bytes()
     }
 }
 
@@ -92,6 +98,42 @@ pub fn recovery_wrap_key(ikm: &[u8]) -> Result<WrapKeyPair> {
 /// carries.
 pub fn recovery_wrap_pub(ikm: &[u8]) -> Result<[u8; 32]> {
     Ok(*recovery_wrap_key(ikm)?.public_key())
+}
+
+/// R itself is 32 bytes (detailed design §3.9).
+pub const RECOVERY_KEY_BYTES: usize = 32;
+/// The HKDF salt both derivations from a recovery key share.
+const RECOVERY_HKDF_SALT: &[u8] = b"pi-relay.recovery.v1";
+/// The `info` that separates the wrapping input from the signing seed.
+const RECOVERY_WRAP_INFO: &[u8] = b"wrap";
+
+/// The wrapping ikm for a recovery key: `HKDF-Expand(HKDF-Extract(R), "wrap", 32)`.
+pub fn recovery_wrap_ikm(recovery_key: &[u8; RECOVERY_KEY_BYTES]) -> [u8; RECOVERY_WRAP_IKM_BYTES] {
+    let hkdf = Hkdf::<Sha256>::new(Some(RECOVERY_HKDF_SALT), recovery_key);
+    let mut ikm = [0u8; RECOVERY_WRAP_IKM_BYTES];
+    // 32 bytes never exceeds one HKDF-SHA256 block, so this cannot fail.
+    hkdf.expand(RECOVERY_WRAP_INFO, &mut ikm)
+        .expect("32 bytes is within one HKDF-SHA256 block");
+    ikm
+}
+
+/// The recovery key's wrapping pair, straight from R (§3.9). The intermediate ikm
+/// is wiped before returning: the caller only keeps the key pair.
+pub fn recovery_wrap_key_from_recovery_key(
+    recovery_key: &[u8; RECOVERY_KEY_BYTES],
+) -> Result<WrapKeyPair> {
+    let mut ikm = recovery_wrap_ikm(recovery_key);
+    let pair = recovery_wrap_key(&ikm)?;
+    ikm.zeroize();
+    Ok(pair)
+}
+
+/// A wrapping pair from stored secret bytes, refusing anything that is not `Nsk`.
+pub fn wrap_key_from_bytes(bytes: &[u8]) -> Result<WrapKeyPair> {
+    let secret: [u8; NSK] = bytes
+        .try_into()
+        .map_err(|_| anyhow!("a wrapping key is {NSK} bytes, not {}", bytes.len()))?;
+    Ok(WrapKeyPair::from_secret(StaticSecret::from(secret)))
 }
 
 /// `suite_id = "KEM" || I2OSP(kem_id, 2)` for this KEM.
