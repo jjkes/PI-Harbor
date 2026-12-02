@@ -5,7 +5,7 @@
 | 状态 | 草案，待评审 |
 | 日期 | 2026-12-01 |
 | 上游 | [概要设计](2026-12-01-account-relay-remote-sharing-design.zh-CN.md)；[账号中继详细设计](2026-12-01-account-relay-remote-sharing-detailed-design.zh-CN.md)（下称“主文档”） |
-| 原型 | [安卓 App 原型](../../design/account-relay-android-app.html)；[Desktop 原型](../../design/account-relay-remote-sharing.html) |
+| 原型 | `docs/design/account-relay-android-app.html`；`docs/design/account-relay-remote-sharing.html` |
 | 范围 | 打包时固定的中继地址（Desktop 与安卓）；电脑连远程 Host 与本机一致；安卓 App（React Native） |
 
 ## 0. 范围与约定

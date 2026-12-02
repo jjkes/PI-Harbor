@@ -2,8 +2,8 @@
 
 - 状态：草案，第 1 版，2026-12-01。尚未实现，本文不包含代码改动。
 - 上游：[概要设计](2026-12-01-account-relay-remote-sharing-design.zh-CN.md)（第 2 版）。本文只补实现所需的细节；目标、取舍和安全论证以概要设计为准，这里不重复。
-- 原型：[account-relay-remote-sharing.html](../../design/account-relay-remote-sharing.html)，界面编号见 §0.4。
-- 多端：[安卓 App 与多端一致性详细设计](2026-12-01-account-relay-android-app-detailed-design.zh-CN.md)（下称“多端文档”），原型 [account-relay-android-app.html](../../design/account-relay-android-app.html)。
+- 原型：`docs/design/account-relay-remote-sharing.html`，界面编号见 §0.4。
+- 多端：[安卓 App 与多端一致性详细设计](2026-12-01-account-relay-android-app-detailed-design.zh-CN.md)（下称“多端文档”），原型 `docs/design/account-relay-android-app.html`。
 - 依据：分支 `feature/远程托管功能` 在 2026-12-01 的代码（提交 `9bda2bdf5`）。`路径:行号` 的写法与概要设计相同。
 - 语言：与概要设计相同，先以中文提交，之后补英文原文。
 - 待确认：概要设计 §1.4 第 4、5 条（远程 turn 的默认权限上限为 `ask`；远程设备可以审批）仍未确认。本文按这两个默认值设计，并把它们做成可配置项；确认结果不同时只改默认值，不改结构。
@@ -82,7 +82,7 @@
 | P-19 | 安全告警 | §8.1、§8.3、§8.6、§8.7 |
 | P-20 | 退出登录、切换账号 | §9.8、§11.6 |
 | P-21 | 管理员重置信任后的旧设备 | §8.8 |
-| A-01 至 A-14 | 安卓 App 的界面，见[安卓 App 原型](../../design/account-relay-android-app.html) | 多端文档 §0.4 |
+| A-01 至 A-14 | 安卓 App 的界面，见 `docs/design/account-relay-android-app.html` | 多端文档 §0.4 |
 
 ## 1. 总体结构
 
@@ -1872,7 +1872,7 @@ stateDiagram-v2
 
 ## 7. 渲染进程与界面
 
-本章覆盖渲染进程和账号 IPC 契约。按 §0.3，账号 IPC 契约（通道、请求与返回类型、脱敏的 `AccountState`、`accountChanged`、preload 暴露）和错误码到界面文案的映射由本章定义，Main 侧实现在 §5。界面编号对应原型 [account-relay-remote-sharing.html](../../design/account-relay-remote-sharing.html)。账号与保险库的流程放在 service 和 hook 里，不进 `apps/desktop/src/stores/app-store.ts`（热点）。
+本章覆盖渲染进程和账号 IPC 契约。按 §0.3，账号 IPC 契约（通道、请求与返回类型、脱敏的 `AccountState`、`accountChanged`、preload 暴露）和错误码到界面文案的映射由本章定义，Main 侧实现在 §5。界面编号对应原型 `docs/design/account-relay-remote-sharing.html`。账号与保险库的流程放在 service 和 hook 里，不进 `apps/desktop/src/stores/app-store.ts`（热点）。
 
 ### 7.1 现状
 
