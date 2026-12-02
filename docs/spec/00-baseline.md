@@ -131,7 +131,7 @@
 2. Desktop shell: **Electron**
 3. UI: **React + TypeScript + Vite + Tailwind**
 4. UI language default: **English**
-5. Docs / issues / commits language: **English primary**
+5. Docs / issues language: **English primary**; commit messages: **the language of the request** (`AGENTS.md` §0)
 6. Agent engine: **pi (`pi-ai` + `pi-agent-core`)**
 7. Backend host core: **Rust**
 8. Agent loop location: **Node/TypeScript pi sidecar** (not renderer)

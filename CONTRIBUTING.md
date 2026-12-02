@@ -45,9 +45,11 @@ For a suspected security vulnerability, do not open a public issue. Follow
   contribution) creates the branch and worktree and removes them after
   integration. An AI agent works only inside the workspace it was handed and
   does not create, switch, or remove branches or worktrees on its own.
-- Use English for code, identifiers, comments, commits, repository
-  documentation, and specifications. GitHub discussions may use the language
-  of the original author.
+- Use English for code, identifiers, comments, repository documentation, and
+  specifications. Write commit messages in the language of the request that
+  produced them (a Chinese request gets Chinese commit messages); keep the
+  Conventional Commits prefix either way. GitHub discussions may use the
+  language of the original author.
 
 ## Start an Isolated Request
 

@@ -128,7 +128,8 @@ unambiguous issue number for this repository.
   and after the request is merged into local `main`, comment with the
   resolution and close the issue.
 - Write the GitHub comment in the language of the original issue title and
-  body. Code, commits, specs, and other repository documentation stay English.
+  body. Code, specs, and other repository documentation stay English; commit
+  messages follow the language of the request (`AGENTS.md` §0).
 - An issue link authorizes commenting on and closing **that** issue only. It
   does not authorize a git push. Remote publishing remains opt-in per R4 and
   `AGENTS.md`.
@@ -424,7 +425,9 @@ Format: `type(scope): description`
 
 ### 4.2 Language
 
-- Commit messages: **English only** (matches baseline language policy).
+- Commit messages: the language of the request that produced them — a Chinese
+  request gets Chinese commit messages (`AGENTS.md` §0).
+- The `type(scope):` prefix stays as it is in either language.
 - Body: optional; use for non-obvious context.
 
 ### 4.3 One logical change per commit

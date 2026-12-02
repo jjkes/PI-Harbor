@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Policy-Sync: 2026-10-30.1
+Policy-Sync: 2026-12-02.1
 
 Mandatory rules for AI coding agents working in PI-Desktop.
 
@@ -32,8 +32,12 @@ Optimize for, in order:
 
 - Reply to the user in the language they used. When the request is in
   Chinese, answer in Chinese and keep it terse.
-- Keep code, identifiers, comments, commit messages, specs, ADRs, log
-  strings, protocol field names, and repository documentation in English.
+- Keep code, identifiers, comments, specs, ADRs, log strings, protocol field
+  names, and repository documentation in English.
+- Write commit messages in the language of the request that produced them: a
+  Chinese request gets Chinese commit messages, an English request gets
+  English ones. The Conventional Commits prefix stays as it is
+  (`feat(scope):`, `fix(scope):`, ...).
 - GitHub issue / PR discussion follows the original author's language.
 
 ---

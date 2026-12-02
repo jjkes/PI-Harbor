@@ -150,7 +150,7 @@ After implementation (or alongside it):
 - [ ] Change is one logical unit (or split into focused commits).
 - [ ] No secrets, tokens, or local data in the diff.
 - [ ] No `node_modules/`, build artifacts, or release packages in the diff.
-- [ ] Commit message follows conventional format: `type(scope): description` (English only).
+- [ ] Commit message follows conventional format: `type(scope): description`, in the language of the request.
 - [ ] Spec updates committed with code when tightly coupled, or adjacent `docs:` commit for pure docs.
 - [ ] `git diff --stat` reviewed — nothing unexpected.
 

@@ -12,7 +12,9 @@ PI-Desktop targets global users and open contribution. Chinese-only product surf
 PI-Desktop is **English-first**:
 
 1. Product UI default language: **English**
-2. Specs, ADRs, code comments, commits, issues, plugin docs: **English primary**
+2. Specs, ADRs, code comments, issues, plugin docs: **English primary**
+   (revised 2026-12-02: commit messages follow the language of the request
+   that produced them — see `AGENTS.md` §0).
 3. i18n framework is required from early UI work
 4. Additional locales (including Chinese) are optional packs, not the source of truth
 
