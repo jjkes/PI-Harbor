@@ -86,6 +86,17 @@ export interface EntryCosign {
 }
 
 /**
+ * Who signs the next entry. Absent means this device; `"recovery"` is the
+ * account's active recovery key (§3.9), whose seed exists only while the user
+ * holds it, and the fold verifies it against that key's public key.
+ */
+export interface AppendSigner {
+  readonly id: "recovery";
+  /** The recovery signing seed from `deriveRecoverySignSeed`. */
+  readonly seed: Uint8Array;
+}
+
+/**
  * A co-signer over `pi-relay.ledger.cosign.v1` for a recovery signing seed. The
  * seed comes from `deriveRecoverySignSeed`; it never leaves the caller's scope.
  */
@@ -197,11 +208,11 @@ export class LedgerClient {
    * A `LEDGER_CONFLICT` re-pulls and rebuilds, at most
    * `LEDGER_CONFLICT_RETRIES` times.
    */
-  async append(plan: EntryPlan): Promise<AppendResult> {
+  async append(plan: EntryPlan, signer?: AppendSigner): Promise<AppendResult> {
     if (!this.loaded) await this.load();
     let attempt = 0;
     for (;;) {
-      const entry = this.buildEntry(plan);
+      const entry = this.buildEntry(plan, signer);
       const hash = entryHash(entry);
       this.ownSigned.add(hash);
       await this.persist();
@@ -294,7 +305,7 @@ export class LedgerClient {
   }
 
   /** Assemble and sign the entry for `plan` against the current head. */
-  buildEntry(plan: EntryPlan): LedgerEntry {
+  buildEntry(plan: EntryPlan, signer?: AppendSigner): LedgerEntry {
     const account = this.accountId();
     if (account === null) throw invalidRequest("the account id is unknown; sign in first");
     const state = this.trust;
@@ -307,12 +318,12 @@ export class LedgerClient {
       at: new Date(this.clock()).toISOString(),
       kind: planned.kind,
       body: planned.body,
-      signer: this.identity.deviceId,
+      signer: signer?.id ?? this.identity.deviceId,
     };
     if (!Value.Check(UnsignedLedgerEntrySchema, unsigned)) {
       throw invalidRequest(`the ${planned.kind} entry body does not match pi-relay.ledger.v1`);
     }
-    const signed = signLedgerEntry(this.identity, this.signing, unsigned);
+    const signed = signLedgerEntry(this.identity, this.signing, unsigned, signer?.seed);
     const cosign = planned.cosign;
     if (cosign === undefined) return signed;
     // The contract's field is `cosig`; `cosign` is only this layer's name for the
@@ -448,13 +459,18 @@ export class LedgerClient {
   }
 }
 
-/** Sign one unsigned entry; the only place a ledger signature is produced. */
+/**
+ * Sign one unsigned entry; the only place a ledger signature is produced. The
+ * seed defaults to this device's own; §3.9 passes the recovery key's seed
+ * instead, with `unsigned.signer` already set to `"recovery"`.
+ */
 export function signLedgerEntry(
   identity: DeviceIdentity,
   signing: SigningPort,
   unsigned: UnsignedLedgerEntry,
+  seed: Uint8Array = identity.signSeed,
 ): LedgerEntry {
-  const entry: unknown = { ...unsigned, sig: signing.sign(identity.signSeed, SIGNING_CONTEXTS.ledger, unsigned) };
+  const entry: unknown = { ...unsigned, sig: signing.sign(seed, SIGNING_CONTEXTS.ledger, unsigned) };
   if (!Value.Check(LedgerEntrySchema, entry)) {
     throw invalidRequest(`the ${unsigned.kind} entry is not a valid signed ledger entry`);
   }

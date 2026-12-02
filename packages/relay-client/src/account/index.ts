@@ -28,6 +28,7 @@ export {
 } from "./store.js";
 export {
   type AppendResult,
+  type AppendSigner,
   accountLedgerStorage,
   type EntryCosign,
   type EntryPlan,

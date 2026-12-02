@@ -283,4 +283,45 @@ describe("recovery co-signatures (§3.9)", () => {
     expect(rig.ledger.state()?.recovery.active).toEqual(next);
     expect(rig.ledger.state()?.recovery.pending).toBeUndefined();
   });
+  it("lets the recovery key sign a device.add for a new device", async () => {
+    const rig = await ledgerRig(64);
+    const recoveryKey = key(7);
+    await rig.ledger.append(
+      rig.ledger.buildGenesis(undefined, {
+        recovery: descriptor(recoveryKey, 11),
+        cosign: { recoveryNew: cosignedBy(recoveryKey) },
+      }),
+    );
+    const newcomer = testDevice(97, "Recovered laptop");
+
+    const appended = await rig.ledger.append(
+      rig.ledger.buildDeviceAdd(newcomer.descriptor, { vaultAccess: true, via: "recovery" }),
+      { id: "recovery", seed: deriveRecoverySignSeed(recoveryKey, nodeCrypto) },
+    );
+
+    expect(appended.entry.signer).toBe("recovery");
+    expect(appended.entry.kind).toBe("device.add");
+    expect(rig.ledger.state()?.devices.get(newcomer.descriptor.deviceId)?.vaultAccess).toBe(true);
+  });
+
+  it("refuses a recovery-signed entry signed with the wrong key", async () => {
+    const rig = await ledgerRig(65);
+    const recoveryKey = key(8);
+    await rig.ledger.append(
+      rig.ledger.buildGenesis(undefined, {
+        recovery: descriptor(recoveryKey, 12),
+        cosign: { recoveryNew: cosignedBy(recoveryKey) },
+      }),
+    );
+    const newcomer = testDevice(98, "Recovered laptop");
+
+    const failure = await failureOf(
+      rig.ledger.append(rig.ledger.buildDeviceAdd(newcomer.descriptor, { vaultAccess: true, via: "recovery" }), {
+        id: "recovery",
+        seed: deriveRecoverySignSeed(key(9), nodeCrypto),
+      }),
+    );
+
+    expect(failure.code).toBe("LEDGER_INVALID");
+  });
 });
