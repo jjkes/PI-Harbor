@@ -1,0 +1,12 @@
+# Keep the build context small; nothing here is needed to compile the relay.
+.git
+.gitignore
+**/node_modules
+**/dist
+**/out
+**/dist-electron
+**/*.log
+apps/desktop/release
+docs/.vitepress/dist
+docs/.vitepress/cache
+docs/node_modules

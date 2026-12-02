@@ -1,0 +1,53 @@
+# pi-relay behind Caddy (detailed design §2.11).
+#
+#   cp relay.env.example relay.env   # then fill in RELAY_PUBLIC_URL and RELAY_PUBLIC_HOST
+#   docker compose up -d --build
+#
+# Caddy shares the relay's network namespace (`network_mode: service:relay`), so it
+# reaches the relay on 127.0.0.1:8787 and the relay never listens on a public
+# interface itself. 80 and 443 are therefore published on `relay`.
+
+name: pi-relay
+
+services:
+  relay:
+    build:
+      context: ../../..
+      dockerfile: apps/relay-server/Dockerfile
+    image: pi-relay:local
+    restart: unless-stopped
+    env_file:
+      - relay.env
+    environment:
+      RELAY_DATA_DIR: /data
+      RELAY_LISTEN: 127.0.0.1:8787
+      # Caddy is the only peer, and it always forwards the real address.
+      RELAY_TRUST_PROXY: "1"
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - relay-data:/data
+    # The database lives on one volume; two relays on it would corrupt it.
+    deploy:
+      replicas: 1
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    # Shares the relay's network namespace, so `127.0.0.1` here is the relay.
+    network_mode: service:relay
+    depends_on:
+      relay:
+        condition: service_healthy
+    environment:
+      RELAY_PUBLIC_HOST: ${RELAY_PUBLIC_HOST:?set RELAY_PUBLIC_HOST to the DNS name in RELAY_PUBLIC_URL}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  relay-data:
+  caddy-data:
+  caddy-config:

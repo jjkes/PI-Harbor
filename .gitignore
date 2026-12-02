@@ -64,3 +64,6 @@ electron.vite.config.*.mjs
 
 .playwright-cli
 worktrees
+
+# A relay deployment's own configuration; only the example is tracked.
+apps/relay-server/deploy/relay.env

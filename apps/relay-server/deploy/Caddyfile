@@ -1,0 +1,6 @@
+# Caddy terminates TLS for the relay (detailed design §2.11) and forwards the
+# WebSocket upgrade of /v1/link without extra configuration.
+{$RELAY_PUBLIC_HOST} {
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:8787
+}
