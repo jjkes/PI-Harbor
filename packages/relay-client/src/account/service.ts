@@ -11,7 +11,7 @@ import {
 } from "../protocol/recovery-codes.js";
 import { encodeBase64Url } from "../protocol/encoding.js";
 import { RelayAccountClient } from "./client.js";
-import { AccountStateError, isRelayError, RELAY_CLIENT_ERROR_CODES, RelayError } from "./errors.js";
+import { AccountStateError, invalidRequest, isRelayError, RELAY_CLIENT_ERROR_CODES, RelayError } from "./errors.js";
 import {
   createDeviceIdentity,
   type DeviceIdentity,
@@ -155,6 +155,20 @@ export interface RecoveryService {
    * device to `recoveryReview`. Only valid in `pendingPairing` (§3.9, P-11).
    */
   use(recoveryKey: string): Promise<void>;
+  /**
+   * Finish the review (§3.9, P-11): the key typed again must still be the one in
+   * force, then every device the user dropped is removed and this device becomes
+   * `trusted`. Only valid in `recoveryReview`.
+   */
+  confirmReview(input: RecoveryConfirmInput): Promise<void>;
+}
+
+/** What the review screen answers: the devices to drop, and the key again. */
+export interface RecoveryConfirmInput {
+  /** Devices to remove from the account; empty keeps every other device. */
+  readonly remove: readonly string[];
+  /** R, typed again: a restart is exactly when the user has to prove they hold it. */
+  readonly recoveryKey: string;
 }
 
 export interface AccountServiceOptions {
@@ -590,6 +604,7 @@ export class DefaultAccountService {
       pending: () => this.recoveryKey !== null,
       discard: () => this.forgetRecoveryKey(),
       use: (recoveryKey) => this.recoveryUse(recoveryKey),
+      confirmReview: (input) => this.recoveryConfirmReview(input),
     };
   }
 
@@ -648,6 +663,56 @@ export class DefaultAccountService {
       this.setState("recoveryReview");
     } finally {
       seed.fill(0);
+      key.fill(0);
+    }
+  }
+
+  /**
+   * Finish the review (§3.9, P-11). The key is asked for again because a
+   * restart is exactly when "this device is on the chain" must not be taken as
+   * the user's consent: whoever holds R proved it, and the devices they dropped
+   * are removed before sharing resumes.
+   */
+  private async recoveryConfirmReview(input: RecoveryConfirmInput): Promise<void> {
+    this.assertUsable();
+    if (this.state !== "recoveryReview") throw new AccountStateError("recoveryConfirmReview", this.state);
+    const identity = this.requireIdentity();
+    const remove = [...new Set(input.remove)];
+    if (remove.includes(identity.deviceId)) {
+      throw invalidRequest("the review cannot remove the device that is finishing it");
+    }
+    const key = decodeRecoveryKey(input.recoveryKey);
+    if (key === null) {
+      throw new RelayError({
+        code: "RECOVERY_KEY_INVALID",
+        message: `a recovery key is ${RECOVERY_CODE_CHARACTERS} Crockford characters`,
+      });
+    }
+    try {
+      const signPub = encodeBase64Url(recoverySignPub(key, this.options.crypto));
+      const after = await this.refreshChain();
+      // The chain moved under the review: this device was removed, or the flag
+      // was cleared elsewhere. Either way the caller has to look again.
+      if (after !== "recoveryReview") throw new AccountStateError("recoveryConfirmReview", after);
+      const ledger = this.requireLedger();
+      const at = ledger.headAppendedAt();
+      const trust = ledger.state();
+      const active = trust === null || at === null ? null : recoveryAt(trust, at);
+      if (active === null || active.signPub !== signPub) {
+        throw new RelayError({
+          code: "RECOVERY_KEY_INVALID",
+          message: "this recovery key is not the one in force on this account's chain",
+        });
+      }
+      for (const deviceId of remove) {
+        await ledger.append(ledger.buildDeviceRemove(deviceId, "recovery_review"));
+      }
+      // §3.9 also unpacks the recovery-wrapped vault key here and marks a
+      // rotation pending. The vault object store (§6.9) is not built yet, so a
+      // chain without `vault.set` has nothing to unpack and the review completes.
+      await this.documents.update((document) => ({ ...document, reviewPending: false }));
+      this.setState("trusted");
+    } finally {
       key.fill(0);
     }
   }

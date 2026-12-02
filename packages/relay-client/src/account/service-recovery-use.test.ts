@@ -133,3 +133,70 @@ describe("AccountService recovery use", () => {
     await expect(owner.service.recovery.use(owner.recoveryKey)).rejects.toBeInstanceOf(AccountStateError);
   });
 });
+
+describe("AccountService recovery review", () => {
+  it("finishes the review and removes the devices the user dropped", async () => {
+    const owner = await ownerWithRecoveryKey(101);
+    const joiner = await pendingDevice(102, owner.relay);
+    await joiner.service.recovery.use(owner.recoveryKey);
+    const ownerDeviceId = owner.service.getSnapshot().deviceId;
+
+    await joiner.service.recovery.confirmReview({ remove: [ownerDeviceId], recoveryKey: owner.recoveryKey });
+
+    expect(joiner.service.getSnapshot().state).toBe("trusted");
+    expect(joiner.store.peek()?.reviewPending).toBe(false);
+    const removed = owner.relay.records.at(-1)?.entry;
+    expect(removed?.kind).toBe("device.remove");
+    if (removed?.kind !== "device.remove") throw new Error("the relay holds no device.remove entry");
+    expect(removed.body.deviceId).toBe(ownerDeviceId);
+    // The old device is gone from the chain the joining device now trusts.
+    expect(joiner.service.getSnapshot().trust?.devices.has(ownerDeviceId)).toBe(false);
+  });
+
+  it("keeps every device when the user drops none", async () => {
+    const owner = await ownerWithRecoveryKey(103);
+    const joiner = await pendingDevice(104, owner.relay);
+    await joiner.service.recovery.use(owner.recoveryKey);
+    const entriesBefore = owner.relay.records.length;
+
+    await joiner.service.recovery.confirmReview({ remove: [], recoveryKey: owner.recoveryKey });
+
+    expect(joiner.service.getSnapshot().state).toBe("trusted");
+    expect(owner.relay.records).toHaveLength(entriesBefore);
+  });
+
+  it("writes nothing when the key typed at the review is wrong", async () => {
+    const owner = await ownerWithRecoveryKey(105);
+    const joiner = await pendingDevice(106, owner.relay);
+    await joiner.service.recovery.use(owner.recoveryKey);
+    const entriesBefore = owner.relay.records.length;
+
+    const failure = await failureOf(
+      joiner.service.recovery.confirmReview({
+        remove: [owner.service.getSnapshot().deviceId ?? ""],
+        recoveryKey: encodeRecoveryKey(nodeCrypto.randomBytes(32)),
+      }),
+    );
+
+    expect(isRelayError(failure) && failure.code).toBe("RECOVERY_KEY_INVALID");
+    expect(owner.relay.records).toHaveLength(entriesBefore);
+    expect(joiner.service.getSnapshot().state).toBe("recoveryReview");
+    expect(joiner.store.peek()?.reviewPending).toBe(true);
+  });
+
+  it("refuses to remove the device that is finishing the review", async () => {
+    const owner = await ownerWithRecoveryKey(107);
+    const joiner = await pendingDevice(108, owner.relay);
+    await joiner.service.recovery.use(owner.recoveryKey);
+
+    const failure = await failureOf(
+      joiner.service.recovery.confirmReview({
+        remove: [joiner.service.getSnapshot().deviceId ?? ""],
+        recoveryKey: owner.recoveryKey,
+      }),
+    );
+
+    expect(isRelayError(failure) && failure.code).toBe("RELAY_BAD_REQUEST");
+    expect(joiner.service.getSnapshot().state).toBe("recoveryReview");
+  });
+});
