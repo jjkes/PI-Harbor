@@ -1,6 +1,7 @@
 /*
  * Recovery keys (detailed design §3.9): a 32-byte secret shown as 52 upper-case
- * Crockford characters, and the two derivations that hang off it.
+ * Crockford characters, the signing derivation that hangs off it, and the
+ * recipient id the wrapping key is addressed by.
  *
  * The key itself only ever exists in the window that shows it and in the memory
  * of Main while `completeGenesis` is running. Everything here is pure: no store,
@@ -21,8 +22,6 @@ export const RECOVERY_RECIPIENT_CHARACTERS = 12;
 export const RECOVERY_HKDF_SALT = "pi-relay.recovery.v1";
 /** The 32-byte Ed25519 seed that signs `device.add` and `recovery.set`. */
 export const RECOVERY_SIGN_SEED_BYTES = 32;
-/** The input host-core turns into the X25519 wrapping key pair (RFC 9180 §7.1.3). */
-export const RECOVERY_WRAP_IKM_BYTES = 32;
 
 const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const MAX_KEY = 1n << 256n;
@@ -73,16 +72,12 @@ export function deriveRecoverySignSeed(key: Uint8Array, crypto: CryptoProvider):
 }
 
 /**
- * The input keying material for the wrapping key pair. host-core runs RFC 9180
- * §7.1.3 `DeriveKeyPair` over it, because the X25519 clamp must not happen twice
- * (detailed design §3.9); relay-client only needs the same bytes.
+ * The recovery public signing key, derived from the seed above.
+ *
+ * The *wrapping* key pair is deliberately absent: §3.9 keeps that derivation in
+ * host-core alone, so the two ends cannot disagree about a clamp. relay-client
+ * asks host-core for the public half through `account.recoveryWrapPub`.
  */
-export function deriveRecoveryWrapIkm(key: Uint8Array, crypto: CryptoProvider): Uint8Array {
-  assertKey(key);
-  return crypto.hkdfSha256(key, UTF8.encode(RECOVERY_HKDF_SALT), UTF8.encode("wrap"), RECOVERY_WRAP_IKM_BYTES);
-}
-
-/** The recovery public signing key, derived from the seed above. */
 export function recoverySignPub(key: Uint8Array, crypto: CryptoProvider): Uint8Array {
   return crypto.ed25519PublicKey(deriveRecoverySignSeed(key, crypto));
 }

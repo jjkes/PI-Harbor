@@ -5,7 +5,6 @@ import { nodeCrypto } from "./node-crypto.js";
 import {
   decodeRecoveryKey,
   deriveRecoverySignSeed,
-  deriveRecoveryWrapIkm,
   encodeRecoveryKey,
   RECOVERY_CODE_CHARACTERS,
   RECOVERY_KEY_BYTES,
@@ -92,12 +91,12 @@ describe("recovery derivations", () => {
     );
   });
 
-  it("keeps the signing seed and the wrapping ikm distinct", () => {
-    const bytes = key(6);
-    const seed = deriveRecoverySignSeed(bytes, nodeCrypto);
-    const ikm = deriveRecoveryWrapIkm(bytes, nodeCrypto);
-    expect(Array.from(ikm)).toEqual(Array.from(expectedHkdf(bytes, "wrap", 32)));
-    expect(Array.from(seed)).not.toEqual(Array.from(ikm));
+  it("gives a different seed for each recovery key", () => {
+    // The wrapping half is host-core's (see `recoverySignPub`), so this module
+    // only has to separate keys from each other.
+    expect(Array.from(deriveRecoverySignSeed(key(6), nodeCrypto))).not.toEqual(
+      Array.from(deriveRecoverySignSeed(key(7), nodeCrypto)),
+    );
   });
 
   it("is deterministic: the same key always yields the same public key", () => {

@@ -42,14 +42,12 @@ export {
 export {
   decodeRecoveryKey,
   deriveRecoverySignSeed,
-  deriveRecoveryWrapIkm,
   encodeRecoveryKey,
   RECOVERY_CODE_CHARACTERS,
   RECOVERY_HKDF_SALT,
   RECOVERY_KEY_BYTES,
   RECOVERY_RECIPIENT_CHARACTERS,
   RECOVERY_SIGN_SEED_BYTES,
-  RECOVERY_WRAP_IKM_BYTES,
   recoveryRecipient,
   recoverySignPub,
 } from "./recovery-codes.js";
