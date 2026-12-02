@@ -12,6 +12,7 @@
     "clean": "node -e \"fs.rmSync('dist',{recursive:true,force:true})\""
   },
   "dependencies": {
+    "@pi-harbor/relay-client": "workspace:*",
     "@pi-harbor/shared": "workspace:*",
     "typebox": "^1.3.13",
     "ws": "8.21.1"

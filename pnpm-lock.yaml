@@ -408,6 +408,9 @@ importers:
 
   apps/relay-server:
     dependencies:
+      '@pi-harbor/relay-client':
+        specifier: workspace:*
+        version: link:../../packages/relay-client
       '@pi-harbor/shared':
         specifier: workspace:*
         version: link:../../packages/shared
