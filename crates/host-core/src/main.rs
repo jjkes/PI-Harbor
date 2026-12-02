@@ -42,6 +42,10 @@ mod user_skills;
 mod user_subagents;
 mod visualizations;
 mod workspace;
+// Vault wrapping keys (HC-05). Nothing calls it until the HC-06 RPC surface and
+// the P5 sealing code land, so the module is allowed to be unused for now.
+#[allow(dead_code)]
+mod wrap;
 
 use std::sync::Arc;
 use tokio::sync::Mutex;
