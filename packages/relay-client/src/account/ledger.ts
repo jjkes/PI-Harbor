@@ -7,6 +7,7 @@ import {
   type LedgerEntryKind,
   type LedgerHead,
   type LedgerRecord,
+  type RecoveryDescriptor,
   SIGNING_CONTEXTS,
   type UnsignedLedgerEntry,
   UnsignedLedgerEntrySchema,
@@ -68,9 +69,29 @@ export function accountLedgerStorage(documents: AccountDocuments): LedgerStorage
 /**
  * Builds the `kind` and `body` of the next entry. `append` adds the envelope
  * (`seq`, `prev`, `at`, `signer`), so a caller cannot pick a head that is no
- * longer current.
+ * longer current. `cosign` is only read for the kinds that carry one: `genesis`
+ * and `recovery.set` (detailed design §3.9).
  */
-export type EntryPlan = (state: TrustState | null) => { kind: LedgerEntryKind; body: unknown };
+export type EntryPlan = (
+  state: TrustState | null,
+) => { kind: LedgerEntryKind; body: unknown; cosign?: EntryCosign };
+
+/** Co-signs one entry's unsigned content with a recovery key (§3.9). */
+export type RecoveryCosigner = (unsigned: UnsignedLedgerEntry) => string;
+
+/** The recovery co-signatures an entry carries, each over its unsigned content. */
+export interface EntryCosign {
+  readonly recoveryNew?: RecoveryCosigner;
+  readonly recoveryOld?: RecoveryCosigner;
+}
+
+/**
+ * A co-signer over `pi-relay.ledger.cosign.v1` for a recovery signing seed. The
+ * seed comes from `deriveRecoverySignSeed`; it never leaves the caller's scope.
+ */
+export function recoveryCosigner(signing: SigningPort, seed: Uint8Array): RecoveryCosigner {
+  return (unsigned) => signing.sign(seed, SIGNING_CONTEXTS.ledgerCosign, unsigned);
+}
 
 export interface AppendResult {
   entry: LedgerEntry;
@@ -216,8 +237,34 @@ export class LedgerClient {
   }
 
   /** Genesis entry for this account; the relay accepts it only from `genesis_device_id`. */
-  buildGenesis(device: DeviceDescriptor = descriptorOf(this.identity)): EntryPlan {
-    return () => ({ kind: "genesis", body: { device, vaultAccess: true } });
+  buildGenesis(
+    device: DeviceDescriptor = descriptorOf(this.identity),
+    options: { recovery?: RecoveryDescriptor; cosign?: EntryCosign } = {},
+  ): EntryPlan {
+    return () => ({
+      kind: "genesis",
+      body: {
+        device,
+        vaultAccess: true,
+        ...(options.recovery === undefined ? {} : { recovery: options.recovery }),
+      },
+      ...(options.cosign === undefined ? {} : { cosign: options.cosign }),
+    });
+  }
+
+  /**
+   * `recovery.set` (§3.9): the descriptor in force from now on, co-signed by the
+   * new key always and by the old one when the caller still holds it — the old
+   * signature is what makes a replacement take effect immediately instead of
+   * after the 72-hour wait.
+   */
+  buildRecoverySet(recovery: RecoveryDescriptor, cosign: EntryCosign = {}): EntryPlan {
+    const carriesSignature = cosign.recoveryNew !== undefined || cosign.recoveryOld !== undefined;
+    return () => ({
+      kind: "recovery.set",
+      body: { recovery },
+      ...(carriesSignature ? { cosign } : {}),
+    });
   }
 
   /** `device.add` for a device that joined through pairing or recovery (§3.7, §3.8). */
@@ -265,7 +312,22 @@ export class LedgerClient {
     if (!Value.Check(UnsignedLedgerEntrySchema, unsigned)) {
       throw invalidRequest(`the ${planned.kind} entry body does not match pi-relay.ledger.v1`);
     }
-    return signLedgerEntry(this.identity, this.signing, unsigned);
+    const signed = signLedgerEntry(this.identity, this.signing, unsigned);
+    const cosign = planned.cosign;
+    if (cosign === undefined) return signed;
+    // The contract's field is `cosig`; `cosign` is only this layer's name for the
+    // plan that produces it.
+    const cosigned: LedgerEntry = {
+      ...signed,
+      cosig: {
+        ...(cosign.recoveryNew === undefined ? {} : { recoveryNew: cosign.recoveryNew(unsigned) }),
+        ...(cosign.recoveryOld === undefined ? {} : { recoveryOld: cosign.recoveryOld(unsigned) }),
+      },
+    };
+    if (!Value.Check(LedgerEntrySchema, cosigned)) {
+      throw invalidRequest(`the ${planned.kind} entry carries a co-signature the contract does not allow`);
+    }
+    return cosigned;
   }
 
   private async acceptAppended(

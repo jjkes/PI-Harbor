@@ -13,9 +13,12 @@ import {
 } from "../../test/account-harness.js";
 import { RelayAccountClient } from "./client.js";
 import { isRelayError, type RelayError } from "./errors.js";
-import { LedgerClient, signLedgerEntry } from "./ledger.js";
+import { LedgerClient, recoveryCosigner, signLedgerEntry } from "./ledger.js";
 import { createNodeSigningPort } from "../node.js";
 import { entryHash, signingBytes, unsignedEntry } from "../protocol/index.js";
+import { decodeBase64Url, encodeBase64Url } from "../protocol/encoding.js";
+import { nodeCrypto } from "../protocol/node-crypto.js";
+import { deriveRecoverySignSeed, recoverySignPub } from "../protocol/recovery-codes.js";
 import { AccountDocuments, emptyAccountDocument, memoryAccountStore } from "./store.js";
 import { RelayTransport } from "./transport.js";
 
@@ -207,5 +210,77 @@ describe("LedgerClient", () => {
         entry.sig,
       ),
     ).toBe(true);
+  });
+});
+
+describe("recovery co-signatures (§3.9)", () => {
+  const signer = createNodeSigningPort();
+  /** A recovery key derived from a seed byte, so a failure is reproducible. */
+  const key = (seed: number) => Uint8Array.from({ length: 32 }, (_, index) => (seed + index * 5) & 255);
+  const descriptor = (recoveryKey: Uint8Array, wrapSeed: number) => ({
+    signPub: encodeBase64Url(recoverySignPub(recoveryKey, nodeCrypto)),
+    wrapPub: encodeBase64Url(nodeCrypto.x25519PublicKey(new Uint8Array(32).fill(wrapSeed))),
+  });
+  const cosignedBy = (recoveryKey: Uint8Array) =>
+    recoveryCosigner(signer, deriveRecoverySignSeed(recoveryKey, nodeCrypto));
+
+  it("admits a genesis entry that carries a recovery key", async () => {
+    const rig = await ledgerRig(61);
+    const recoveryKey = key(3);
+    const recovery = descriptor(recoveryKey, 7);
+
+    const appended = await rig.ledger.append(
+      rig.ledger.buildGenesis(undefined, {
+        recovery,
+        cosign: { recoveryNew: cosignedBy(recoveryKey) },
+      }),
+    );
+
+    const publicKey = decodeBase64Url(recovery.signPub, 32);
+    expect(publicKey).not.toBeNull();
+    const cosignature = appended.entry.cosig?.recoveryNew;
+    expect(cosignature).toBeDefined();
+    // The co-signature covers the same content as `sig`, under the cosign context.
+    expect(
+      signatureValid(
+        publicKey ?? new Uint8Array(),
+        signingBytes(SIGNING_CONTEXTS.ledgerCosign, unsignedEntry(appended.entry)),
+        cosignature ?? "",
+      ),
+    ).toBe(true);
+    expect(rig.ledger.state()?.recovery.active).toEqual(recovery);
+  });
+
+  it("refuses a genesis entry whose recovery key did not co-sign", async () => {
+    const rig = await ledgerRig(62);
+    const recovery = descriptor(key(4), 8);
+
+    const failure = await rig.ledger.append(rig.ledger.buildGenesis(undefined, { recovery })).catch((error) => error);
+
+    expect(isRelayError(failure) && failure.code).toBe("LEDGER_INVALID");
+  });
+
+  it("applies a replacement at once when the old key also co-signs", async () => {
+    const rig = await ledgerRig(63);
+    const firstKey = key(5);
+    const first = descriptor(firstKey, 9);
+    await rig.ledger.append(
+      rig.ledger.buildGenesis(undefined, { recovery: first, cosign: { recoveryNew: cosignedBy(firstKey) } }),
+    );
+
+    const nextKey = key(6);
+    const next = descriptor(nextKey, 10);
+    const appended = await rig.ledger.append(
+      rig.ledger.buildRecoverySet(next, {
+        recoveryNew: cosignedBy(nextKey),
+        recoveryOld: cosignedBy(firstKey),
+      }),
+    );
+
+    expect(appended.entry.kind).toBe("recovery.set");
+    expect(appended.entry.cosig?.recoveryOld).toBeDefined();
+    // Both signatures present means no waiting period: the new key is in force now.
+    expect(rig.ledger.state()?.recovery.active).toEqual(next);
+    expect(rig.ledger.state()?.recovery.pending).toBeUndefined();
   });
 });

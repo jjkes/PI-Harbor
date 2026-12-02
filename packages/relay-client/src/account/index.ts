@@ -29,12 +29,15 @@ export {
 export {
   type AppendResult,
   accountLedgerStorage,
+  type EntryCosign,
   type EntryPlan,
   LEDGER_CONFLICT_RETRIES,
   LedgerClient,
   type LedgerClientOptions,
   type LedgerLocalState,
   type LedgerStorage,
+  type RecoveryCosigner,
+  recoveryCosigner,
   signLedgerEntry,
 } from "./ledger.js";
 export { RelayAccountClient } from "./client.js";
