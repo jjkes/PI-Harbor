@@ -11,6 +11,9 @@
     "test": "vitest run",
     "clean": "node -e \"fs.rmSync('dist',{recursive:true,force:true})\""
   },
+  "bin": {
+    "pi-relay-admin": "./dist/bin/admin.js"
+  },
   "dependencies": {
     "@pi-harbor/relay-client": "workspace:*",
     "@pi-harbor/shared": "workspace:*",

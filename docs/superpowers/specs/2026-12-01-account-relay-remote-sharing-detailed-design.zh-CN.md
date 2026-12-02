@@ -537,7 +537,7 @@ stateDiagram-v2
   - `create-account <email>`：建账号，标准输出打印一次开通码（格式同配对码，§3.8；库里只存哈希），24 小时有效。
   - `issue-setup-code <email>`：发 `reset` 码。
   - `disable-account`、`delete-account`：停用或删除账号，关闭它的全部长连接。
-  - `reset-trust <email>`：在一个事务里删除该账号的信任链条目、回执、配对信箱、保险库对象与包装，设备全部置为 `pending`，令牌保留，发新的 `activate` 码；然后关闭账号的全部长连接。旧设备重连后拉到空链或新的创世条目，进入 `genesis_changed`（§3.13、P-21），不会被直接登出。
+  - `reset-trust <email>`：在一个事务里删除该账号的信任链条目、回执、配对信箱、保险库对象与包装，设备全部置为 `pending`，令牌保留，发新的 `activate` 码（旧的开通码、重置码一并作废）；然后关闭账号的全部长连接。旧设备重连后拉到空链或新的创世条目，进入 `genesis_changed`（§3.13、P-21），不会被直接登出。
   - `block-device <deviceId>`：设备置为 `blocked`，吊销令牌，关闭长连接和路由。不改信任链，设备之间是否互信仍看各自的链。
   - `backup`：`VACUUM INTO 'backups/relay-<时间>.sqlite'`，保留最近 7 份。
 

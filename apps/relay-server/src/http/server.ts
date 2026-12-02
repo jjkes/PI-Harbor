@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import type { AdminSync } from "../admin/commands.js";
+import { createAdminSocket } from "../admin/socket.js";
 import { createAdminSurface, type AdminResponse } from "../admin/surface.js";
 import { type LinkHub, createLinkHub } from "../link/hub.js";
 import { createPairingMailbox } from "../pairing/mailbox.js";
@@ -55,6 +57,8 @@ export interface RelayServer {
    * daily timer calls it; tests call it directly instead of waiting a day.
    */
   sweepVaults(): number;
+  /** How many requests are being handled right now; shutdown waits for these. */
+  pendingRequests(): number;
   /** Idempotent; waits for in-flight requests to finish. */
   close(): Promise<void>;
 }
@@ -65,6 +69,18 @@ const BODY_TOO_LARGE = 413;
 const PAIRING_SWEEP_INTERVAL_MS = 30_000;
 /** How often isolated vaults are collected (detailed design §2.9). */
 const VAULT_SWEEP_INTERVAL_MS = 24 * 60 * 60 * 1000;
+/**
+ * How long shutdown waits for a request that is already running (detailed design
+ * §2.11). A request that outlives it is cut off; the sockets are destroyed next.
+ */
+const SHUTDOWN_GRACE_MS = 10_000;
+
+/** A timer that never keeps the process alive: shutdown waits at most this long. */
+function delay(ms: number): Promise<void> {
+  return new Promise<void>((resolve) => {
+    setTimeout(resolve, ms).unref();
+  });
+}
 
 /**
  * The relay's HTTP surface (detailed design §2.4): JSON in, JSON out, one
@@ -103,6 +119,23 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
     now,
     ...(options.dbPath === undefined ? {} : { dbPath: options.dbPath }),
   });
+  /*
+   * The admin socket (detailed design §2.10) runs a command in this process, so
+   * the trust cache, the links and the routes change with the rows it writes.
+   */
+  const adminSocket = createAdminSocket({
+    dataDir: options.config.dataDir,
+    context: {
+      db: options.db,
+      now,
+      dataDir: options.config.dataDir,
+      sync: {
+        invalidateTrust: (accountId) => services.trust.invalidate(accountId),
+        closeLinks: (accountId, reason) => link.closeAccount(accountId, reason),
+        blockLinks: (target, code) => link.block(code, target),
+      } satisfies AdminSync,
+    },
+  });
   let address: RelayAddress | null = null;
   let closing: Promise<void> | null = null;
   /*
@@ -113,6 +146,33 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
     void handle(request, response);
   });
   link.attach(server);
+  /*
+   * Requests that are running right now: shutdown lets them finish instead of
+   * cutting them off mid-transaction (detailed design §2.11).
+   */
+  let inFlight = 0;
+  let drained: (() => void) | null = null;
+
+  function beginRequest(): void {
+    inFlight += 1;
+  }
+
+  function endRequest(): void {
+    inFlight -= 1;
+    if (inFlight === 0 && drained !== null) {
+      const resolve = drained;
+      drained = null;
+      resolve();
+    }
+  }
+
+  /** Resolves once no request is running; the caller bounds the wait. */
+  function whenIdle(): Promise<void> {
+    if (inFlight === 0) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      drained = resolve;
+    });
+  }
 
   /*
    * The mailbox's own sweeper (detailed design §2.7): every thirty seconds it
@@ -142,6 +202,8 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
 
   async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const requestId = randomUUID();
+    // Counted so shutdown can let this request finish instead of cutting it off.
+    beginRequest();
     try {
       const url = new URL(request.url ?? "/", "http://relay.invalid");
       if (admin !== null && admin.matches(url.pathname)) {
@@ -181,6 +243,8 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
       write(response, requestId, result.status, result.body, result.headers);
     } catch (error) {
       writeFailure(response, requestId, error);
+    } finally {
+      endRequest();
     }
   }
 
@@ -193,39 +257,75 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
     sweepVaults(): number {
       return sweepIsolatedVaults(services);
     },
+    pendingRequests(): number {
+      return inFlight;
+    },
     listen(): Promise<RelayAddress> {
-      return new Promise((resolve, reject) => {
-        const onError = (error: Error) => {
-          server.off("listening", onListening);
-          reject(error);
-        };
-        const onListening = () => {
-          server.off("error", onError);
-          const bound = server.address() as AddressInfo | null;
-          if (bound === null) {
-            reject(new Error("the relay server reports no listening address"));
-            return;
-          }
-          address = { host: options.config.listen.host, port: bound.port };
-          resolve(address);
-        };
-        server.once("error", onError);
-        server.once("listening", onListening);
-        server.listen({ host: options.config.listen.host, port: options.config.listen.port });
-      });
+      // The admin socket is bound first: an operator either has both or neither.
+      return adminSocket.listen().then(
+        () =>
+          new Promise<RelayAddress>((resolve, reject) => {
+            const onError = (error: Error) => {
+              server.off("listening", onListening);
+              reject(error);
+            };
+            const onListening = () => {
+              server.off("error", onError);
+              const bound = server.address() as AddressInfo | null;
+              if (bound === null) {
+                reject(new Error("the relay server reports no listening address"));
+                return;
+              }
+              address = { host: options.config.listen.host, port: bound.port };
+              resolve(address);
+            };
+            server.once("error", onError);
+            server.once("listening", onListening);
+            server.listen({ host: options.config.listen.host, port: options.config.listen.port });
+          }),
+      );
     },
     close(): Promise<void> {
       if (closing !== null) return closing;
-      closing = new Promise<void>((resolve, reject) => {
+      closing = (async () => {
+        // The admin socket goes first: no command may run against a database that
+        // is about to close (detailed design §2.10, §2.11).
+        await adminSocket.close();
         clearInterval(pairingSweep);
         clearInterval(vaultSweep);
+        // No new long connection, and every live one closes with 1001 right now;
+        // no route is replayed.
+        link.stopAccepting();
         link.closeAll();
-        server.close((error) => {
-          if (error !== undefined) reject(error);
-          else resolve();
+        const stopped = new Promise<void>((resolve) => {
+          server.close(() => {
+            resolve();
+          });
         });
-        server.closeAllConnections();
-      });
+        // A request that is already running finishes; the wait is bounded.
+        const drained = await Promise.race([
+          whenIdle().then(() => true),
+          delay(SHUTDOWN_GRACE_MS).then(() => false),
+        ]);
+        if (drained) {
+          // Every socket is idle now, so `close()` reaps them and an answer that
+          // was just flushed is not cut off mid-write.
+          server.closeIdleConnections();
+        } else {
+          // A request outlived the grace period; it is cut off (detailed design §2.11).
+          server.closeAllConnections();
+        }
+        await stopped;
+        // Fold the write-ahead log back into the database file, so the caller can
+        // close it — or copy it — without its -wal and -shm companions. A database
+        // that is already unusable must not stop the relay from finishing its
+        // shutdown; the reason is still reported.
+        try {
+          options.db.connection.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+        } catch (error) {
+          process.emitWarning(`the relay could not checkpoint the database: ${String(error)}`);
+        }
+      })();
       return closing;
     },
   };

@@ -58,6 +58,8 @@ export interface TestRelay {
   readonly url: string;
   readonly origin: string;
   readonly db: RelayDb;
+  /** `RELAY_DATA_DIR`: the database, the backups and `admin.sock` live here. */
+  readonly dataDir: string;
   readonly runtime: RelayRuntime;
   readonly server: RelayServer;
   /**
@@ -93,7 +95,9 @@ export async function startTestRelay(
   } = {},
 ): Promise<TestRelay> {
   testCounter += 1;
-  const dataDir = join(mkdtempSync(join(scratchDir(), "relay-http-")), `data-${testCounter}`);
+  // Short on purpose: the admin socket lives inside this directory and a Unix
+  // socket path has 104 bytes in total (`sun_path`), scratch directories are deep.
+  const dataDir = join(mkdtempSync(join(scratchDir(), "rh-")), `d${testCounter}`);
   let clock = Date.parse(TEST_CREATED_AT);
   const env: NodeJS.ProcessEnv = {
     RELAY_PUBLIC_URL: TEST_ORIGIN,
@@ -123,6 +127,7 @@ export async function startTestRelay(
     url,
     origin: config.publicOrigin,
     db: runtime.db,
+    dataDir,
     runtime,
     server,
     trust,

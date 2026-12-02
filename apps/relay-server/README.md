@@ -61,6 +61,26 @@ carries a `HEALTHCHECK` that calls `/v1/health` with Node itself (the slim image
 has no curl). On `SIGTERM` the relay stops accepting connections, closes the
 device link, then closes the database.
 
+
+## Operator CLI
+
+`pi-relay-admin <command>` (detailed design §2.10) runs one administrative
+command. With the relay running, the command goes over the owner-only Unix
+socket at `$RELAY_DATA_DIR/admin.sock`, so the running process updates its trust
+cache, long connections and routes in the same step. With no relay running, the
+CLI opens `$RELAY_DATA_DIR/relay.sqlite` itself inside `BEGIN EXCLUSIVE`, so it
+must run as the user that owns the data directory.
+
+```sh
+RELAY_DATA_DIR=/data node apps/relay-server/dist/bin/admin.js --help
+```
+
+Commands: `create-account <email>`, `issue-setup-code <email>`,
+`disable-account <email>`, `delete-account <email>`, `reset-trust <email>`,
+`block-device <deviceId>`, `backup`. A freshly issued code is printed to stdout
+exactly once; the database holds only its digest, so an operator must hand it to
+the user immediately. `backup` keeps the newest seven copies under
+`$RELAY_DATA_DIR/backups/`.
 ## Configuration
 
 Environment variables are validated once at start (`src/config.ts`); the

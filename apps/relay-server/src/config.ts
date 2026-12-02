@@ -297,3 +297,14 @@ function isLoopbackHost(host: string): boolean {
   const bare = (host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host).toLowerCase();
   return bare === "localhost" || bare === "::1" || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(bare);
 }
+
+/**
+ * `RELAY_DATA_DIR` on its own (detailed design §2.10). `pi-relay-admin` needs the
+ * directory and nothing else, so it must not have to satisfy the checks the
+ * listener has to satisfy — an operator resetting trust does not care about
+ * `RELAY_PUBLIC_URL`. The default is the one `VARIABLES` gives the server.
+ */
+export function readRelayDataDir(env: NodeJS.ProcessEnv = process.env): string {
+  const value = env.RELAY_DATA_DIR?.trim();
+  return resolve(value === undefined || value === "" ? "/data" : value);
+}

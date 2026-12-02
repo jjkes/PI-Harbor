@@ -7,7 +7,12 @@ import { DatabaseSync } from "node:sqlite";
  */
 export type SqliteConnection = DatabaseSync;
 
-export type TransactionMode = "deferred" | "immediate";
+/**
+ * `exclusive` is for an operator command running against a database no service
+ * holds (detailed design §2.10): it takes the write lock before reading, so a
+ * concurrent relay process cannot slip a write between the reads and the writes.
+ */
+export type TransactionMode = "deferred" | "immediate" | "exclusive";
 
 /**
  * Open the relay database with the connection parameters of detailed design
@@ -38,7 +43,7 @@ export function runInTransaction<T>(conn: SqliteConnection, mode: TransactionMod
   if (conn.isTransaction) {
     throw new Error("a relay database transaction is already open");
   }
-  conn.exec(mode === "immediate" ? "BEGIN IMMEDIATE" : "BEGIN DEFERRED");
+  conn.exec(BEGIN[mode]);
   try {
     const result = fn();
     if (isThenable(result)) {
@@ -65,3 +70,10 @@ function isThenable(value: unknown): boolean {
     typeof Reflect.get(value, "then") === "function"
   );
 }
+
+/** One `BEGIN` per mode, so the compiler notices a mode that has no statement. */
+const BEGIN: Readonly<Record<TransactionMode, string>> = {
+  deferred: "BEGIN DEFERRED",
+  immediate: "BEGIN IMMEDIATE",
+  exclusive: "BEGIN EXCLUSIVE",
+};

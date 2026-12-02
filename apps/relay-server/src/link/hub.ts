@@ -27,6 +27,12 @@ export interface LinkHubOptions {
   readonly now?: () => number;
 }
 
+/** Which live links a `block` reaches: one account, or one device of it. */
+export interface BlockTarget {
+  readonly accountId: string;
+  readonly deviceId?: string;
+}
+
 export interface LinkHub {
   /** The path this hub answers an upgrade on. */
   readonly path: string;
@@ -34,6 +40,18 @@ export interface LinkHub {
   attach(server: Server): void;
   /** Shutdown: every connection closes with 1001 and no route is replayed. */
   closeAll(): void;
+  /**
+   * `reset-trust`, `delete-account`: the account's devices are no longer trusted,
+   * so their links end with 1001 and their routes close as `PEER_OFFLINE`.
+   */
+  closeAccount(accountId: string, reason: string): number;
+  /**
+   * `block-device`, `disable-account`: the policy path — the client sees `code` in
+   * an `error` frame, then a 1008 close, and its routes close as `DEVICE_BLOCKED`.
+   */
+  block(code: string, target: BlockTarget): number;
+  /** Shutdown: no further upgrade is accepted. */
+  stopAccepting(): void;
   connectionCount(): number;
   /**
    * Deliver one server-initiated frame (a `pairing.event`) to a device's live
@@ -94,6 +112,8 @@ export function createLinkHub(options: LinkHubOptions): LinkHub {
   let sweeper: NodeJS.Timeout | null = null;
   let nextDeviceCheck = 0;
   let attached = false;
+  /** `false` once shutdown began: an upgrade after that would be a new long connection. */
+  let accepting = true;
 
   function register(session: LinkConnection): void {
     const held = sessions.get(session.accountId);
@@ -116,6 +136,17 @@ export function createLinkHub(options: LinkHubOptions): LinkHub {
     held.delete(session.deviceId);
     if (held.size === 0) sessions.delete(session.accountId);
     return true;
+  }
+
+  /** The live links a `block` or a `closeAccount` reaches. */
+  function affected(target: BlockTarget): LinkConnection[] {
+    const reached: LinkConnection[] = [];
+    for (const connection of connections) {
+      if (connection.accountId !== target.accountId) continue;
+      if (target.deviceId !== undefined && connection.deviceId !== target.deviceId) continue;
+      reached.push(connection);
+    }
+    return reached;
   }
 
   function notifyDevice(accountId: string, deviceId: string, frame: LinkFrame): boolean {
@@ -177,6 +208,11 @@ export function createLinkHub(options: LinkHubOptions): LinkHub {
   }
 
   function onUpgrade(request: IncomingMessage, socket: Duplex, head: Buffer): void {
+    if (!accepting) {
+      // The relay is going away: a long connection now would outlive the database.
+      refuse(socket, 503, "Service Unavailable");
+      return;
+    }
     let pathname: string;
     try {
       pathname = new URL(request.url ?? "/", "http://relay.invalid").pathname;
@@ -202,6 +238,19 @@ export function createLinkHub(options: LinkHubOptions): LinkHub {
     path: LINK_PATH,
     notifyDevice,
     routes,
+    closeAccount(accountId: string, reason: string): number {
+      const reached = affected({ accountId });
+      for (const connection of reached) connection.close(CLOSE_GOING_AWAY, reason);
+      return reached.length;
+    },
+    block(code: string, target: BlockTarget): number {
+      const reached = affected(target);
+      for (const connection of reached) connection.block(code);
+      return reached.length;
+    },
+    stopAccepting(): void {
+      accepting = false;
+    },
     attach(server: Server): void {
       if (attached) return;
       attached = true;
