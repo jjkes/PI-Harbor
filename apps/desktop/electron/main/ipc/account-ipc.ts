@@ -1,0 +1,193 @@
+/*
+ * The account IPC surface (detailed design §5.4, §7.2).
+ *
+ * One handler per channel. Every payload is checked against the shared schema
+ * before anything acts on it, so a malformed call never reaches the account
+ * client, and the reply to a mutation is always the whole desensitised
+ * `AccountState` — the renderer replaces its snapshot instead of patching
+ * fields.
+ *
+ * Handlers only call `AccountController`; there is no SQLite access, no HTTP
+ * call, and no forwarding of a caller-chosen name to host-core. Codes the relay
+ * sent pass through untouched so the renderer can map them to copy (§7.7).
+ */
+import Type from "typebox";
+import * as Value from "typebox/value";
+import {
+  AccountChangePasswordRequestSchema,
+  AccountCompleteGenesisRequestSchema,
+  AccountPairingAcceptRequestSchema,
+  AccountPairingCancelRequestSchema,
+  AccountPairingJoinRequestSchema,
+  AccountRemoveDeviceRequestSchema,
+  AccountSetDeviceLabelRequestSchema,
+  AccountSetSharingPolicyRequestSchema,
+  AccountSetSharingRequestSchema,
+  AccountSignInRequestSchema,
+  type AccountState,
+  ErrorCodes,
+  IPC,
+} from "@pi-harbor/shared";
+import { AccountStateError, isRelayError, RELAY_CLIENT_ERROR_CODES } from "@pi-harbor/relay-client/account";
+import type { Logger } from "../logger";
+import type { AccountController } from "../account/controller";
+import type { IpcRegistrar } from "./types";
+
+/**
+ * Parts of the design the account client does not implement yet: pairing
+ * mailboxes (§3.8), recovery keys (§3.9), sharing and its policy (§3.12).
+ * They are rejected instead of answering success for work that never happened.
+ */
+const UNSUPPORTED_ACTIONS = RELAY_CLIENT_ERROR_CODES.unsupported;
+
+export function registerAccountIpc({
+  registrar,
+  controller,
+  logger,
+}: {
+  registrar: IpcRegistrar;
+  controller: AccountController;
+  /** Optional so a test can register the handlers without a logger. */
+  logger?: Logger;
+}): void {
+  const operate = (operation: () => Promise<AccountState>) => run(operation, logger);
+  registrar.handleWithEvent(IPC.invoke.accountGetState, async (event) => {
+    registrar.assertMainWindowSender(event);
+    return controller.getState();
+  });
+
+  registrar.handleWithEvent(IPC.invoke.accountSignIn, async (event, raw: unknown) => {
+    registrar.assertMainWindowSender(event);
+    const input = parse(AccountSignInRequestSchema, raw, "signIn");
+    return operate(() => controller.signIn(input));
+  });
+
+  registrar.handleWithEvent(IPC.invoke.accountCompleteGenesis, async (event, raw: unknown) => {
+    registrar.assertMainWindowSender(event);
+    const input = parse(AccountCompleteGenesisRequestSchema, raw, "completeGenesis");
+    return operate(() => controller.completeGenesis(input));
+  });
+
+  registrar.handleWithEvent(IPC.invoke.accountSignOut, async (event) => {
+    registrar.assertMainWindowSender(event);
+    return operate(() => controller.signOut());
+  });
+
+  registrar.handleWithEvent(IPC.invoke.accountChangePassword, async (event, raw: unknown) => {
+    registrar.assertMainWindowSender(event);
+    const input = parse(AccountChangePasswordRequestSchema, raw, "changePassword");
+    return operate(() => controller.changePassword(input));
+  });
+
+  registrar.handleWithEvent(IPC.invoke.accountSetDeviceLabel, async (event, raw: unknown) => {
+    registrar.assertMainWindowSender(event);
+    const input = parse(AccountSetDeviceLabelRequestSchema, raw, "setDeviceLabel");
+    return operate(() => controller.setDeviceLabel(input.label));
+  });
+
+  // Pairing: a code is never logged and never echoed back (§5.4).
+  registrar.handleWithEvent(IPC.invoke.accountPairingCreate, async (event) => {
+    registrar.assertMainWindowSender(event);
+    throw unsupported("pairingCreate");
+  });
+  registrar.handleWithEvent(IPC.invoke.accountPairingJoin, async (event, raw: unknown) => {
+    registrar.assertMainWindowSender(event);
+    parse(AccountPairingJoinRequestSchema, raw, "pairingJoin");
+    throw unsupported("pairingJoin");
+  });
+  registrar.handleWithEvent(IPC.invoke.accountPairingAccept, async (event, raw: unknown) => {
+    registrar.assertMainWindowSender(event);
+    parse(AccountPairingAcceptRequestSchema, raw, "pairingAccept");
+    throw unsupported("pairingAccept");
+  });
+  registrar.handleWithEvent(IPC.invoke.accountPairingCancel, async (event, raw: unknown) => {
+    registrar.assertMainWindowSender(event);
+    parse(AccountPairingCancelRequestSchema, raw, "pairingCancel");
+    throw unsupported("pairingCancel");
+  });
+
+  registrar.handleWithEvent(IPC.invoke.accountRemoveDevice, async (event, raw: unknown) => {
+    registrar.assertMainWindowSender(event);
+    const input = parse(AccountRemoveDeviceRequestSchema, raw, "removeDevice");
+    return operate(() => controller.removeDevice(input.deviceId));
+  });
+
+  registrar.handleWithEvent(IPC.invoke.accountClearPendingDevice, async (event, raw: unknown) => {
+    registrar.assertMainWindowSender(event);
+    const input = parse(AccountRemoveDeviceRequestSchema, raw, "clearPendingDevice");
+    return operate(() => controller.clearPendingDevice(input.deviceId));
+  });
+
+  registrar.handleWithEvent(IPC.invoke.accountSetSharing, async (event, raw: unknown) => {
+    registrar.assertMainWindowSender(event);
+    parse(AccountSetSharingRequestSchema, raw, "setSharing");
+    throw unsupported("setSharing");
+  });
+
+  registrar.handleWithEvent(IPC.invoke.accountSetSharingPolicy, async (event, raw: unknown) => {
+    registrar.assertMainWindowSender(event);
+    parse(AccountSetSharingPolicyRequestSchema, raw, "setSharingPolicy");
+    throw unsupported("setSharingPolicy");
+  });
+}
+
+type Static<T extends Type.TSchema> = Type.Static<T>;
+
+/**
+ * Validate with the shared schema. The message names the request, never the
+ * value: a password, a setup code or a pairing code must not reach a log or an
+ * error message (overview §14.2).
+ */
+function parse<T extends Type.TSchema>(schema: T, input: unknown, name: string): Static<T> {
+  if (!Value.Check(schema, input)) {
+    throw Object.assign(new Error(`invalid ${name} request`), {
+      errorCode: ErrorCodes.INVALID_PARAMS,
+    });
+  }
+  return input;
+}
+
+/**
+ * Run one account operation, translating its failure into an IPC code. An
+ * unexpected failure is logged without its payload and reported as `INTERNAL`
+ * (detailed design §5.4), so a bug stays diagnosable instead of silent.
+ */
+async function run(operation: () => Promise<AccountState>, logger?: Logger): Promise<AccountState> {
+  try {
+    return await operation();
+  } catch (error) {
+    throw toIpcError(error, logger);
+  }
+}
+
+function toIpcError(error: unknown, logger?: Logger): Error {
+  if (isRelayError(error)) {
+    // The code and message are passed through; §7.7 maps them to localized copy.
+    return Object.assign(new Error(error.message), {
+      errorCode: error.code,
+      data: {
+        ...(error.httpStatus === undefined ? {} : { httpStatus: error.httpStatus }),
+        ...(error.retryAfterMs === undefined ? {} : { retryAfterMs: error.retryAfterMs }),
+        ...(error.requestId === undefined ? {} : { requestId: error.requestId }),
+        ...(error.marker === undefined ? {} : { marker: error.marker }),
+      },
+    });
+  }
+  if (error instanceof AccountStateError) {
+    // The account is in a state that does not allow the operation (§3.13).
+    return Object.assign(new Error(error.message), { errorCode: ErrorCodes.CONFLICT });
+  }
+  // Nothing here interpolates a request value, so no password, setup code or
+  // pairing code can reach the log through this path.
+  logger?.app("lifecycle", "error", "account request failed unexpectedly", {
+    event: "account.requestFailed",
+    data: { message: error instanceof Error ? error.message : String(error) },
+  });
+  return error instanceof Error ? error : new Error(String(error));
+}
+
+function unsupported(action: string): Error {
+  return Object.assign(new Error(`${action} is not implemented by the account client yet`), {
+    errorCode: UNSUPPORTED_ACTIONS,
+  });
+}

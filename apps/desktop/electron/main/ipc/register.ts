@@ -29,6 +29,8 @@ import { registerSkillsIpc } from "./skills-ipc";
 import { registerAgentImportIpc } from "./agent-import-ipc";
 import { registerRemoteHostIpc } from "./remote-host-ipc";
 import { registerWebAccessIpc } from "./web-access-ipc";
+import { registerAccountIpc } from "./account-ipc";
+import type { AccountController } from "../account/controller";
 import type { WebAccessController } from "../web-access/controller";
 import { fetchSkillMarketDocument, searchSkillMarket } from "../skill-market-catalog";
 import { registerWindowIpc } from "./window-ipc";
@@ -97,6 +99,8 @@ export type RegisterIpcDependencies = {
   respondLifecycleDialog: (senderWindowId: number, requestId: unknown, choice: LifecycleDialogChoice) => boolean;
   /** Browser web access (ADR 0342); absent where a caller does not need it. */
   webAccess?: WebAccessController;
+  /** The account client (detailed design §5.4); absent where a caller does not need it. */
+  account?: AccountController;
   [name: string]: any;
 };
 
@@ -637,6 +641,10 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
   if (dependencies.webAccess) {
     registerWebAccessIpc({ registrar, controller: dependencies.webAccess });
     dependencies.webAccess.setDispatcher(invokeFromRenderer);
+  }
+
+  if (dependencies.account) {
+    registerAccountIpc({ registrar, controller: dependencies.account, logger });
   }
 
   registerMarketIpc({

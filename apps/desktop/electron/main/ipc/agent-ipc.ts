@@ -342,6 +342,10 @@ export function registerAgentIpc({
       providerId: launch.providerId,
       modelId: launch.modelId,
       ...(sessionMessage ? { sessionMessageId: sessionMessage.origin.messageId } : {}),
+      // A remote turn pins the mode the remote layer computed; host-core
+      // takes the strictest of this ceiling and the session mode. Local
+      // prompts omit it and keep the session-follows behavior.
+      ...(req.permissionMode ? { permissionCeiling: req.permissionMode } : {}),
     });
     const durableTurnId = String(turn?.turnId ?? "").trim();
     if (!durableTurnId) {

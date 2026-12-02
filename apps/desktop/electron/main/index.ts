@@ -90,9 +90,18 @@ import {
   stopDesktopWebAccess,
 } from "./bootstrap/web-access";
 import type { WebAccessController } from "./web-access/controller";
+import {
+  createDesktopAccount,
+  startDesktopAccount,
+  stopDesktopAccount,
+} from "./account/lifecycle";
+import type { AccountController } from "./account/controller";
 
 /** Browser web access (ADR 0342); declared first so `sendToRenderer` can reach it. */
 let webAccessController: WebAccessController | null = null;
+
+/** The account client (detailed design §5.4); created after `app` is ready. */
+let accountController: AccountController | null = null;
 
 // Native resize streams can pause briefly while the pointer crosses a display
 // scale boundary. Keep recovery out of that gesture and only run it after the
@@ -906,14 +915,18 @@ function registerIpc() {
   const webAccess =
     webAccessController ?? createDesktopWebAccess({ dataDir, logger, sendToRenderer });
   webAccessController = webAccess;
-  const invoke = buildIpcHandlers(webAccess);
+  const account = accountController ?? createDesktopAccount({ logger, sendToRenderer });
+  accountController = account;
+  const invoke = buildIpcHandlers(webAccess, account);
   startDesktopWebAccess(webAccess, logger);
+  startDesktopAccount(account, logger);
   return invoke;
 }
 
-function buildIpcHandlers(webAccess: WebAccessController) {
+function buildIpcHandlers(webAccess: WebAccessController, account: AccountController) {
   return registerIpcHandlers({
     webAccess,
+    account,
     btwRuns: sidecarRuntime.btwRuns,
     restartForStorage: () => {
       shutdownState.quitConfirmed = true;
@@ -1081,6 +1094,9 @@ app.once("will-quit", () => liveVoiceWidget.close());
 
 // Web access must not outlive the app either (ADR 0342).
 app.once("will-quit", () => stopDesktopWebAccess(webAccessController, logger));
+
+// Nor may the account client: its timer, listeners and in-memory keys go at quit (§5.9).
+app.once("will-quit", () => stopDesktopAccount(accountController, logger));
 
 registerApplicationStartup({
   hasSingleInstanceLock,
