@@ -1453,6 +1453,8 @@ sklm: {
         regenerate: "Generate a new code",
         waitingTitle: "Waiting for the new device",
         waitingHint: "When a device submits the code, its fingerprint appears here for you to check.",
+        codeShown: "Enter this code on the other device:",
+        codeHidden: "The code is shown only once in this window. Generate a new one to see it again.",
         expiresIn: "Expires in {{time}}",
         expired: "This code has expired.",
         invalidated: "This pairing was cancelled. Generate a new code.",

@@ -1471,6 +1471,8 @@ sklm: {
         addDeviceHint: "为你要添加的设备生成一串配对码。",
         waitingTitle: "等待新设备",
         waitingHint: "新设备提交配对码后，这里会显示它的指纹，供你核对。",
+        codeShown: "在另一台设备上输入这串配对码：",
+        codeHidden: "配对码只在生成时显示一次。要再次查看，请重新生成。",
         regenerate: "重新生成配对码",
         expiresIn: "{{time}} 后过期",
         expired: "配对码已过期。",
