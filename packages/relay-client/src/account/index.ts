@@ -91,6 +91,7 @@ export {
   DefaultAccountService,
   type DisabledReason,
   type HostCandidate,
+  type PairingService,
   type SignInInput,
   type Unsubscribe,
 } from "./service.js";

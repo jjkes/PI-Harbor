@@ -5,6 +5,10 @@ import {
   LedgerEntrySchema,
   type LedgerHead,
   type LedgerRecord,
+  type PairingAccept,
+  type PairingJoin,
+  type PairingState,
+  type PairingStatus,
   type RelayDevice,
   SIGNING_CONTEXTS,
   type TokenResponse,
@@ -13,6 +17,7 @@ import {
 import * as Value from "typebox/value";
 import { createNodeSigningPort } from "../src/node.js";
 import type { FetchLike } from "../src/account/transport.js";
+import type { WebSocketFactory } from "../src/protocol/crypto.js";
 import {
   cryptoSecretProtector,
   type MemoryAccountStore,
@@ -136,6 +141,29 @@ interface RecordedRequest {
   headers: Record<string, string>;
 }
 
+/** How long a mailbox lives (§3.8): five minutes from creation. */
+const PAIRING_TTL_MS = 5 * 60_000;
+
+/** One pairing mailbox: what the relay records and nothing more (§8.5). */
+export interface FakeMailbox {
+  pairingId: string;
+  state: PairingState;
+  expiresAt: string;
+  join?: PairingJoin;
+  accept?: PairingAccept;
+}
+
+/** The mailbox as the relay reports it. */
+function pairingStatusOf(mailbox: FakeMailbox): PairingStatus {
+  return {
+    pairingId: mailbox.pairingId,
+    state: mailbox.state,
+    expiresAt: mailbox.expiresAt,
+    ...(mailbox.join === undefined ? {} : { join: mailbox.join }),
+    ...(mailbox.accept === undefined ? {} : { accept: mailbox.accept }),
+  };
+}
+
 /**
  * The fake relay. It models only what the account client calls, and it checks
  * the login proof exactly like the real relay (detailed design §2.5).
@@ -145,6 +173,8 @@ export class FakeRelay {
   accountId = TEST_ACCOUNT;
   records: LedgerRecord[] = [];
   devices = new Map<string, RelayDevice>();
+  /** Pairing mailboxes by id (§2.7); the MACs are stored opaque. */
+  pairings = new Map<string, FakeMailbox>();
   requests: RecordedRequest[] = [];
   refreshCalls = 0;
   loginCalls = 0;
@@ -267,6 +297,52 @@ export class FakeRelay {
     if (method === "GET" && path === "/v1/ledger/acks") {
       if (!this.authorized()) return unauthorized();
       return json(200, { acks: [] satisfies LedgerAck[] });
+    }
+    const pairing = this.pairingRoute(method, path, body);
+    if (pairing !== null) return pairing;
+    return json(404, { code: "RELAY_NOT_FOUND", message: `no route for ${method} ${path}` });
+  }
+
+  /**
+   * The pairing surface (§2.7, §8.5): five routes and an opaque mailbox. Which
+   * device may touch a mailbox is enforced by the relay server; here the point
+   * is the client's own sequence, so only an unknown id is refused.
+   */
+  private pairingRoute(method: string, path: string, body: unknown): Response | null {
+    if (path !== "/v1/pairings" && !path.startsWith("/v1/pairings/")) return null;
+    if (!this.authorized()) return unauthorized();
+    if (method === "POST" && path === "/v1/pairings") {
+      const { pairingId } = body as { pairingId: string };
+      if (this.pairings.has(pairingId)) {
+        return json(409, { code: "PAIRING_EXPIRED", message: "the mailbox id is already in use" });
+      }
+      const created: FakeMailbox = {
+        pairingId,
+        state: "created",
+        expiresAt: this.clock.iso(PAIRING_TTL_MS),
+      };
+      this.pairings.set(pairingId, created);
+      return json(200, pairingStatusOf(created));
+    }
+    const match = /^\/v1\/pairings\/([^/]+)(?:\/(join|accept))?$/.exec(path);
+    if (match === null) return json(404, { code: "RELAY_NOT_FOUND", message: `no route for ${method} ${path}` });
+    const mailbox = this.pairings.get(decodeURIComponent(match[1] ?? ""));
+    if (mailbox === undefined) return json(404, { code: "PAIRING_EXPIRED", message: "no such mailbox" });
+    const action = match[2];
+    if (method === "POST" && action === "join") {
+      mailbox.join = body as PairingJoin;
+      mailbox.state = "joined";
+      return json(200, pairingStatusOf(mailbox));
+    }
+    if (method === "POST" && action === "accept") {
+      mailbox.accept = body as PairingAccept;
+      mailbox.state = "accepted";
+      return json(200, pairingStatusOf(mailbox));
+    }
+    if (action === undefined && method === "GET") return json(200, pairingStatusOf(mailbox));
+    if (action === undefined && method === "DELETE") {
+      mailbox.state = "closed";
+      return json(200, pairingStatusOf(mailbox));
     }
     return json(404, { code: "RELAY_NOT_FOUND", message: `no route for ${method} ${path}` });
   }
@@ -447,10 +523,18 @@ export interface AccountHarness {
 }
 
 export function createAccountHarness(
-  options: { hostId?: string | null; platform?: string; identity?: TestDevice } = {},
+  options: {
+    hostId?: string | null;
+    platform?: string;
+    identity?: TestDevice;
+    /** Share one relay between two services, as two devices of one account do. */
+    relay?: FakeRelay;
+    /** A socket factory, so the device link opens and `pairing.event` can arrive. */
+    sockets?: WebSocketFactory;
+  } = {},
 ): AccountHarness {
   const clock = new FakeClock();
-  const relay = new FakeRelay(clock);
+  const relay = options.relay ?? new FakeRelay(clock);
   const store = memoryAccountStore(
     options.identity === undefined
       ? null
@@ -473,6 +557,7 @@ export function createAccountHarness(
     deviceLabel: "Test Desktop",
     fetch: relay.fetch,
     now: clock.now,
+    ...(options.sockets === undefined ? {} : { sockets: options.sockets }),
   });
   service.onChange((snapshot) => snapshots.push(snapshot));
   service.onAccessToken((event) => accessTokens.push(event.token));

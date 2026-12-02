@@ -1,4 +1,4 @@
-import type { LedgerHead, LoginDevice, LoginRequest } from "@pi-harbor/shared/relay";
+import type { DeviceDescriptor, LedgerHead, LoginDevice, LoginRequest } from "@pi-harbor/shared/relay";
 import type { CryptoProvider, WebSocketFactory } from "../protocol/crypto.js";
 import type { TrustState } from "../protocol/ledger-fold.js";
 import { RelayAccountClient } from "./client.js";
@@ -14,6 +14,7 @@ import {
   withLabel,
 } from "./identity.js";
 import { accountLedgerStorage, LedgerClient } from "./ledger.js";
+import { PairingController, type PairingSnapshot } from "./pairing.js";
 import type { SigningPort } from "./ports.js";
 import {
   type AccountDocument,
@@ -97,6 +98,24 @@ export interface ChangePasswordInput {
   next: string;
 }
 
+/**
+ * The pairing port of detailed design §3.13. The code is returned once, by
+ * `create`, and never appears in a snapshot (P-05): the relay never sees it and
+ * nothing that leaves this process carries it.
+ */
+export interface PairingService {
+  /** P-05: open a mailbox and mint the code the other device types. */
+  create(): Promise<{ pairingId: string; code: string; expiresAt: string }>;
+  /** P-04: join the mailbox whose code the trusted device showed. */
+  join(code: string): Promise<void>;
+  /** P-06: the fingerprints matched, so admit the device (§3.8, step 5-6). */
+  accept(input: { pairingId: string; grantVault: boolean }): Promise<void>;
+  /** Give up the mailbox; a fingerprint mismatch closes it the same way. */
+  cancel(input: { pairingId: string; reason: "user" | "fingerprint_mismatch" }): Promise<void>;
+  /** What the pairing dialogs render; `null` when no mailbox is open here. */
+  snapshot(): PairingSnapshot | null;
+}
+
 export interface AccountServiceOptions {
   /** Relay origin from build configuration; there is no `setRelayUrl` (§3.13). */
   relayOrigin: string;
@@ -145,10 +164,13 @@ export type Unsubscribe = () => void;
  *
  * The device link (§3.10) is owned here: it starts once tokens exist, stops on
  * sign-out and dispose, and feeds presence and route events back into
- * `onChange`. Out of scope here, and deliberately absent: pairing mailboxes
- * (§3.8), recovery keys (§3.9), the end-to-end channel (§3.11), connectors
- * (§3.12) and vault keys (§6). The state `recoveryReview` exists so a later
- * implementation can enter it without changing the shape Main consumes.
+ * `onChange`. Pairing mailboxes (§3.8) are owned here too, through `pairing`:
+ * the same link delivers their `pairing.event` frames, and the creator's
+ * `device.add` is appended with this device's ledger client. Out of scope here,
+ * and deliberately absent: recovery keys (§3.9), the end-to-end channel
+ * (§3.11), connectors (§3.12) and vault keys (§6). The state `recoveryReview`
+ * exists so a later implementation can enter it without changing the shape
+ * Main consumes.
  */
 export class DefaultAccountService {
   private readonly options: AccountServiceOptions;
@@ -158,6 +180,12 @@ export class DefaultAccountService {
   private readonly client: RelayAccountClient;
   private readonly tokens: TokenManager;
   private readonly queue = new SerialQueue();
+  private readonly pairingController: PairingController;
+  /**
+   * The pairing port (§3.13). Stable for the service's lifetime so Main can
+   * hold it once and still see every mailbox opened later.
+   */
+  readonly pairing: PairingService;
   private readonly timers: LinkTimerPort;
   private readonly connectionPathSelector: ConnectionPathSelector;
   private readonly changeListeners = new Set<(snapshot: AccountSnapshot) => void>();
@@ -208,6 +236,20 @@ export class DefaultAccountService {
         ? {}
         : { onInboundChannel: options.paths.onInboundChannel }),
     });
+    this.pairingController = new PairingController({
+      client: this.client,
+      crypto: options.crypto,
+      now: this.clock,
+      accountId: () => this.documents.current()?.accountId ?? null,
+      selfDeviceId: () => this.identity?.deviceId ?? null,
+      // `descriptorOf` is pure and reads no secret, so a call before an identity
+      // exists fails with the same error the port would: not signed in.
+      selfDescriptor: () => descriptorOf(this.requireIdentity()),
+      admitDevice: (input) => this.admitDevice(input),
+      confirmChain: (input) => this.confirmChain(input),
+      onChange: () => this.emit(),
+    });
+    this.pairing = this.createPairingPort(this.pairingController);
   }
 
   /** Self-check, load, refresh, pull. Safe to call more than once. */
@@ -250,6 +292,7 @@ export class DefaultAccountService {
   async dispose(): Promise<void> {
     this.disposed = true;
     this.stopLink();
+    this.pairingController.dispose();
     this.connectionPathSelector.dispose();
     this.changeListeners.clear();
     this.tokenListeners.clear();
@@ -425,6 +468,116 @@ export class DefaultAccountService {
   }
 
   /**
+   * The §3.13 pairing port: the state machine checks live here, the mailbox
+   * itself in `PairingController`. `create` and `accept` need a trusted chain,
+   * because the creator is the one that appends `device.add`; `join` is what a
+   * `pendingPairing` device does; `cancel` only has to know the mailbox.
+   */
+  private createPairingPort(controller: PairingController): PairingService {
+    return {
+      create: async () => {
+        this.assertUsable();
+        this.requirePairingState("pairingCreate");
+        return controller.create();
+      },
+      join: async (code: string) => {
+        this.assertUsable();
+        if (this.state !== "pendingPairing" && this.state !== "trusted") {
+          throw new AccountStateError("pairingJoin", this.state);
+        }
+        await controller.join(code);
+      },
+      accept: async (input) => {
+        this.assertUsable();
+        this.requirePairingState("pairingAccept");
+        this.requireMailbox(controller, input.pairingId);
+        await controller.accept({ grantVault: input.grantVault });
+      },
+      cancel: async (input) => {
+        this.assertUsable();
+        this.requireMailbox(controller, input.pairingId);
+        await controller.cancel({ reason: input.reason });
+      },
+      snapshot: () => controller.getSnapshot(),
+    };
+  }
+
+  /** A mailbox is opened and confirmed from a trusted device only (§3.8). */
+  private requirePairingState(operation: string): void {
+    if (this.state !== "trusted") throw new AccountStateError(operation, this.state);
+  }
+
+  /**
+   * The mailbox the caller names must be the one open here. A dialog holding a
+   * stale `pairingId` gets `PAIRING_EXPIRED` — the same answer as for a mailbox
+   * the relay already dropped, because retrying helps in neither case (§3.8).
+   */
+  private requireMailbox(controller: PairingController, pairingId: string): void {
+    const open = controller.getSnapshot();
+    if (open === null || open.pairingId !== pairingId) {
+      throw new RelayError({ code: "PAIRING_EXPIRED", message: "this pairing mailbox is not open" });
+    }
+  }
+
+  /**
+   * Creator, step 6 (§3.8): append `device.add` and report the head the joiner
+   * has to check. The ledger signs the entry and records it in `ownSigned`, so
+   * the new device folds it as ours rather than as a stranger's.
+   */
+  private async admitDevice(input: {
+    descriptor: DeviceDescriptor;
+    pairingId: string;
+    vaultAccess: boolean;
+  }): Promise<{ genesisHash: string; headHash: string }> {
+    const ledger = this.requireLedger();
+    const appended = await ledger.append(
+      ledger.buildDeviceAdd(input.descriptor, {
+        vaultAccess: input.vaultAccess,
+        via: "pairing",
+        pairingId: input.pairingId,
+      }),
+    );
+    const genesisHash = ledger.genesisHashPinned();
+    if (genesisHash === null) {
+      throw new RelayError({ code: "LEDGER_INVALID", message: "the chain has no genesis entry" });
+    }
+    return { genesisHash, headHash: appended.head.headHash };
+  }
+
+  /**
+   * Joiner (§3.8): pull the chain and answer whether it holds this device at the
+   * head the creator named. A pull that fails is not an answer — the caller sees
+   * the failure instead of a silent "no".
+   */
+  private async confirmChain(input: {
+    genesisHash: string;
+    headHash: string;
+    deviceId: string;
+  }): Promise<boolean> {
+    await this.queue.run(async () => {
+      this.assertUsable();
+      await this.refreshChain();
+    });
+    const ledger = this.ledgerClient;
+    const trust = ledger?.state() ?? null;
+    if (ledger === null || trust === null) return false;
+    if (ledger.genesisHashPinned() !== input.genesisHash) return false;
+    return trust.headHash === input.headHash && trust.devices.has(input.deviceId);
+  }
+
+  /**
+   * A `pairing.event` frame from the device link (§2.8). It can only advance a
+   * mailbox this device already holds; a failure has no caller to report to, so
+   * it goes to the diagnostic log instead of being swallowed.
+   */
+  private onPairingEvent(event: { pairingId: string; event: "joined" | "accepted" | "closed" }): void {
+    void this.pairingController.handleEvent(event).catch((error: unknown) => {
+      const detail = error instanceof Error ? error.message : String(error);
+      this.options.log?.(`pairing event failed: ${detail}`);
+    });
+  }
+
+  /**
    * Start the device link once there is a token to present (§3.10). The link is
    * additive: without an injected socket factory the service never opens one,
    * so nothing earlier changes.
@@ -461,7 +614,7 @@ export class DefaultAccountService {
       onRoute: () => this.emit(),
       onStateChange: () => this.emit(),
       onLedgerAcked: () => this.emit(),
-      onPairingEvent: () => this.emit(),
+      onPairingEvent: (event) => this.onPairingEvent(event),
       onBlocked: () => this.onDeviceBlocked(),
       ...(this.options.log === undefined ? {} : { log: this.options.log }),
       ...(this.options.random === undefined ? {} : { random: this.options.random }),
