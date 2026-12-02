@@ -211,6 +211,21 @@ export const AccountPairingCancelRequestSchema = Type.Object(
 );
 export type AccountPairingCancelRequest = Static<typeof AccountPairingCancelRequestSchema>;
 
+/**
+ * What `pairingCreate` answers (design §7.2). The code is in this reply only:
+ * it is never persisted, never pushed with `AccountState`, and the relay never
+ * learns it (§3.8).
+ */
+export const AccountPairingCreatedSchema = Type.Object(
+  {
+    pairingId: Type.String({ minLength: 1, maxLength: 32 }),
+    code: Type.String({ minLength: 1, maxLength: 64 }),
+    expiresAt: Type.String({ minLength: 1 }),
+  },
+  { additionalProperties: false },
+);
+export type AccountPairingCreated = Static<typeof AccountPairingCreatedSchema>;
+
 export const AccountRemoveDeviceRequestSchema = Type.Object(
   { deviceId: Type.String({ minLength: 1, maxLength: 32 }) },
   { additionalProperties: false },
