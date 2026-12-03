@@ -750,6 +750,16 @@ export class BrowserHost {
     const wc = this.requireWebContents(page);
     return withCdpDeadline(page, wc, () => page.cdp.setChecked(wc, uid, checked), "set_checked");
   }
+  async type(
+    uid: string | null,
+    text: string,
+    sessionId?: string,
+    tabId?: string,
+  ): Promise<void> {
+    const page = this.currentPage(sessionId, tabId);
+    const wc = this.requireWebContents(page);
+    return withCdpDeadline(page, wc, () => page.cdp.type(wc, uid, text), "type");
+  }
   async hover(uid: string, sessionId?: string, tabId?: string): Promise<{ x: number; y: number }> {
     const page = this.currentPage(sessionId, tabId);
     return page.pane.withStableViewport((wc) =>

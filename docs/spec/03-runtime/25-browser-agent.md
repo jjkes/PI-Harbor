@@ -28,6 +28,7 @@ bundled `pi.browser` plugin contributes chrome only and registers no tool;
 | `snapshot` | implemented | `eN` uids, valid until the next snapshot |
 | `screenshot` | implemented | viewport or full page; image block plus scratch path |
 | `click` / `fill` | implemented | by uid, trusted input at the visible centre |
+| `type` | implemented | focuses the uid (optional; otherwise the current focus) and inserts the text with `Input.insertText` |
 | `hover` | implemented | `mouseMoved` at the element centre |
 | `scroll` | implemented | wheel at a uid or the viewport centre; reports the resulting offset |
 | `press_key` | implemented | canonical chord tokens (`"CTRL+ENTER"` or `["CTRL","C"]`) |

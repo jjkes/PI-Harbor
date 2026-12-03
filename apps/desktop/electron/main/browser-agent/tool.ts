@@ -125,6 +125,12 @@ export type BrowserToolHost = {
   back(sessionId?: string, tabId?: string): Promise<boolean>;
   forward(sessionId?: string, tabId?: string): Promise<boolean>;
   reload(sessionId?: string, tabId?: string): Promise<void>;
+  type(
+    uid: string | null,
+    text: string,
+    sessionId?: string,
+    tabId?: string,
+  ): Promise<void>;
   hover(
     uid: string,
     sessionId?: string,
@@ -414,6 +420,16 @@ export function createBrowserTool(
             : false;
           const state = await host.setChecked(uid, checked, sessionId);
           return { ok: true, content: { ok: true, action, uid, ...state } };
+        }
+        case "type": {
+          const text = readString(args, "text");
+          if (!text) return invalid(action, "`text` is required.");
+          const uid = readString(args, "uid").trim();
+          await host.type(uid || null, text, sessionId);
+          return {
+            ok: true,
+            content: { ok: true, action, ...(uid ? { uid } : {}), characters: text.length },
+          };
         }
         case "hover": {
           const uid = readString(args, "uid").trim();

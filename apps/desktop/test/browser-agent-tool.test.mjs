@@ -6,6 +6,7 @@
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import test from "node:test";
+import { BROWSER_ACTIONS } from "@pi-harbor/shared";
 
 register(new URL("./helpers/ts-import-hooks.mjs", import.meta.url));
 const { createBrowserTool } = await import("../electron/main/browser-agent/tool.ts");
@@ -53,6 +54,9 @@ function harness(overrides = {}, options = {}) {
     checkMutableOrigin: (sessionId) => {
       calls.push({ op: "check_origin", sessionId });
       return { ok: true, origin: "http://localhost:5173" };
+    },
+    type: async (uid, text, sessionId) => {
+      calls.push({ op: "type", uid, text, sessionId });
     },
     pick: async (sessionId) => {
       calls.push({ op: "pick", sessionId });
@@ -601,4 +605,53 @@ test("pick returns the element the user clicked, and a hint when nobody did", as
   const quiet = await harness({ pick: async () => null }).run({ action: "pick" });
   assert.equal(quiet.ok, true);
   assert.match(String(quiet.content.hint), /No element was picked/);
+});
+
+test("type inserts text at the focused element, or wherever focus is", async () => {
+  const { calls, run } = harness();
+  const targeted = await run({ action: "type", uid: "e9", text: "a@b.c" });
+  assert.deepEqual(targeted.content, {
+    ok: true,
+    action: "type",
+    uid: "e9",
+    characters: 5,
+  });
+  // Without a uid the text goes wherever focus already is.
+  const free = await run({ action: "type", text: "hello" });
+  assert.deepEqual(free.content, { ok: true, action: "type", characters: 5 });
+
+  const empty = await run({ action: "type" });
+  assert.equal(empty.ok, false);
+  assert.match(String(empty.content), /`text` is required/);
+
+  assert.deepEqual(acted(calls), [
+    { op: "type", uid: "e9", text: "a@b.c", sessionId: "s1" },
+    { op: "type", uid: null, text: "hello", sessionId: "s1" },
+  ]);
+});
+
+test("every declared action reaches its own handler, not the placeholder default", async () => {
+  // The shared vocabulary is what the model is told it may call. A declared
+  // action without a `case` falls through to the "not available yet" default —
+  // the exact gap `type` sat in before it was implemented.
+  for (const action of BROWSER_ACTIONS) {
+    const { run } = harness();
+    const result = await run({
+      action,
+      url: "http://localhost:5173/",
+      path: "index.html",
+      uid: "e1",
+      text: "hello",
+      value: "a",
+      keys: "ENTER",
+      until: "load",
+      method: "Runtime.evaluate",
+      tabAction: "list",
+    });
+    assert.doesNotMatch(
+      String(result.content),
+      /is not available yet/,
+      `declared action "${action}" has no handler`,
+    );
+  }
 });

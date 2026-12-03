@@ -478,6 +478,35 @@ export class BrowserCdp {
     return result.result?.value ?? null;
   }
 
+  /**
+   * Insert text as trusted keyboard input. An optional uid is focused first, so
+   * a field that is not already focused still receives the text; without one
+   * the text lands wherever focus currently is (after `press_key` navigation,
+   * for example). `Input.insertText` delivers the string as one edit instead of
+   * per-character events, so IME-hostile inputs do not mangle it.
+   */
+  async type(wc: WebContents, uid: string | null, text: string): Promise<void> {
+    await this.attach(wc);
+    if (uid) {
+      const objectId = await this.resolveObject(wc, uid);
+      await wc.debugger.sendCommand("Runtime.callFunctionOn", {
+        objectId,
+        functionDeclaration: `function () {
+          this.focus({ preventScroll: true });
+          if (this instanceof HTMLElement && this.isContentEditable) {
+            const selection = this.ownerDocument.getSelection();
+            const range = this.ownerDocument.createRange();
+            range.selectNodeContents(this);
+            range.collapse(false);
+            selection?.removeAllRanges();
+            selection?.addRange(range);
+          }
+        }`,
+      });
+    }
+    await wc.debugger.sendCommand("Input.insertText", { text });
+  }
+
   async click(wc: WebContents, uid: string): Promise<void> {
     const { x, y } = await this.elementPoint(wc, uid);
     await wc.debugger.sendCommand("Input.dispatchMouseEvent", {
