@@ -1,6 +1,7 @@
 import { generateKeyPairSync, type KeyObject, randomBytes, sign } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { type RelayLogger, SILENT_LOGGER } from "../audit/log.js";
 import {
   type DeviceDescriptor,
   type LedgerEntry,
@@ -92,6 +93,8 @@ export async function startTestRelay(
     withDbPath?: boolean;
     /** Extra configuration for this relay (vault quotas, for instance). */
     env?: NodeJS.ProcessEnv;
+    /** A collector, so a test can read the log lines the relay wrote (§2.10). */
+    log?: RelayLogger;
   } = {},
 ): Promise<TestRelay> {
   testCounter += 1;
@@ -120,6 +123,9 @@ export async function startTestRelay(
     trust,
     now: () => clock,
     ...(options.withDbPath === true ? { dbPath: join(dataDir, "relay.sqlite") } : {}),
+    // Silent unless a test injects a collector: hundreds of log lines through the
+    // test runner's stdout pipe would block the worker, not just slow it down.
+    log: options.log ?? SILENT_LOGGER,
   });
   const address = await server.listen();
   const url = `http://127.0.0.1:${address.port}`;

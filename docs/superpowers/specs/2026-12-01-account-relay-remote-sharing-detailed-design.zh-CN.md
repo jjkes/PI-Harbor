@@ -329,10 +329,11 @@ CREATE TABLE vault_keys (
 CREATE TABLE audit_events (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   account_id TEXT, device_id TEXT, kind TEXT NOT NULL, peer_device_id TEXT, route_id TEXT,
-  bytes_up INTEGER, bytes_down INTEGER, outcome TEXT, created_at INTEGER NOT NULL);
+  bytes_up INTEGER, bytes_down INTEGER, outcome TEXT, detail TEXT, created_at INTEGER NOT NULL);
 CREATE INDEX audit_time ON audit_events(created_at);
 ```
 
+- `audit_events.detail` 是模式版本 2 加的列：`ledger.append` 用它记 seq 与条目种类（§2.10），不存任何请求里的值。
 - 时间在库里存整数毫秒，接口里用 ISO 8601。所有查询都带令牌里的 `account_id`，账号之间互相读不到（概要设计 §7.1）。
 - 连接参数：`PRAGMA journal_mode = WAL`、`foreign_keys = ON`、`busy_timeout = 5000`、`synchronous = NORMAL`。
 - 迁移：`migrations.ts` 里是按版本编号的 SQL 列表。启动时在一个事务里执行未应用的版本。执行前先用 `VACUUM INTO 'backups/pre-migrate-<from>-<to>.sqlite'` 备份。库的版本高于代码的版本时拒绝启动，防止旧版本中继写坏新库。
@@ -531,8 +532,8 @@ stateDiagram-v2
 
 ### 2.10 审计、日志与管理 CLI
 
-- 审计类别：`auth.login`、`auth.login_failed`、`auth.refresh_replay`、`auth.logout`、`auth.password`、`device.pending`、`device.cleared`、`device.blocked`、`ledger.append`（只记 seq 和种类）、`pairing.*`、`link.open`、`link.close`、`route.*`（对端、routeId、字节数、结果）、`vault.delete`、`vault.gc`、`admin.*`。不记 IP、口令、令牌、开通码、请求正文。每天按 `RELAY_AUDIT_RETENTION_DAYS` 删除过期记录。
-- 日志用 Fastify 自带的结构化 JSON 日志，只含元数据。脱敏字段：`authorization` 头，`password`、`oldPassword`、`newPassword`、`setupCode`、`accessToken`、`refreshToken`，以及保险库对象正文。长连接的 `link.hello` 不进日志。
+- 审计类别：`auth.login`、`auth.login_failed`、`auth.refresh_replay`、`auth.logout`、`auth.password`、`device.pending`、`device.cleared`、`device.blocked`、`ledger.append`（只记 seq 和种类）、`pairing.*`、`link.open`、`link.close`、`route.*`（对端、routeId、字节数、结果）、`vault.delete`、`vault.gc`、`admin.*`。不记 IP、口令、令牌、开通码、请求正文。每六小时按 `RELAY_AUDIT_RETENTION_DAYS` 删除过期记录。
+- 日志用一行一条的结构化 JSON（`audit/log.ts`），只含元数据：时间、级别、事件、requestId、方法、路径、状态码、耗时。脱敏字段（按字段名不分大小写，任意深度）：`authorization`、`cookie`、`password`、`oldPassword`、`newPassword`、`setupCode`、`accessToken`、`refreshToken`、`body`、`wrapper`。长连接的 `link.hello` 不进日志，请求正文和保险库正文从不传入。
 - 管理 CLI：`pi-relay-admin <命令>` 连接 `RELAY_DATA_DIR/admin.sock`（Unix 套接字，权限 0600），由运行中的服务执行命令，这样缓存、长连接和路由能同步更新。服务没有运行时，CLI 才直接打开数据库，用 `BEGIN EXCLUSIVE` 执行。命令见概要设计 §6.6：
   - `create-account <email>`：建账号，标准输出打印一次开通码（格式同配对码，§3.8；库里只存哈希），24 小时有效。
   - `issue-setup-code <email>`：发 `reset` 码。

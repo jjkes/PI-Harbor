@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { RelayDeviceState } from "@pi-harbor/shared/relay";
+import { recordAudit } from "../audit/events.js";
 import { encodeBase64Url } from "../base64url.js";
 import { LIMITS } from "../config.js";
 import type { RelayDb } from "../db/relay-db.js";
@@ -130,6 +131,13 @@ export function rotateRefreshToken(db: RelayDb, input: { refreshToken: string; n
       // The revocation must survive, so the failure is raised after the commit
       // rather than rolling the family back to life.
       revokeFamily(db, session.family_id, input.now);
+      // The family is gone because the token was replayed: that is worth a row.
+      recordAudit(db.connection, input.now, {
+        kind: "auth.refresh_replay",
+        outcome: "refused",
+        accountId: session.account_id,
+        deviceId: session.device_id,
+      });
       return null;
     }
     if (session.expires_at <= input.now) throw authRequired("the refresh token has expired");

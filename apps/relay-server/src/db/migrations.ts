@@ -109,7 +109,17 @@ CREATE TABLE audit_events (
 CREATE INDEX audit_time ON audit_events(created_at);
 `;
 
-export const MIGRATIONS: readonly Migration[] = [{ version: 1, sql: SCHEMA_V1 }];
+/**
+ * Version 2: one free-text note per audit row. `ledger.append` uses it for the
+ * seq and the entry kind, which §2.10 asks for and the event kind alone cannot
+ * carry; it never holds a value taken from a request.
+ */
+const MIGRATION_2 = "ALTER TABLE audit_events ADD COLUMN detail TEXT;";
+
+export const MIGRATIONS: readonly Migration[] = [
+  { version: 1, sql: SCHEMA_V1 },
+  { version: 2, sql: MIGRATION_2 },
+];
 
 /** The schema version this code writes. */
 export const SCHEMA_VERSION = latestVersion(MIGRATIONS);

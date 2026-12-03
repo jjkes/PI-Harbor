@@ -13,6 +13,7 @@ import {
   UnsignedLedgerEntrySchema,
 } from "@pi-harbor/shared/relay";
 import * as Value from "typebox/value";
+import { recordAudit } from "../audit/events.js";
 import { type AuthContext, revokeDeviceSessions } from "../auth/tokens.js";
 import { verifySignature } from "../auth/verify.js";
 import { encodeBase64Url } from "../base64url.js";
@@ -196,6 +197,14 @@ function appendWithin(services: RelayServices, auth: AuthContext, body: LedgerAp
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(auth.accountId, entry.seq, entryHash, entry.kind, entry.signer, JSON.stringify(entry), now);
+  // Only the seq and the entry kind: §2.10's rule for `ledger.append`.
+  recordAudit(connection, now, {
+    kind: "ledger.append",
+    outcome: "ok",
+    accountId: auth.accountId,
+    deviceId: auth.deviceId,
+    detail: `seq ${entry.seq}, ${entry.kind}`,
+  });
   services.trust.commit(auth.accountId, folded);
   applyDerivedState(services, auth, entry, now);
   return {
@@ -306,6 +315,12 @@ function applyDerivedState(services: RelayServices, auth: AuthContext, entry: Le
         .prepare("UPDATE devices SET relay_state = 'blocked' WHERE account_id = ? AND device_id = ?")
         .run(auth.accountId, entry.body.deviceId);
       revokeDeviceSessions(db, { accountId: auth.accountId, deviceId: entry.body.deviceId, now });
+      recordAudit(connection, now, {
+        kind: "device.blocked",
+        outcome: "ok",
+        accountId: auth.accountId,
+        deviceId: entry.body.deviceId,
+      });
       return;
     }
     default:

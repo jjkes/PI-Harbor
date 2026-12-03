@@ -1,10 +1,13 @@
+import { createRelayLogger } from "../audit/log.js";
 import { loadRelayConfig, RelayConfigError } from "../config.js";
 import { startHttp, startRelay } from "../index.js";
 
 /**
  * The relay process: validate the environment once, open the database, listen,
- * and shut down in order on a signal (detailed design §2.2, §2.11). Nothing here
- * prints a secret; the configuration error text never repeats a value.
+ * and shut down in order on a signal (detailed design §2.2, §2.11). Every line is
+ * one JSON object, because the log is the operator's audit trail too — and
+ * nothing here prints a value a request carried. The configuration error text
+ * never repeats a value either.
  */
 async function main(): Promise<void> {
   let config;
@@ -12,32 +15,41 @@ async function main(): Promise<void> {
     config = loadRelayConfig();
   } catch (error) {
     if (error instanceof RelayConfigError) {
-      console.error(error.message);
+      console.error(
+        JSON.stringify({ level: "error", event: "config_invalid", message: error.message, time: new Date().toISOString() }),
+      );
       process.exitCode = 78;
       return;
     }
     throw error;
   }
+  const log = createRelayLogger(config.logLevel);
   const runtime = startRelay(config);
   const http = await startHttp(runtime);
-  console.log(`pi-relay listening on ${http.address.host}:${http.address.port} as ${config.publicOrigin}`);
+  log.info({
+    event: "listening",
+    host: http.address.host,
+    port: http.address.port,
+    origin: config.publicOrigin,
+  });
   if (runtime.migration.from !== runtime.migration.to) {
-    console.log(`pi-relay migrated the database from schema ${runtime.migration.from} to ${runtime.migration.to}`);
+    log.info({ event: "migrated", from: runtime.migration.from, to: runtime.migration.to });
   }
 
   let shuttingDown = false;
   const shutdown = (signal: NodeJS.Signals) => {
     if (shuttingDown) return;
     shuttingDown = true;
-    console.log(`pi-relay received ${signal}; closing`);
+    log.info({ event: "shutdown", signal });
     void http
       .close()
       .then(() => runtime.close())
       .then(() => {
+        log.info({ event: "stopped" });
         process.exitCode = 0;
       })
       .catch((error: unknown) => {
-        console.error(`pi-relay could not close cleanly: ${String(error)}`);
+        log.error({ event: "shutdown_failed", detail: String(error) });
         process.exitCode = 1;
       });
   };

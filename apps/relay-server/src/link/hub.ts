@@ -2,6 +2,7 @@ import type { IncomingMessage, Server } from "node:http";
 import type { Duplex } from "node:stream";
 import { LINK_SUBPROTOCOL, type LinkFrame } from "@pi-harbor/shared/relay";
 import { WebSocketServer } from "ws";
+import { recordAudit } from "../audit/events.js";
 import type { RelayConfig } from "../config.js";
 import type { RelayDb } from "../db/relay-db.js";
 import { type LinkConnection, createLinkConnection } from "./connection.js";
@@ -114,6 +115,17 @@ export function createLinkHub(options: LinkHubOptions): LinkHub {
   let attached = false;
   /** `false` once shutdown began: an upgrade after that would be a new long connection. */
   let accepting = true;
+  /** `true` once shutdown began: link closes are no longer audited. */
+  let shuttingDown = false;
+
+  /**
+   * A link came up or went away. During shutdown nothing is written: the
+   * database is on its way out, and the closes are not news (design §2.10, §2.11).
+   */
+  function audit(kind: "link.open" | "link.close", accountId: string, deviceId: string): void {
+    if (shuttingDown) return;
+    recordAudit(db.connection, now(), { kind, outcome: "ok", accountId, deviceId });
+  }
 
   function register(session: LinkConnection): void {
     const held = sessions.get(session.accountId);
@@ -124,9 +136,10 @@ export function createLinkHub(options: LinkHubOptions): LinkHub {
       const created = new Map<string, LinkConnection>();
       created.set(session.deviceId, session);
       sessions.set(session.accountId, created);
-      return;
+    } else {
+      held.set(session.deviceId, session);
     }
-    held.set(session.deviceId, session);
+    audit("link.open", session.accountId, session.deviceId);
   }
 
   /** `true` when this session was still the device's current connection. */
@@ -167,6 +180,10 @@ export function createLinkHub(options: LinkHubOptions): LinkHub {
       unregister,
       released: (session) => {
         connections.delete(session);
+        // A connection that never authenticated has no account to file under.
+        if (session.accountId !== "" && session.deviceId !== "") {
+          audit("link.close", session.accountId, session.deviceId);
+        }
       },
     });
     connections.add(connection);
@@ -260,8 +277,9 @@ export function createLinkHub(options: LinkHubOptions): LinkHub {
       sweeper.unref();
     },
     closeAll(): void {
-      // Before the connections close: their route closes must not touch a
-      // database the caller is about to shut down.
+      // From here on nothing is audited and no route is settled: the caller is
+      // about to shut the database down (detailed design §2.11).
+      shuttingDown = true;
       routes.shutdown();
       if (sweeper !== null) {
         clearInterval(sweeper);

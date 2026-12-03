@@ -11,6 +11,7 @@ import {
   SIGNING_CONTEXTS,
   type TokenResponse,
 } from "@pi-harbor/shared/relay";
+import { recordAudit } from "../audit/events.js";
 import { hashPassword, verifyPassword, verifyUnknownPassword } from "../auth/password.js";
 import {
   type IssuedTokens,
@@ -20,7 +21,7 @@ import {
   rotateRefreshToken,
 } from "../auth/tokens.js";
 import { verifySignature } from "../auth/verify.js";
-import { decodeBase64Url, encodeBase64Url } from "../base64url.js";
+import { encodeBase64Url, decodeBase64Url } from "../base64url.js";
 import { LIMITS } from "../config.js";
 import type { RelayDb } from "../db/relay-db.js";
 import { deviceIdFromSignPub } from "../device-id.js";
@@ -135,6 +136,12 @@ async function register(request: RelayRequest, services: RelayServices): Promise
       )
       .run(accountId, email, passwordHash, descriptor.deviceId, now);
     insertDevice(connection, accountId, descriptor, now);
+    recordAudit(connection, now, {
+      kind: "device.pending",
+      outcome: "ok",
+      accountId,
+      deviceId: descriptor.deviceId,
+    });
   });
   const tokens = issueTokenFamily(services.db, { accountId, deviceId: descriptor.deviceId, now });
   return { status: 200, body: tokenResponseBody(services.db, accountId, descriptor.deviceId, tokens) };
@@ -157,6 +164,8 @@ async function login(request: RelayRequest, services: RelayServices): Promise<Re
     // One scrypt evaluation against a fixed dummy hash, so the timing matches.
     await verifyUnknownPassword(body.password);
     services.limiter.recordLoginFailure(key);
+    // No account row exists, so the attempt is filed without one (§2.10).
+    recordAudit(services.db.connection, now, { kind: "auth.login_failed", outcome: "refused" });
     throw authRequired(CREDENTIALS_INCORRECT);
   }
   if (account.status === "disabled") {
@@ -167,7 +176,15 @@ async function login(request: RelayRequest, services: RelayServices): Promise<Re
     await applyPassword(services, account, descriptor, body.password, setupCode, now);
   } catch (error) {
     // Only a wrong password is a failed attempt; a missing activation code is not.
-    if (error instanceof RelayHttpError && error.code === "RELAY_AUTH_REQUIRED") services.limiter.recordLoginFailure(key);
+    if (error instanceof RelayHttpError && error.code === "RELAY_AUTH_REQUIRED") {
+      services.limiter.recordLoginFailure(key);
+      recordAudit(services.db.connection, now, {
+        kind: "auth.login_failed",
+        outcome: "refused",
+        accountId: account.id,
+        deviceId: descriptor.deviceId,
+      });
+    }
     throw error;
   }
 
@@ -178,10 +195,22 @@ async function login(request: RelayRequest, services: RelayServices): Promise<Re
       throw forbidden("DEVICE_LIMIT", "this account cannot add another device");
     }
     insertDevice(services.db.connection, account.id, descriptor, now);
+    recordAudit(services.db.connection, now, {
+      kind: "device.pending",
+      outcome: "ok",
+      accountId: account.id,
+      deviceId: descriptor.deviceId,
+    });
   } else if (existing.relay_state === "blocked") {
     throw forbidden("DEVICE_BLOCKED", "this device was removed from the account");
   }
 
+  recordAudit(services.db.connection, now, {
+    kind: "auth.login",
+    outcome: "ok",
+    accountId: account.id,
+    deviceId: descriptor.deviceId,
+  });
   services.limiter.recordLoginSuccess(key);
   const tokens = issueTokenFamily(services.db, { accountId: account.id, deviceId: descriptor.deviceId, now });
 
@@ -198,6 +227,12 @@ async function refresh(request: RelayRequest, services: RelayServices): Promise<
 function logout(request: RelayRequest, services: RelayServices): RelayResponse {
   const auth = requireDevice(services, request);
   revokeDeviceSessions(services.db, { accountId: auth.accountId, deviceId: auth.deviceId, now: services.now() });
+  recordAudit(services.db.connection, services.now(), {
+    kind: "auth.logout",
+    outcome: "ok",
+    accountId: auth.accountId,
+    deviceId: auth.deviceId,
+  });
   return { status: 204 };
 }
 
@@ -215,9 +250,14 @@ async function password(request: RelayRequest, services: RelayServices): Promise
   const passwordHash = await hashPassword(body.newPassword);
   const now = services.now();
   services.db.tx("immediate", () => {
-    services.db.connection.prepare("UPDATE accounts SET password_hash = ? WHERE id = ?").run(passwordHash, account.id);
     // A password change ends every other device's sessions (detailed design §2.4).
     revokeOtherDeviceSessions(services.db, { accountId: account.id, deviceId: auth.deviceId, now });
+    recordAudit(services.db.connection, now, {
+      kind: "auth.password",
+      outcome: "ok",
+      accountId: account.id,
+      deviceId: auth.deviceId,
+    });
   });
   return { status: 204 };
 }

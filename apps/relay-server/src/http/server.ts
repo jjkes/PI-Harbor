@@ -4,6 +4,8 @@ import type { AddressInfo } from "node:net";
 import type { AdminSync } from "../admin/commands.js";
 import { createAdminSocket } from "../admin/socket.js";
 import { createAdminSurface, type AdminResponse } from "../admin/surface.js";
+import { AUDIT_SWEEP_INTERVAL_MS, sweepAuditRetention } from "../audit/events.js";
+import { createRelayLogger, type RelayLogger } from "../audit/log.js";
 import { type LinkHub, createLinkHub } from "../link/hub.js";
 import { createPairingMailbox } from "../pairing/mailbox.js";
 import { createChallengeStore } from "../auth/challenge.js";
@@ -46,6 +48,11 @@ export interface RelayServerOptions {
    * the same instance and invalidate one account. Defaults to a fresh cache.
    */
   readonly trust?: TrustCache;
+  /**
+   * The structured logger (detailed design §2.10). Defaults to one writing JSON
+   * lines at `config.logLevel`; a test injects a collector to inspect them.
+   */
+  readonly log?: RelayLogger;
 }
 
 export interface RelayServer {
@@ -57,6 +64,11 @@ export interface RelayServer {
    * daily timer calls it; tests call it directly instead of waiting a day.
    */
   sweepVaults(): number;
+  /**
+   * Drops audit rows older than `RELAY_AUDIT_RETENTION_DAYS` and reports how many
+   * went. The timer calls it on a schedule; tests call it directly (§2.10).
+   */
+  sweepAudit(): number;
   /** How many requests are being handled right now; shutdown waits for these. */
   pendingRequests(): number;
   /** Idempotent; waits for in-flight requests to finish. */
@@ -89,6 +101,8 @@ function delay(ms: number): Promise<void> {
  */
 export function createRelayServer(options: RelayServerOptions): RelayServer {
   const now = options.now ?? Date.now;
+  // One structured logger per server (detailed design §2.10); a test injects one.
+  const log = options.log ?? createRelayLogger(options.config.logLevel, undefined, now);
   /*
    * The link hub comes first: the pairing mailbox pushes its `pairing.event`
    * frames over the device long connection, so it needs a hub to notify.
@@ -199,9 +213,22 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
   }, VAULT_SWEEP_INTERVAL_MS);
   vaultSweep.unref();
   pairingSweep.unref();
+  /*
+   * Audit retention (§2.10): rows older than `RELAY_AUDIT_RETENTION_DAYS` go on a
+   * schedule, so the trail cannot grow without bound.
+   */
+  const auditSweep = setInterval(() => {
+    try {
+      sweepAuditRetention(options.db.connection, now(), options.config.auditRetentionDays);
+    } catch (error) {
+      log.warn({ event: "audit_sweep_failed", error: String(error) });
+    }
+  }, AUDIT_SWEEP_INTERVAL_MS);
+  auditSweep.unref();
 
   async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const requestId = randomUUID();
+    const startedAt = Date.now();
     // Counted so shutdown can let this request finish instead of cutting it off.
     beginRequest();
     try {
@@ -242,9 +269,17 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
       const result = await match.value(context, services);
       write(response, requestId, result.status, result.body, result.headers);
     } catch (error) {
-      writeFailure(response, requestId, error);
+      writeFailure(response, requestId, error, log);
     } finally {
       endRequest();
+      // Metadata only: no header, no query value and no body (detailed design §2.10).
+      log.request({
+        requestId,
+        method: request.method ?? "GET",
+        path: (request.url ?? "/").split("?")[0] ?? "/",
+        status: response.statusCode,
+        durationMs: Date.now() - startedAt,
+      });
     }
   }
 
@@ -256,6 +291,9 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
     },
     sweepVaults(): number {
       return sweepIsolatedVaults(services);
+    },
+    sweepAudit(): number {
+      return sweepAuditRetention(options.db.connection, now(), options.config.auditRetentionDays);
     },
     pendingRequests(): number {
       return inFlight;
@@ -292,6 +330,7 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
         // is about to close (detailed design §2.10, §2.11).
         await adminSocket.close();
         clearInterval(pairingSweep);
+        clearInterval(auditSweep);
         clearInterval(vaultSweep);
         // No new long connection, and every live one closes with 1001 right now;
         // no route is replayed.
@@ -403,7 +442,7 @@ function write(
  * the detail goes to the log without tokens, passwords or challenge values
  * (there are none in an HTTP request body worth printing).
  */
-function writeFailure(response: ServerResponse, requestId: string, error: unknown): void {
+function writeFailure(response: ServerResponse, requestId: string, error: unknown, log: RelayLogger): void {
   if (response.headersSent) {
     response.end();
     return;
@@ -420,7 +459,7 @@ function writeFailure(response: ServerResponse, requestId: string, error: unknow
     return;
   }
   const detail = error instanceof Error ? `${error.name}: ${error.message}` : "not an Error";
-  console.error(`relay request ${requestId} failed: ${detail}`);
+  log.error({ event: "request_failed", requestId, detail });
   write(response, requestId, 500, { code: "RELAY_INTERNAL", message: "the relay failed to handle the request", requestId });
 }
 

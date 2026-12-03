@@ -1,3 +1,4 @@
+import { recordAudit } from "../audit/events.js";
 import { DeviceSelfPatchSchema, type RelayDevice, type RelayDeviceState } from "@pi-harbor/shared/relay";
 import { revokeDeviceSessions } from "../auth/tokens.js";
 import type { RelayDb } from "../db/relay-db.js";
@@ -131,6 +132,12 @@ function deleteDevice(request: RelayRequest, services: RelayServices): RelayResp
   services.db.tx("immediate", () => {
     revokeDeviceSessions(services.db, { accountId: auth.accountId, deviceId, now: services.now() });
     services.db.connection.prepare("DELETE FROM devices WHERE account_id = ? AND device_id = ?").run(auth.accountId, deviceId);
+    recordAudit(services.db.connection, services.now(), {
+      kind: "device.cleared",
+      outcome: "ok",
+      accountId: auth.accountId,
+      deviceId,
+    });
   });
   return { status: 204 };
 }

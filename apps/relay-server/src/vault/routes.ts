@@ -9,6 +9,7 @@
  */
 import { createHash } from "node:crypto";
 import { type VaultProbe, SIGNING_CONTEXTS, WrapObjectSchema } from "@pi-harbor/shared/relay";
+import { recordAudit } from "../audit/events.js";
 import type { AuthContext } from "../auth/tokens.js";
 import { verifySignature } from "../auth/verify.js";
 import { encodeBase64Url } from "../base64url.js";
@@ -186,9 +187,19 @@ function deleteObject(request: RelayRequest, services: RelayServices): RelayResp
   const auth = requireVaultAccess(services, request);
   const vaultId = requireVaultId(request);
   const path = requireObjectPath(request);
-  services.db.connection
+  const removed = services.db.connection
     .prepare("DELETE FROM vault_objects WHERE account_id = ? AND vault_id = ? AND path = ?")
     .run(auth.accountId, vaultId, path);
+  if (Number(removed.changes) > 0) {
+    // The path is request data; the row records that an object went, not which.
+    recordAudit(services.db.connection, services.now(), {
+      kind: "vault.delete",
+      outcome: "ok",
+      accountId: auth.accountId,
+      deviceId: auth.deviceId,
+      detail: "object",
+    });
+  }
   return { status: 204 };
 }
 
@@ -256,6 +267,13 @@ function deleteVault(request: RelayRequest, services: RelayServices): RelayRespo
     });
   }
   deleteVaultRows(services.db, auth.accountId, vaultId);
+  recordAudit(services.db.connection, services.now(), {
+    kind: "vault.delete",
+    outcome: "ok",
+    accountId: auth.accountId,
+    deviceId: auth.deviceId,
+    detail: "vault",
+  });
   return { status: 204 };
 }
 
@@ -301,9 +319,7 @@ export function sweepIsolatedVaults(services: RelayServices, now = services.now(
       if (keep.has(vaultId)) continue;
       if (Number(candidate.last) > now - GC_IDLE_MS) continue;
       deleteVaultRows(services.db, accountId, vaultId);
-      services.db.connection
-        .prepare("INSERT INTO audit_events (account_id, kind, outcome, created_at) VALUES (?, 'vault.gc', 'ok', ?)")
-        .run(accountId, now);
+      recordAudit(services.db.connection, now, { kind: "vault.gc", outcome: "ok", accountId, detail: "vault" });
       removed += 1;
     }
   }
