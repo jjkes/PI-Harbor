@@ -9591,6 +9591,9 @@ must keep splitting are covered by `markdown-blocks.test.mjs`.
     bubble visible.
   - A normal final report, including one recovered after silent-turn recovery,
     does not cause an unnecessary progress continuation.
+  - An answer whose closing statement is a question, a completion claim, or a
+    hand-off to the user stays terminal even when it mentions a next step
+    earlier in the text, so no thinking appears after the reply.
 - **Specs linked**: `03-runtime/02-agent-runtime.md` §5e/§5e.1/§7,
   `03-runtime/08-error-codes.md` §3.2
 - **Acceptance**: C (chat & stream), F (persistence), H (diagnostics), Quality

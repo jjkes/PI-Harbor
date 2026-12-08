@@ -54,4 +54,56 @@ describe("isProgressOnlyAssistantTurn", () => {
     ).toBe(false);
     expect(isProgressOnlyAssistantTurn(undefined)).toBe(false);
   });
+
+  it("treats a report that mentions the next step in passing as an answer", () => {
+    // A real answer: the next step is something the user does, not work the
+    // model announced it is doing (ADR 0356).
+    expect(
+      isProgressOnlyAssistantTurn({
+        role: "assistant",
+        content: [
+          {
+            type: "text",
+            text: "已改好并跑通全部测试。接下来你可以直接在 app 里验证。",
+          },
+        ],
+      }),
+    ).toBe(false);
+    expect(
+      isProgressOnlyAssistantTurn({
+        role: "assistant",
+        content: [
+          { type: "text", text: "Implemented it. Next you can run the suite." },
+        ],
+      }),
+    ).toBe(false);
+  });
+
+  it("treats a closing question or completion claim as the end of the turn", () => {
+    expect(
+      isProgressOnlyAssistantTurn({
+        role: "assistant",
+        content: [
+          { type: "text", text: "修复完成，472 个测试全绿。需要我把分支合并吗？" },
+        ],
+      }),
+    ).toBe(false);
+    expect(
+      isProgressOnlyAssistantTurn({
+        role: "assistant",
+        content: [
+          { type: "text", text: "已提交并合并到 main，接下来不需要其它操作。" },
+        ],
+      }),
+    ).toBe(false);
+  });
+
+  it("continues a closing statement that announces work still to do", () => {
+    expect(
+      isProgressOnlyAssistantTurn({
+        role: "assistant",
+        content: [{ type: "text", text: "接下来我把判定改成尾句判断。" }],
+      }),
+    ).toBe(true);
+  });
 });

@@ -1137,26 +1137,48 @@ const PROGRESS_FORWARD_INTENT_PATTERNS = [
   /\b(?:about to|going to|will|next|then|still(?: need| have to)?|remaining|left to|working on|writing|reading|updating|implementing|checking|running|creating|fixing|reviewing|proceed(?:ing)?|continu(?:e|ing)|starting|moving on)\b/i,
   /(?:接下来|下一步|还需要|仍需|剩下|正在|将要|继续|开始)/i,
 ];
-const PROGRESS_TERMINAL_LEAD =
-  /^(?:done|all done|complete(?:d)?|finished|implemented|resolved|verified|successful(?:ly)?|the (?:approved )?(?:plan|goal) is complete)\b/i;
+/** A closing statement that claims the work is finished, not in flight. */
+const PROGRESS_TERMINAL_TAIL =
+  /\b(?:done|all done|complete(?:d)?|finished|implemented|resolved|verified|passed|committed|merged|pushed)\b|(?:已完成|已改完|已改好|已修复|已完成全部|已提交|已合并|已推送|已通过|全部通过|跑通|搞定)/i;
+/** The closing statement hands the turn back to the user. */
+const PROGRESS_HANDOFF_TAIL =
+  /\byou (?:can|should|may|need to|might want)\b|(?:你|您)(?:可以|可|需要|要|来|直接|先)/i;
+/** A closing question is an answer, not a stall. */
+const PROGRESS_QUESTION_TAIL = /[?？]\s*$/;
 
 function hasProgressForwardIntent(text: string): boolean {
   return PROGRESS_FORWARD_INTENT_PATTERNS.some((pattern) => pattern.test(text));
 }
 
-/** Clearly forward-looking visible assistant text without a toolCall. */
+/**
+ * The closing statement of the visible text: the last sentence, line, or
+ * paragraph lead. Only it can announce unfinished work; a report may mention a
+ * next step in passing and still be the answer the user asked for.
+ */
+function trailingStatement(text: string): string {
+  const statements = text
+    .split(/(?<=[.!?。！？])\s*|\n+/u)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  return statements.at(-1) ?? text.trim();
+}
+
+/** Clearly forward-looking closing text without a toolCall. */
 export function isProgressOnlyAssistantTurn(message: unknown): boolean {
   if (!isRecord(message) || message.role !== "assistant") return false;
   if (messageRequestsTools(message)) return false;
   const content = isRecord(message) ? message.content : undefined;
   const text = assistantContent(content).text.trim();
-  if (!text || !hasProgressForwardIntent(text)) return false;
-  if (!PROGRESS_TERMINAL_LEAD.test(text)) return true;
-
-  // A report can mention a completed step and still announce the next one.
-  // Only recover a terminal-looking lead when a later clause carries the
-  // forward intent that distinguishes it from a normal final report.
-  return hasProgressForwardIntent(text.replace(PROGRESS_TERMINAL_LEAD, ""));
+  if (!text) return false;
+  const tail = trailingStatement(text);
+  if (!hasProgressForwardIntent(tail)) return false;
+  // A question, a completion claim, or a hand-off ends the turn on purpose
+  // (ADR 0356); only a first-person announcement of work still to do continues
+  // the run automatically.
+  if (PROGRESS_QUESTION_TAIL.test(tail)) return false;
+  if (PROGRESS_TERMINAL_TAIL.test(tail)) return false;
+  if (PROGRESS_HANDOFF_TAIL.test(tail)) return false;
+  return true;
 }
 
 function boundedText(value: string, maxChars: number): string {

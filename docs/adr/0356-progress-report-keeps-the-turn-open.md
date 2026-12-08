@@ -41,7 +41,14 @@ forward-looking action signal and stays terminal either way.
    terminal — there the honest answer is the contract itself. The remaining
    conditions are unchanged: the response succeeded, it was not aborted, it was
    not a silent turn, it requests no tool, no silent-turn recovery already ran
-   in this run, and the visible text carries a forward-looking action signal.
+   in this run, and the **closing statement** of the visible text carries a
+   forward-looking action signal.
+
+   Only the closing sentence decides, because a whole-message match fires on
+   answers that mention a next step in passing. A closing question, a
+   completion claim ("implemented", "已提交", "跑通"), or a hand-off to the
+   user ("you can …", "你可以 …") ends the turn on purpose and is never
+   nudged.
 
 2. **Bounded per stall, re-armed by work.** `PROGRESS_TURN_NUDGE_LIMIT` (3)
    consecutive continuations are allowed. Any settled response that carries a
@@ -78,6 +85,11 @@ forward-looking action signal and stays terminal either way.
 - **Unbounded continuation.** A model that keeps narrating and never calls a
   tool would burn requests forever; the counter is what makes the recovery
   safe to arm everywhere.
+- **Judging the whole message.** Any answer that mentions a next step in passing
+  ("接下来你可以自行验证") then reads as a stall, so the recovery would fire
+  under a finished answer and the model would think again after replying. Only
+  the closing statement decides, and a closing question, completion claim, or
+  hand-off is terminal.
 - **A prompt rule alone.** It is the cheapest half and it ships here, but a
   prompt cannot make a settled message request a tool. The runtime nudge is the
   part that changes the outcome.

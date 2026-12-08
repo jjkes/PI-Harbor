@@ -438,19 +438,16 @@ E2E-SESSION-completion-notice-allows-silence.
 A visible progress update is not a stopping point. The model often puts its
 narration in a text-only assistant message and emits the tool call in a later
 message, so a turn that only reported progress would end mid-task (#43). Every
-Agent turn recovers from it: an ordinary Agent prompt exactly like an approved
 Plan/Goal execution, which runs the same Agent mode. A Plan or Goal negotiation
 turn keeps its current behavior and stays terminal, because there the answer is
 the contract itself. The runtime arms the recovery for a successful,
-non-aborted message with no tool call whose visible text has a clear
-forward-looking action signal such as "Writing the remaining note" or "the next
-step is ...". A normal completion report such as "Implemented the approved
-plan" is terminal and is not nudged.
-
-The recovery is bounded per stall by `PROGRESS_TURN_NUDGE_LIMIT` (3)
-consecutive continuations, and any response that carries a tool call re-arms
-that budget: narration separated by real work gets its own allowance, while a
-model that keeps narrating without calling a tool cannot loop. The progress
+non-aborted message with no tool call whose **closing statement** carries a
+clear forward-looking action signal such as "Writing the remaining note" or
+"the next step is ...". A closing question, a completion claim ("implemented",
+"已提交", "跑通"), or a hand-off to the user ("you can ...", "你可以 ...")
+ends the turn and is never nudged, so an answer that mentions a next step in
+passing stays an answer. A normal completion report such as "Implemented the
+approved plan" is terminal and is not nudged.
 text remains in the current assistant bubble, while its assistant message is
 removed from model context before `continue()` so the provider never receives
 an invalid assistant-to-assistant transcript. The first attempt's
