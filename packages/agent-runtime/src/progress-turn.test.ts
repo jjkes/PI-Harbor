@@ -106,4 +106,36 @@ describe("isProgressOnlyAssistantTurn", () => {
       }),
     ).toBe(true);
   });
+
+  it("ignores a bare next step or forward word with no action of its own", () => {
+    // Only the agent's own announced action counts (ADR 0356); a plan-shaped
+    // closing sentence that names no action of its own is still an answer.
+    expect(
+      isProgressOnlyAssistantTurn({
+        role: "assistant",
+        content: [{ type: "text", text: "The next step is to run the suite." }],
+      }),
+    ).toBe(false);
+    expect(
+      isProgressOnlyAssistantTurn({
+        role: "assistant",
+        content: [{ type: "text", text: "Then the remaining tests pass." }],
+      }),
+    ).toBe(false);
+    expect(
+      isProgressOnlyAssistantTurn({
+        role: "assistant",
+        content: [{ type: "text", text: "接下来需要你确认识别结果。" }],
+      }),
+    ).toBe(false);
+  });
+
+  it("continues a first-person Chinese announcement", () => {
+    expect(
+      isProgressOnlyAssistantTurn({
+        role: "assistant",
+        content: [{ type: "text", text: "我正在改判定，先跑一遍单测。" }],
+      }),
+    ).toBe(true);
+  });
 });

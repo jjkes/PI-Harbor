@@ -438,19 +438,26 @@ E2E-SESSION-completion-notice-allows-silence.
 A visible progress update is not a stopping point. The model often puts its
 narration in a text-only assistant message and emits the tool call in a later
 message, so a turn that only reported progress would end mid-task (#43). Every
+Agent turn recovers from it: an ordinary Agent prompt exactly like an approved
 Plan/Goal execution, which runs the same Agent mode. A Plan or Goal negotiation
 turn keeps its current behavior and stays terminal, because there the answer is
-the contract itself. The runtime arms the recovery for a successful,
-non-aborted message with no tool call whose **closing statement** carries a
-clear forward-looking action signal such as "Writing the remaining note" or
-"the next step is ...". A closing question, a completion claim ("implemented",
-"已提交", "跑通"), or a hand-off to the user ("you can ...", "你可以 ...")
-ends the turn and is never nudged, so an answer that mentions a next step in
-passing stays an answer. A normal completion report such as "Implemented the
-approved plan" is terminal and is not nudged.
-text remains in the current assistant bubble, while its assistant message is
-removed from model context before `continue()` so the provider never receives
-an invalid assistant-to-assistant transcript. The first attempt's
+the contract itself.
+
+The runtime arms the recovery for a successful, non-aborted message with no tool
+call whose **closing statement** names the agent's own pending action: a
+first-person future or progressive ("I am writing the remaining note"), an
+action gerund that opens the clause ("Updating the store."), or a Chinese
+self-announcement ("接下来我把判定改成尾句判断。"). Only that closing sentence
+decides, and a closing question, a completion claim ("implemented", "已提交",
+"跑通"), or a hand-off to the user ("you can ...", "你可以 ...", "需要你确认")
+ends the turn and is never nudged. A bare "next", "接下来" or "will" earlier in
+an answer is an ordinary word, so a report that mentions a next step in passing
+stays an answer, and a normal completion report such as "Implemented the
+approved plan" is terminal.
+
+The progress text remains in the current assistant bubble, while its assistant
+message is removed from model context before `continue()` so the provider never
+receives an invalid assistant-to-assistant transcript. The first attempt's
 `agent_start`, `turn_start`, `turn_end`, and `agent_end` are suppressed; the
 continuation reuses the same bubble id and emits the single terminal lifecycle.
 The progress nudge is attached to the system prompt for that continuation and

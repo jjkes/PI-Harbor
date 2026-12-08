@@ -41,14 +41,17 @@ forward-looking action signal and stays terminal either way.
    terminal — there the honest answer is the contract itself. The remaining
    conditions are unchanged: the response succeeded, it was not aborted, it was
    not a silent turn, it requests no tool, no silent-turn recovery already ran
-   in this run, and the **closing statement** of the visible text carries a
-   forward-looking action signal.
+   in this run, and the **closing statement** of the visible text names the
+   agent's own pending action.
 
-   Only the closing sentence decides, because a whole-message match fires on
-   answers that mention a next step in passing. A closing question, a
-   completion claim ("implemented", "已提交", "跑通"), or a hand-off to the
-   user ("you can …", "你可以 …") ends the turn on purpose and is never
-   nudged.
+   Only the closing sentence decides, and only these shapes count as an
+   announcement: a first-person future or progressive ("I am writing the
+   remaining note"), an action gerund that opens the clause ("Updating the
+   store."), or a Chinese self-announcement ("接下来我把判定改成尾句判断。").
+   A bare "next", "接下来", "will" or "正在" inside an answer is an ordinary
+   word, and a closing question, a completion claim ("implemented", "已提交",
+   "跑通"), or a hand-off to the user ("you can …", "你可以 …", "需要你确认")
+   ends the turn on purpose and is never nudged.
 
 2. **Bounded per stall, re-armed by work.** `PROGRESS_TURN_NUDGE_LIMIT` (3)
    consecutive continuations are allowed. Any settled response that carries a

@@ -1133,21 +1133,30 @@ function messageRequestsTools(message: unknown): boolean {
   );
 }
 
-const PROGRESS_FORWARD_INTENT_PATTERNS = [
-  /\b(?:about to|going to|will|next|then|still(?: need| have to)?|remaining|left to|working on|writing|reading|updating|implementing|checking|running|creating|fixing|reviewing|proceed(?:ing)?|continu(?:e|ing)|starting|moving on)\b/i,
-  /(?:接下来|下一步|还需要|仍需|剩下|正在|将要|继续|开始)/i,
+/**
+ * Announcements of work still in flight (ADR 0356). A clause qualifies only
+ * when it names the agent's own action: a first-person future or progressive,
+ * an action gerund that opens the clause, or a Chinese self-announcement. A
+ * bare "next", "接下来", "will" or "正在" inside an answer is an ordinary word,
+ * not evidence of unfinished work.
+ */
+const PROGRESS_FORWARD_TAIL_PATTERNS = [
+  /\bI(?:'ll|’ll| will| am|'m|’m| need to| still need to| am going to)\b/i,
+  /^(?:now\s+)?(?:writing|reading|updating|implementing|checking|running|creating|fixing|reviewing|starting|continuing|editing|testing|building|refactoring|merging|pushing|committing|installing)\b/i,
+  /^(?:接下来|下一步|下面|先|然后)/,
+  /我(?:会|将|先|再|接着|这就|正在|需要)/,
 ];
 /** A closing statement that claims the work is finished, not in flight. */
 const PROGRESS_TERMINAL_TAIL =
   /\b(?:done|all done|complete(?:d)?|finished|implemented|resolved|verified|passed|committed|merged|pushed)\b|(?:已完成|已改完|已改好|已修复|已完成全部|已提交|已合并|已推送|已通过|全部通过|跑通|搞定)/i;
 /** The closing statement hands the turn back to the user. */
 const PROGRESS_HANDOFF_TAIL =
-  /\byou (?:can|should|may|need to|might want)\b|(?:你|您)(?:可以|可|需要|要|来|直接|先)/i;
+  /\byou (?:can|should|may|need to|might want)\b|(?:你|您)(?:可以|可|需要|要|来|直接|先)|(?:需要|请|交给|由)(?:你|您)/i;
 /** A closing question is an answer, not a stall. */
 const PROGRESS_QUESTION_TAIL = /[?？]\s*$/;
 
-function hasProgressForwardIntent(text: string): boolean {
-  return PROGRESS_FORWARD_INTENT_PATTERNS.some((pattern) => pattern.test(text));
+function hasProgressForwardIntent(tail: string): boolean {
+  return PROGRESS_FORWARD_TAIL_PATTERNS.some((pattern) => pattern.test(tail));
 }
 
 /**
