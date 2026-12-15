@@ -1,4 +1,3 @@
-import { type KeyObject, sign } from "node:crypto";
 import {
   type LedgerEntry,
   SIGNING_CONTENT_SCHEMAS,
@@ -7,6 +6,7 @@ import {
   type UnsignedLedgerEntry,
 } from "@pi-harbor/shared/relay";
 import * as Value from "typebox/value";
+import type { CryptoProvider } from "./crypto.js";
 import { verifyStrict } from "./ed25519-strict.js";
 import { decodeBase64Url, encodeBase64Url } from "./encoding.js";
 import { canonicalJson, type JcsValue } from "./jcs.js";
@@ -44,12 +44,18 @@ export function signingBytes<C extends SigningContext>(context: C, content: Sign
   return framed(context, content);
 }
 
-/** Sign `content` for `context` with an Ed25519 private key. The signature is base64url. */
-export function signContent<C extends SigningContext>(key: KeyObject, context: C, content: SigningContent<C>): string {
-  if (key.type !== "private" || key.asymmetricKeyType !== "ed25519") {
-    throw new TypeError("signing needs an Ed25519 private key");
-  }
-  return encodeBase64Url(sign(null, signingBytes(context, content), key));
+/**
+ * Sign `content` for `context` with a raw Ed25519 seed. The signature is
+ * base64url. The seed and the provider both come from the caller, so this
+ * module never touches a platform key store (detailed design §3.3).
+ */
+export function signContent<C extends SigningContext>(
+  crypto: CryptoProvider,
+  seed: Uint8Array,
+  context: C,
+  content: SigningContent<C>,
+): string {
+  return encodeBase64Url(crypto.ed25519Sign(seed, signingBytes(context, content)));
 }
 
 /**
@@ -57,7 +63,13 @@ export function signContent<C extends SigningContext>(key: KeyObject, context: C
  * Ed25519 public key. Content that is not the context's structure cannot
  * carry a valid signature, so it is `false` rather than an exception.
  */
-export function verifyContent(context: SigningContext, content: unknown, pub: Uint8Array, sig: string): boolean {
+export function verifyContent(
+  crypto: CryptoProvider,
+  context: SigningContext,
+  content: unknown,
+  pub: Uint8Array,
+  sig: string,
+): boolean {
   const schema = contentSchemaOf(context);
   if (schema === undefined || !Value.Check(schema, content)) return false;
   const signature = decodeBase64Url(sig, SIGNATURE_BYTES);
@@ -70,7 +82,7 @@ export function verifyContent(context: SigningContext, content: unknown, pub: Ui
     if (error instanceof TypeError) return false;
     throw error;
   }
-  return verifyStrict(pub, bytes, signature);
+  return verifyStrict(pub, bytes, signature, crypto);
 }
 
 /** What `sig` and `cosig` cover: the entry without them (appendix D). */

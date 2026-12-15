@@ -6,7 +6,7 @@ import {
   rawPublicKey,
   x25519PrivateKeyFromRaw,
   x25519PublicKeyFromRaw,
-} from "./keys.js";
+} from "./node-keys.js";
 
 describe("raw key DER conversion", () => {
   it("round-trips Ed25519 private and public keys", () => {

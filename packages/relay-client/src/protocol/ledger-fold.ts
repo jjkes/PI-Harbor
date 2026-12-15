@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import {
   type DeviceDescriptor,
   LEDGER_ENTRY_MAX_BYTES,
@@ -9,9 +8,9 @@ import {
   SIGNING_CONTEXTS,
 } from "@pi-harbor/shared/relay";
 import * as Value from "typebox/value";
+import type { CryptoProvider } from "./crypto.js";
 import { decodeBase64Url, encodeBase64Url } from "./encoding.js";
 import { deviceIdFromSignPub } from "./ids.js";
-import { nodeCrypto } from "./node-crypto.js";
 import { canonicalJson } from "./jcs.js";
 import { unsignedEntry, verifyContent } from "./signing.js";
 
@@ -52,6 +51,8 @@ export interface TrustState {
 }
 
 export interface FoldOptions {
+  /** The platform's crypto port. The core never imports a crypto library (§3.3). */
+  readonly crypto: CryptoProvider;
   readonly pinnedGenesisHash?: string;
   readonly selfDeviceId?: string;
   /** Entry hashes this device actually signed, recorded before appending. */
@@ -97,9 +98,11 @@ export type FoldResult =
 /** The recovery-key waiting period, counted from the relay's append time. */
 export const RECOVERY_PENDING_MS = 72 * 60 * 60 * 1000;
 
+const UTF8 = new TextEncoder();
+
 /** `SHA-256(JCS(the complete entry, including sig and cosig))`, base64url. */
-export function entryHash(entry: LedgerEntry): string {
-  return encodeBase64Url(createHash("sha256").update(canonicalJson(entry), "utf8").digest());
+export function entryHash(entry: LedgerEntry, crypto: CryptoProvider): string {
+  return encodeBase64Url(crypto.sha256(UTF8.encode(canonicalJson(entry))));
 }
 
 /**
@@ -134,7 +137,7 @@ export function recoveryAt(state: TrustState, at: string): RecoveryDescriptor | 
 }
 
 /** Fold a whole ledger. Any failure is returned; the chain is never repaired. */
-export function foldLedger(records: readonly LedgerRecord[], opts: FoldOptions = {}): FoldResult {
+export function foldLedger(records: readonly LedgerRecord[], opts: FoldOptions): FoldResult {
   let state: TrustState | null = null;
   for (const record of records) {
     const result = applyRecord(state, record, opts);
@@ -148,8 +151,8 @@ export function foldLedger(records: readonly LedgerRecord[], opts: FoldOptions =
  * Apply one record. `state` is null only while applying the genesis entry.
  * The input state is not mutated, including when validation fails.
  */
-export function applyRecord(state: TrustState | null, record: LedgerRecord, opts: FoldOptions = {}): FoldResult {
-  const prepared = prepare(record);
+export function applyRecord(state: TrustState | null, record: LedgerRecord, opts: FoldOptions): FoldResult {
+  const prepared = prepare(record, opts.crypto);
   if (typeof prepared === "string") return failure(recordSeq(record), prepared);
   const { entry, hash, content } = prepared;
 
@@ -163,13 +166,13 @@ export function applyRecord(state: TrustState | null, record: LedgerRecord, opts
 
   const signer = resolveSigner(state, entry.signer, record.relayAppendedAt);
   if (typeof signer === "string") return failure(entry.seq, signer);
-  if (!verifyContent(SIGNING_CONTEXTS.ledger, content, signer.publicKey, entry.sig)) {
+  if (!verifyContent(opts.crypto, SIGNING_CONTEXTS.ledger, content, signer.publicKey, entry.sig)) {
     return failure(entry.seq, "invalid_signature");
   }
   const selfFailure = checkOwnSignature(entry, hash, opts);
   if (selfFailure) return selfFailure;
 
-  const permissionFailure = checkPermissions(state, entry, signer, record.relayAppendedAt);
+  const permissionFailure = checkPermissions(state, entry, signer, record.relayAppendedAt, opts.crypto);
   if (permissionFailure) return permissionFailure;
 
   const next = cloneState(state);
@@ -290,6 +293,7 @@ function checkPermissions(
   entry: Exclude<LedgerEntry, { kind: "genesis" }>,
   signer: ResolvedSigner,
   relayAppendedAt: string,
+  crypto: CryptoProvider,
 ): FoldResult | null {
   switch (entry.kind) {
     case "device.add": {
@@ -298,7 +302,7 @@ function checkPermissions(
         return failure(entry.seq, "signer_not_allowed");
       }
       if (state.everSeen.has(body.device.deviceId)) return failure(entry.seq, "device_already_seen");
-      if (!matchesDeviceId(body.device)) return failure(entry.seq, "device_id_mismatch");
+      if (!matchesDeviceId(body.device, crypto)) return failure(entry.seq, "device_id_mismatch");
       if (body.vaultAccess && body.device.wrapPub === null) {
         return failure(entry.seq, "invalid_record");
       }
@@ -358,7 +362,7 @@ function checkPermissions(
       const newCosig = entry.cosig?.recoveryNew;
       if (!newCosig) return failure(entry.seq, "missing_recovery_new_cosignature");
       const newPub = decodeBase64Url(body.recovery.signPub, 32);
-      if (!newPub || !verifyContent(SIGNING_CONTEXTS.ledgerCosign, unsigned, newPub, newCosig)) {
+      if (!newPub || !verifyContent(crypto, SIGNING_CONTEXTS.ledgerCosign, unsigned, newPub, newCosig)) {
         return failure(entry.seq, "invalid_recovery_new_cosignature");
       }
       const active = recoveryAt(state, relayAppendedAt);
@@ -366,7 +370,7 @@ function checkPermissions(
       const oldCosig = entry.cosig?.recoveryOld;
       if (!oldCosig) return failure(entry.seq, "missing_recovery_old_cosignature");
       const oldPub = decodeBase64Url(active.signPub, 32);
-      if (!oldPub || !verifyContent(SIGNING_CONTEXTS.ledgerCosign, unsigned, oldPub, oldCosig)) {
+      if (!oldPub || !verifyContent(crypto, SIGNING_CONTEXTS.ledgerCosign, unsigned, oldPub, oldCosig)) {
         return failure(entry.seq, "invalid_recovery_old_cosignature");
       }
       return null;
@@ -384,20 +388,20 @@ function applyGenesis(
     return failure(entry.seq, "genesis_required");
   }
   if (entry.signer !== entry.body.device.deviceId) return failure(entry.seq, "genesis_signer_mismatch");
-  if (!matchesDeviceId(entry.body.device)) return failure(entry.seq, "device_id_mismatch");
+  if (!matchesDeviceId(entry.body.device, opts.crypto)) return failure(entry.seq, "device_id_mismatch");
   if (entry.body.device.wrapPub === null) return failure(entry.seq, "invalid_record");
   if (opts.pinnedGenesisHash !== undefined && opts.pinnedGenesisHash !== hash) {
     return failure(entry.seq, "genesis_mismatch");
   }
   const publicKey = decodeBase64Url(entry.body.device.signPub, 32);
-  if (!publicKey || !verifyContent(SIGNING_CONTEXTS.ledger, content, publicKey, entry.sig)) {
+  if (!publicKey || !verifyContent(opts.crypto, SIGNING_CONTEXTS.ledger, content, publicKey, entry.sig)) {
     return failure(entry.seq, "invalid_signature");
   }
   if (entry.body.recovery) {
     const cosig = entry.cosig?.recoveryNew;
     if (!cosig) return failure(entry.seq, "missing_recovery_new_cosignature");
     const recoveryPub = decodeBase64Url(entry.body.recovery.signPub, 32);
-    if (!recoveryPub || !verifyContent(SIGNING_CONTEXTS.ledgerCosign, content, recoveryPub, cosig)) {
+    if (!recoveryPub || !verifyContent(opts.crypto, SIGNING_CONTEXTS.ledgerCosign, content, recoveryPub, cosig)) {
       return failure(entry.seq, "invalid_recovery_new_cosignature");
     }
   }
@@ -425,21 +429,25 @@ function applyGenesis(
   };
 }
 
-function prepare(record: unknown): { entry: LedgerEntry; hash: string; content: ReturnType<typeof unsignedEntry> } | FoldFailureReason {
+function prepare(
+  record: unknown,
+  crypto: CryptoProvider,
+): { entry: LedgerEntry; hash: string; content: ReturnType<typeof unsignedEntry> } | FoldFailureReason {
   if (!Value.Check(LedgerRecordSchema, record)) return "invalid_record";
   try {
     const json = canonicalJson(record.entry);
-    if (new TextEncoder().encode(json).length > LEDGER_ENTRY_MAX_BYTES) return "entry_too_large";
-    return { entry: record.entry, hash: encodeBase64Url(createHash("sha256").update(json, "utf8").digest()), content: unsignedEntry(record.entry) };
+    const bytes = UTF8.encode(json);
+    if (bytes.length > LEDGER_ENTRY_MAX_BYTES) return "entry_too_large";
+    return { entry: record.entry, hash: encodeBase64Url(crypto.sha256(bytes)), content: unsignedEntry(record.entry) };
   } catch (error) {
     if (error instanceof TypeError) return "invalid_record";
     throw error;
   }
 }
 
-function matchesDeviceId(device: DeviceDescriptor): boolean {
+function matchesDeviceId(device: DeviceDescriptor, crypto: CryptoProvider): boolean {
   const publicKey = decodeBase64Url(device.signPub, 32);
-  return publicKey !== null && deviceIdFromSignPub(publicKey, nodeCrypto) === device.deviceId;
+  return publicKey !== null && deviceIdFromSignPub(publicKey, crypto) === device.deviceId;
 }
 
 function checkOwnSignature(entry: LedgerEntry, hash: string, opts: FoldOptions): FoldResult | null {

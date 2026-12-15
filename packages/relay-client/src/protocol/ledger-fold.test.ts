@@ -13,14 +13,30 @@ import {
   timePlus,
 } from "../../test/ledger-fixtures.js";
 import {
-  applyRecord,
-  entryHash,
+  applyRecord as applyRecordWithCrypto,
+  entryHash as entryHashWithCrypto,
+  type FoldOptions,
   type FoldResult,
-  foldLedger,
+  foldLedger as foldLedgerWithCrypto,
   RECOVERY_PENDING_MS,
   recoveryAt,
   type TrustState,
 } from "./ledger-fold.js";
+import { nodeCrypto } from "./node-crypto.js";
+
+/*
+ * The core now takes the platform's crypto port explicitly (detailed design
+ * §3.3). These wrappers keep the cases below about ledger rules rather than
+ * about passing `nodeCrypto` at every call.
+ */
+const foldLedger = (records: readonly LedgerRecord[], opts: Omit<FoldOptions, "crypto"> = {}): FoldResult =>
+  foldLedgerWithCrypto(records, { ...opts, crypto: nodeCrypto });
+const applyRecord = (
+  state: TrustState | null,
+  next: LedgerRecord,
+  opts: Omit<FoldOptions, "crypto"> = {},
+): FoldResult => applyRecordWithCrypto(state, next, { ...opts, crypto: nodeCrypto });
+const entryHash = (entry: Parameters<typeof entryHashWithCrypto>[0]): string => entryHashWithCrypto(entry, nodeCrypto);
 
 const PAIRING_ID = "AAAAAAAAAAA";
 
@@ -234,7 +250,7 @@ describe("recovery keys", () => {
     const add = nextEntry(state, asRecovery(r), "device.add", { device: b.descriptor, vaultAccess: true, via: "recovery" });
     expect(ok(applyRecord(state, record(add))).devices.has(b.deviceId)).toBe(true);
 
-    const missing = genesis(a, { key: r.key, descriptor: r.descriptor });
+    const missing = genesis(a, { seed: r.seed, descriptor: r.descriptor });
     const withoutCosig = { ...missing, cosig: undefined };
     expect(reason(applyRecord(null, record(withoutCosig)))).toBe("missing_recovery_new_cosignature");
     const wrong = genesis(a, recovery(93));

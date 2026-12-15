@@ -9,16 +9,11 @@ import {
   randomBytes as nodeRandomBytes,
   sign as nodeSign,
   timingSafeEqual,
+  verify as nodeVerify,
 } from "node:crypto";
 
 import type { CryptoProvider } from "./crypto.js";
-import { verifyStrict } from "./ed25519-strict.js";
-import {
-  ed25519PrivateKeyFromRaw,
-  rawPublicKey,
-  x25519PrivateKeyFromRaw,
-  x25519PublicKeyFromRaw,
-} from "./keys.js";
+import { ed25519PrivateKeyFromRaw, ed25519PublicKeyFromRaw, rawPublicKey, x25519PrivateKeyFromRaw, x25519PublicKeyFromRaw } from "./node-keys.js";
 
 const AES_TAG_BYTES = 16;
 
@@ -60,7 +55,15 @@ export const nodeCrypto: CryptoProvider = {
   },
 
   ed25519Verify(publicKey, message, signature) {
-    return verifyStrict(publicKey, message, signature);
+    // The native check only. `verifyStrict` in the protocol core adds the
+    // canonical-encoding and small-order checks on top of it, so both platform
+    // implementations reach the same verdict (T-MC-09).
+    try {
+      return nodeVerify(null, message, ed25519PublicKeyFromRaw(publicKey), signature);
+    } catch {
+      // A canonical encoding that is not a curve point has no valid signature.
+      return false;
+    }
   },
 
   x25519PublicKey(privateKey) {

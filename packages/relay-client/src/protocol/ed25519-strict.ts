@@ -1,5 +1,4 @@
-import { verify } from "node:crypto";
-import { ed25519PublicKeyFromRaw } from "./keys.js";
+import type { CryptoProvider } from "./crypto.js";
 
 const P = 2n ** 255n - 19n;
 /** Order of the prime-order subgroup. */
@@ -32,19 +31,21 @@ const SMALL_ORDER = new Set([
  * 2. `S < L`;
  * 3. canonical `A` and `R`: `y < p`, and no set sign bit when `x = 0`;
  * 4. neither `A` nor `R` among the small-order points.
+ *
+ * Step 5 is the provider's native verification. The checks above run here, in
+ * the platform-neutral core, so the Node and noble implementations end up with
+ * the same verdict for non-canonical encodings and small-order points instead
+ * of relying on a library's defaults (T-MC-09).
  */
-export function verifyStrict(pub: Uint8Array, msg: Uint8Array, sig: Uint8Array): boolean {
+export function verifyStrict(pub: Uint8Array, msg: Uint8Array, sig: Uint8Array, crypto: CryptoProvider): boolean {
   if (pub.length !== 32 || sig.length !== 64) return false;
   const r = sig.subarray(0, 32);
   if (littleEndian(sig.subarray(32)) >= L) return false;
   if (!isCanonicalPoint(pub) || !isCanonicalPoint(r)) return false;
   if (SMALL_ORDER.has(toHex(pub)) || SMALL_ORDER.has(toHex(r))) return false;
-  try {
-    return verify(null, msg, ed25519PublicKeyFromRaw(pub), sig);
-  } catch {
-    // A key that is canonical but not a curve point has no valid signature.
-    return false;
-  }
+  // A canonical encoding that is not a curve point has no valid signature; the
+  // provider reports that as `false` instead of throwing.
+  return crypto.ed25519Verify(pub, msg, sig);
 }
 
 function isCanonicalPoint(encoding: Uint8Array): boolean {
