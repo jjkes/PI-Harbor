@@ -13,6 +13,7 @@ apps/desktop/build/icon.iconset/
 target/
 *.tsbuildinfo
 apps/desktop/out/
+apps/desktop/out-login-check/
 apps/desktop/dist-electron/
 apps/desktop/release/
 # Test-run scratch output (storage and launch-path suites)
