@@ -103,15 +103,21 @@ export function summary(id: string, permissionMode: SessionSummary["permissionMo
   };
 }
 
-export function buildHost(limits: Partial<import("@pi-harbor/shared").RacpLimits> = {}): { host: AgentHost; runtime: FakeRuntime; sessions: Map<string, SessionSummary>; approvals: { tool: Array<{ requestId: string; decision: string }> } } {
+export function buildHost(limits: Partial<import("@pi-harbor/shared").RacpLimits> = {}): { host: AgentHost; runtime: FakeRuntime; sessions: Map<string, SessionSummary>; approvals: { tool: Array<{ requestId: string; decision: string }> }; foundMessages: Map<string, string> } {
   const runtime = new FakeRuntime();
   const sessions = new Map<string, SessionSummary>([["s1", summary("s1")]]);
+  /** `sessionId:messageId` → turn id of a persisted user row (session/findMessage). */
+  const foundMessages = new Map<string, string>();
   const sessionPort: SessionPort = {
     async get(sessionId) {
       return sessions.get(sessionId) ?? null;
     },
     async history() {
       return { items: [], hasMore: false };
+    },
+    async findMessage(sessionId, userMessageId) {
+      const turnId = foundMessages.get(`${sessionId}:${userMessageId}`);
+      return turnId ? { found: true, turnId } : { found: false };
     },
   };
   const approvals = { tool: [] as Array<{ requestId: string; decision: string }> };
@@ -125,7 +131,7 @@ export function buildHost(limits: Partial<import("@pi-harbor/shared").RacpLimits
     },
   };
   const host = new AgentHost({ runtime, sessions: sessionPort, approvals: approvalPort, limits: { replayWindowEvents: 50, ...limits } });
-  return { host, runtime, sessions, approvals };
+  return { host, runtime, sessions, approvals, foundMessages };
 }
 
 export function fakeOperations(sessions: Map<string, SessionSummary>): RacpHostOperations {

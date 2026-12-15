@@ -4,13 +4,16 @@ import {
   RACP_INITIALIZED_NOTIFICATION,
   RACP_PROTOCOL_VERSION,
   RACP_SUBSCRIPTION_CLOSED_NOTIFICATION,
+  RacpQueueResumeResultSchema,
   isDurableEventKind,
   type RacpCursor,
   type RacpEventEnvelope,
   type RacpInitializeParams,
   type RacpInitializeResult,
+  type RacpQueueResumeResult,
   type RacpRemoteError,
 } from "@pi-harbor/shared";
+import * as Value from "typebox/value";
 
 import {
   encodeFrame,
@@ -43,6 +46,10 @@ export type SubscriptionClosedNotice = {
 };
 
 export type RacpClientOptions = {
+  /** Explicit opt-in to the restricted account-device control profile. */
+  relayControl?: boolean;
+  /** Offer answers to pending account requests, separately from turn controls. */
+  relayDecisions?: boolean;
   transport: ClientTransportFactory;
   client: { name: string; version: string };
   /** Answer a server-initiated request (`approval/request`, `input/request`, `tool/execute`). */
@@ -147,6 +154,17 @@ export class RacpClient {
     return this.send<T>(transport, method, params, timeoutMs);
   }
 
+  async resumeQueue(sessionId: string): Promise<RacpQueueResumeResult> {
+    if (this.stateValue === "connected" && this.initialized?.capabilities.queueResume !== true) {
+      throw new RacpError("CAPABILITY_UNAVAILABLE", "queue resume is not offered by this Host");
+    }
+    const result = await this.request("queue/resume", { sessionId });
+    if (!Value.Check(RacpQueueResumeResultSchema, result)) {
+      throw new RacpError("PROTOCOL_MISMATCH", "invalid queue/resume result");
+    }
+    return result;
+  }
+
   private send<T>(transport: ClientTransport, method: string, params: unknown, timeoutMs?: number): Promise<T> {
     this.counter += 1;
     const id = `c${this.counter}`;
@@ -185,7 +203,12 @@ export class RacpClient {
       protocolVersion: RACP_PROTOCOL_VERSION,
       client: this.options.client,
       bindings: ["RACP-WS"],
-      capabilities: { eventReplay: true, approvals: true, inputRequests: true, turnQueue: true, hostEvents: true, history: true, terminal: true },
+      capabilities: {
+        eventReplay: true, approvals: true, inputRequests: true, turnQueue: true, queueResume: true,
+        hostEvents: true, history: true, terminal: true,
+        ...(this.options.relayControl === true ? { relayText: true, relayStop: true } : {}),
+        ...(this.options.relayDecisions === true ? { relayApprovals: true, relayInputs: true } : {}),
+      },
     };
     try {
       const result = await this.send<RacpInitializeResult>(transport, "connection/initialize", params);

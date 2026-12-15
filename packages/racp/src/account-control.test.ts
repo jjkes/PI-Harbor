@@ -1,0 +1,360 @@
+import { AgentHost } from "@pi-harbor/agent-host";
+import { RACP_OPERATIONS, type RacpInitializeParams, type RacpTurn } from "@pi-harbor/shared";
+import { describe, expect, it } from "vitest";
+
+import { RacpClient, RacpServer } from "./index.js";
+import { fakeOperations, FakeRuntime, MemoryLink, summary } from "./test-harness.js";
+
+const start = { sessionId: "s1", input: { text: "hello", messageId: "msg" }, context: { requestId: "req", idempotencyKey: "key" } };
+const forbidden = { code: "FORBIDDEN" };
+
+async function connect(options: {
+  authorize?: (subject: string) => boolean;
+  subject?: string;
+  relayControl?: boolean;
+  relayDecisions?: boolean;
+  authorizeDecisions?: (subject: string) => boolean;
+  now?: () => number;
+  offer?: RacpInitializeParams["capabilities"];
+} = {}) {
+  const runtime = new FakeRuntime();
+  const sessions = new Map(["s1", "s2", "native-pi:x", "remote:x"].map(id => [id, summary(id)]));
+  const operations = fakeOperations(sessions);
+  const decisions: unknown[] = [];
+  const agentHost = new AgentHost({
+    runtime,
+    sessions: { get: async id => sessions.get(id) ?? null, history: async () => ({ items: [], hasMore: false }) },
+    approvals: {
+      async resolveTool(requestId, decision) { decisions.push({ requestId, decision }); },
+      async resolveContract(input) { decisions.push(input); },
+      async listPendingTools() { return []; },
+    },
+    relayScopeForPrincipal: () => "ledger-and-host",
+  });
+  const server = new RacpServer({
+    agentHost, operations, hostId: "desktop", serverVersion: "1", log: () => undefined,
+    authorizeRelayControl: options.authorize,
+    authorizeRelayDecisions: options.authorizeDecisions, now: options.now,
+  });
+  const link = new MemoryLink();
+  const connection = server.accept({
+    kind: "account-device", accountId: "account", deviceId: "phone", routeId: "route",
+    principal: { subject: options.subject ?? "relay:account:phone", roles: ["owner"], pairedDevice: true, approverOverride: true },
+  }, link.serverSide());
+  if (!connection) throw new Error("connection refused");
+  const transport = link.clientSide();
+  const client = new RacpClient({
+    transport: async () => ({ ...transport, send(frame) {
+      const message = JSON.parse(frame);
+      if (message.method === "connection/initialize" && options.offer) message.params.capabilities = options.offer;
+      transport.send(JSON.stringify(message));
+    } }),
+    client: { name: "controller", version: "1" }, relayControl: options.relayControl,
+    relayDecisions: options.relayDecisions,
+  });
+  await client.connect();
+  return { client, connection, operations, runtime, agentHost, decisions, offer: JSON.parse(link.toServer[0]!).params.capabilities };
+}
+
+const control = { relayControl: true, authorize: (subject: string) => subject === "relay:account:phone" };
+
+describe("account-device control", () => {
+  it("requires explicit opt-in, matching authenticated IDs and current Host consent", async () => {
+    for (const options of [
+      { authorize: control.authorize }, { ...control, relayControl: false }, { relayControl: true },
+      { ...control, authorize: () => false },
+      { ...control, authorize: () => { throw new Error("grant unavailable"); } },
+      ...["relay:other:phone", "relay:account:other", "relay:account:phone:extra"].map(subject => ({
+        subject, relayControl: true, authorize: () => true,
+      })),
+    ]) {
+      const { client, offer } = await connect(options);
+      try {
+        if (!options.relayControl) {
+          expect(offer).not.toHaveProperty("relayText");
+          expect(offer).not.toHaveProperty("relayStop");
+        }
+        expect(client.initialized?.principal.roles).toEqual(["viewer"]);
+        expect(client.initialized?.capabilities).toMatchObject({ turnQueue: false, queueResume: false });
+        await expect(client.request("turn/start", start)).rejects.toMatchObject(forbidden);
+      } finally { await client.close(); }
+    }
+  });
+
+  it("starts once, queues text and stops only the active turn of the visible session", async () => {
+    const { client, connection, runtime, agentHost, offer } = await connect(control);
+    try {
+      expect(offer).toMatchObject({ relayText: true, relayStop: true });
+      expect(connection.principal).toMatchObject({ kind: "account-device", roles: ["controller", "viewer"], pairedDevice: false });
+      expect(connection.principal.approverOverride).toBeUndefined();
+      expect(client.initialized?.capabilities).toMatchObject({
+        relayText: true, relayStop: true, turnQueue: true, queueResume: true, serverRequests: false, approvals: false,
+      });
+      await expect(client.request("session/attach", { sessionId: "s1" })).resolves.toMatchObject({ role: "viewer" });
+      const { turn } = await client.request<{ turn: RacpTurn }>("turn/start", start);
+      await expect(client.request("turn/start", start)).resolves.toMatchObject({ turn: { id: turn.id } });
+      expect(runtime.prompts).toMatchObject([{ content: "hello", userMessageId: "msg", effectivePermissionMode: "ask" }]);
+      const queued = await client.request<{ turn: RacpTurn }>("turn/start", {
+        sessionId: "s1", context: { requestId: "r2" }, idempotencyKey: "q", admission: "queue", input: { text: "next" },
+      });
+      await expect(client.resumeQueue("s1")).resolves.toEqual({ released: false, queued: 1 });
+      await expect(client.request("turn/stop", { turnId: turn.id })).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+      for (const params of [{ sessionId: "s2", turnId: turn.id }, { sessionId: "s1", turnId: queued.turn.id }]) {
+        await expect(client.request("turn/stop", params)).rejects.toMatchObject(forbidden);
+      }
+      expect(agentHost.getTurn(queued.turn.id).status).toBe("queued");
+      await client.request("turn/stop", { sessionId: "s1", turnId: turn.id });
+      expect(runtime.stops).toEqual(["s1"]);
+    } finally { await client.close(); }
+  });
+
+  it("negotiates text, stop and queue capabilities separately", async () => {
+    for (const offer of [{ relayText: true }, { relayStop: true, turnQueue: true }, { turnQueue: true, queueResume: true }]) {
+      const { client } = await connect({ ...control, offer });
+      try {
+        expect(client.initialized?.capabilities).toMatchObject({ turnQueue: false, queueResume: false });
+        await expect(client.request("turn/start", { ...start, admission: "queue" })).rejects.toMatchObject(forbidden);
+        await expect(client.request("queue/resume", { sessionId: "s1" })).rejects.toMatchObject(forbidden);
+        if (offer.relayText) await expect(client.request("turn/start", start)).resolves.toMatchObject({ accepted: true });
+        else await expect(client.request("turn/start", start)).rejects.toMatchObject(forbidden);
+        if (!offer.relayStop) await expect(client.request("turn/stop", {})).rejects.toMatchObject(forbidden);
+      } finally { await client.close(); }
+    }
+  });
+
+  it("rejects privileged input and all other writes and reverse requests", async () => {
+    const { client, connection, runtime } = await connect(control);
+    try {
+      for (const extra of [
+        { idempotencyKey: "conflict" }, { context: { requestId: "req", idempotencyKey: "  " } },
+        { context: { requestId: "req" } }, { permissionMode: "auto" }, { input: { text: "  " } },
+        { input: { text: "x", attachments: [] } }, { input: { text: "x", sessionMessageId: "row" } },
+        { input: { text: "x", voiceOrigin: {} } }, { context: { ...start.context, principal: "owner" } },
+      ]) await expect(client.request("turn/start", { ...start, ...extra })).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+      const allowed = new Set(["connection/initialize", "connection/ping", "session/list", "session/attach", "session/findMessage",
+        "events/subscribe", "events/ack", "events/unsubscribe", "turn/start", "turn/stop", "turn/prioritize", "queue/resume"]);
+      for (const method of Object.keys(RACP_OPERATIONS)) {
+        if (!allowed.has(method)) await expect(client.request(method, {}), method).rejects.toMatchObject(forbidden);
+      }
+      await expect(connection.request("input/request", {}, 100)).rejects.toMatchObject(forbidden);
+      expect(runtime.prompts).toEqual([]);
+    } finally { await client.close(); }
+  });
+
+  it("prioritizes only a queued turn of a visible session, gated by the negotiated queue", async () => {
+    const { client, runtime, agentHost } = await connect(control);
+    try {
+      const { turn } = await client.request<{ turn: RacpTurn }>("turn/start", start);
+      const queued = await client.request<{ turn: RacpTurn }>("turn/start", {
+        sessionId: "s1", context: { requestId: "r2" }, idempotencyKey: "q2", admission: "queue", input: { text: "next" },
+      });
+      for (const params of [{}, { sessionId: "s1" }, { sessionId: "s1", turnId: queued.turn.id, extra: true }]) {
+        await expect(client.request("turn/prioritize", params)).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+      }
+      for (const params of [{ sessionId: "s2", turnId: queued.turn.id }, { sessionId: "s1", turnId: turn.id },
+        { sessionId: "native-pi:x", turnId: queued.turn.id }, { sessionId: "remote:x", turnId: queued.turn.id }]) {
+        await expect(client.request("turn/prioritize", params)).rejects.toMatchObject(forbidden);
+      }
+      await expect(client.request("turn/prioritize", { sessionId: "s1", turnId: queued.turn.id }))
+        .resolves.toMatchObject({ turn: { id: queued.turn.id, sessionId: "s1", status: "queued" } });
+      expect(agentHost.getTurn(queued.turn.id).status).toBe("queued");
+      expect(runtime.prompts).toHaveLength(1);
+    } finally { await client.close(); }
+    const withoutQueue = await connect({ ...control, offer: { relayText: true, relayStop: true } });
+    try {
+      expect(withoutQueue.client.initialized?.capabilities.turnQueue).toBe(false);
+      await expect(withoutQueue.client.request("turn/prioritize", { sessionId: "s1", turnId: "turn_1" }))
+        .rejects.toMatchObject(forbidden);
+    } finally { await withoutQueue.client.close(); }
+  });
+
+  it("does not dispatch after the connection closes during the catalog lookup", async () => {
+    const { client, connection, operations, runtime } = await connect(control);
+    operations.sessions.list = async () => {
+      connection.close(1000, "closed");
+      return [summary("s1")];
+    };
+    await expect(client.request("turn/start", start)).rejects.toMatchObject({ code: "HOST_DISCONNECTED" });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(runtime.prompts).toEqual([]);
+  });
+
+  it("rechecks visibility and live grants after the session lookup for each write", async () => {
+    let granted = true;
+    const { client, operations, runtime } = await connect({ ...control, authorize: () => granted });
+    try {
+      const { turn } = await client.request<{ turn: RacpTurn }>("turn/start", start);
+      async function deny(sessionId: string) {
+        await expect(client.request("turn/start", { ...start, sessionId })).rejects.toMatchObject(forbidden);
+        await expect(client.request("turn/stop", { turnId: turn.id, sessionId })).rejects.toMatchObject(forbidden);
+        await expect(client.resumeQueue(sessionId)).rejects.toMatchObject(forbidden);
+      }
+      for (const session of ["native-pi:x", "remote:x"]) await deny(session);
+      operations.sessions.list = async () => [];
+      await deny("s1");
+      operations.sessions.list = async () => { granted = false; return [summary("s1")]; };
+      await deny("s1");
+      expect(runtime.prompts).toHaveLength(1);
+      expect(runtime.stops).toEqual([]);
+    } finally { await client.close(); }
+  });
+});
+
+const decisionsEnabled = { ...control, relayDecisions: true, authorizeDecisions: control.authorize };
+
+async function pending(client: RacpClient, host: AgentHost) {
+  const { turn } = await client.request<{ turn: RacpTurn }>("turn/start", start);
+  const envelope = { sessionId: "s1", turnId: "rt_1", ts: Date.now() };
+  host.ingest({ ...envelope, event: { type: "agent_start" } });
+  host.ingest({ ...envelope, event: { type: "tool_permission_request", request: {
+    requestId: "tool", sessionId: "s1", toolCallId: "call", toolName: "Read", argsPreview: "file", risk: "low", reason: "read",
+  } } });
+  host.ingest({ ...envelope, event: { type: "asktool_request", request: {
+    requestId: "ask", sessionId: "s1", toolCallId: "call2", questions: [{ question: "Which?", options: ["a", "b"] }],
+  } } });
+  const target = { sessionId: "s1", turnId: turn.id, context: { requestId: "r" } };
+  return { target, approval: { ...target, approvalId: "tool", decision: "allow-once" }, input: { ...target, inputId: "ask", answers: [["a"]] } };
+}
+
+describe("account-device decisions", () => {
+  it("requires both local grants, verified control and a specific client offer", async () => {
+    for (const options of [
+      { ...control, authorizeDecisions: control.authorize }, { ...control, relayDecisions: true },
+      { ...decisionsEnabled, relayControl: false }, { ...decisionsEnabled, authorize: () => false },
+      { ...decisionsEnabled, authorizeDecisions: () => false }, { ...decisionsEnabled, subject: "relay:other:phone" },
+      { ...decisionsEnabled, authorizeDecisions: () => { throw new Error("unavailable"); } },
+    ]) {
+      const { client, offer } = await connect(options);
+      try {
+        if (!("relayDecisions" in options)) {
+          expect(offer).not.toHaveProperty("relayApprovals");
+          expect(offer).not.toHaveProperty("relayInputs");
+        }
+        expect(client.initialized?.principal.roles).not.toContain("approver");
+        for (const method of ["approval/respond", "input/respond"]) await expect(client.request(method, {})).rejects.toMatchObject(forbidden);
+      } finally { await client.close(); }
+    }
+  });
+
+  it.each([true, false])("gates each decision method independently (approval: %s)", async approvals => {
+    const offer = { relayText: true, relayApprovals: approvals, relayInputs: !approvals };
+    const { client, connection } = await connect({ ...decisionsEnabled, offer });
+    try {
+      expect(client.initialized?.capabilities).toMatchObject({ ...offer, approvals: false, inputRequests: false, serverRequests: false });
+      expect(connection.principal.roles).toContain("approver");
+      await expect(client.request(approvals ? "input/respond" : "approval/respond", {})).rejects.toMatchObject(forbidden);
+      await expect(client.request(approvals ? "approval/respond" : "input/respond", {})).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+      await expect(connection.request("input/request", {}, 100)).rejects.toMatchObject(forbidden);
+      await expect(client.request("session/configure", {})).rejects.toMatchObject(forbidden);
+    } finally { await client.close(); }
+  });
+
+  it("settles only the offered, visible, current tool and input requests once", async () => {
+    const { client, agentHost, runtime, decisions, offer } = await connect(decisionsEnabled);
+    try {
+      expect(offer).toMatchObject({ relayApprovals: true, relayInputs: true });
+      const { approval, input } = await pending(client, agentHost);
+      for (const [method, params] of [["approval/respond", approval], ["input/respond", input]] as const) {
+        for (const extra of [{ permissionMode: "ask" }, { role: "owner" }, { turnId: undefined }, { sessionId: undefined },
+          { context: { requestId: "r", expectedRevision: 1 } }, { context: { requestId: " " } }]) {
+          await expect(client.request(method, { ...params, ...extra })).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+        }
+        for (const extra of [{ sessionId: "s2" }, { sessionId: "remote:x" }, { sessionId: "native-pi:x" }, { turnId: "other" }]) {
+          await expect(client.request(method, { ...params, ...extra })).rejects.toMatchObject(forbidden);
+        }
+      }
+      for (const decision of ["allow-session", "approve"]) await expect(client.request("approval/respond", { ...approval, decision })).rejects.toThrow();
+      await expect(client.request("approval/respond", approval)).resolves.toMatchObject({ status: "resolved" });
+      await expect(client.request("input/respond", input)).resolves.toMatchObject({ status: "resolved" });
+      await expect(client.request("approval/respond", approval)).rejects.toMatchObject(forbidden);
+      await expect(client.request("input/respond", input)).rejects.toMatchObject(forbidden);
+      expect(decisions).toEqual([{ requestId: "tool", decision: "allow-once" }]);
+      expect(runtime.inputs).toEqual([{ requestId: "ask", sessionId: "s1", answers: [["a"]] }]);
+    } finally { await client.close(); }
+  });
+
+  it("rejects expired, hidden or revoked decisions even across a catalog await", async () => {
+    let granted = true;
+    let now = Date.now();
+    const { client, agentHost, operations, runtime, decisions } = await connect({ ...decisionsEnabled, authorizeDecisions: () => granted, now: () => now });
+    try {
+      const { approval, input } = await pending(client, agentHost);
+      for (const [method, params] of [["approval/respond", approval], ["input/respond", input]] as const) {
+        granted = true;
+        operations.sessions.list = async () => [];
+        await expect(client.request(method, params)).rejects.toMatchObject(forbidden);
+        operations.sessions.list = async () => [summary("s1")];
+        now = Date.now() + 86_400_000;
+        await expect(client.request(method, params)).rejects.toThrow();
+        now = Date.now();
+        operations.sessions.list = async () => { granted = false; return [summary("s1")]; };
+        await expect(client.request(method, params)).rejects.toMatchObject(forbidden);
+      }
+      expect(runtime.inputs).toEqual([]);
+      expect(decisions).toEqual([]);
+    } finally { await client.close(); }
+  });
+});
+
+it.each(["plan", "goal"] as const)("allows %s rejection but never infers a permission mode", async kind => {
+  const { client, agentHost, decisions } = await connect(decisionsEnabled);
+  try {
+    const { turn } = await client.request<{ turn: RacpTurn }>("turn/start", start);
+    const envelope = { sessionId: "s1", turnId: "rt_1", ts: Date.now() };
+    agentHost.ingest({ ...envelope, event: { type: "agent_start" } });
+    agentHost.ingest({ ...envelope, event: { type: "planning_state", state: "awaiting_approval", kind, proposalId: "p", version: 1 } });
+    const target = { sessionId: "s1", turnId: turn.id, approvalId: "p", context: { requestId: "r" } };
+    await expect(client.request("approval/respond", { ...target, decision: "approve" })).rejects.toMatchObject(forbidden);
+    await expect(client.request("approval/respond", { ...target, decision: "reject" })).resolves.toMatchObject({ status: "resolved" });
+    expect(decisions).toMatchObject([{ proposalId: "p", action: "reject" }]);
+    expect(decisions[0]).not.toHaveProperty("permissionMode");
+  } finally { await client.close(); }
+});
+
+describe("account-device reconnect idempotency (T-HP-18)", () => {
+  it("returns the original admission when the same device retries its key on a new connection in the same epoch", async () => {
+    const runtime = new FakeRuntime();
+    const sessions = new Map([["s1", summary("s1")]]);
+    const agentHost = new AgentHost({
+      runtime,
+      sessions: { get: async id => sessions.get(id) ?? null, history: async () => ({ items: [], hasMore: false }) },
+      approvals: { async resolveTool() {}, async resolveContract() {}, async listPendingTools() { return []; } },
+      relayScopeForPrincipal: () => "ledger-and-host",
+    });
+    const server = new RacpServer({
+      agentHost, operations: fakeOperations(sessions), hostId: "desktop", serverVersion: "1", log: () => undefined,
+      authorizeRelayControl: (subject) => subject === "relay:account:phone",
+    });
+    async function connectDevice() {
+      const link = new MemoryLink();
+      const connection = server.accept({
+        kind: "account-device", accountId: "account", deviceId: "phone", routeId: "route",
+        principal: { subject: "relay:account:phone", roles: ["owner"], pairedDevice: true, approverOverride: true },
+      }, link.serverSide());
+      if (!connection) throw new Error("connection refused");
+      const client = new RacpClient({
+        transport: async () => link.clientSide(), client: { name: "controller", version: "1" }, relayControl: true,
+      });
+      await client.connect();
+      return { client, link };
+    }
+    const first = await connectDevice();
+    const started = await first.client.request<{ accepted: boolean; turn: RacpTurn }>("turn/start", start);
+    expect(started.turn.status).toBe("running");
+    expect(runtime.prompts).toHaveLength(1);
+    // The socket drops; the same account device reconnects within the same epoch.
+    first.link.drop();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const second = await connectDevice();
+    try {
+      const retried = await second.client.request<{ accepted: boolean; turn: RacpTurn }>("turn/start", start);
+      expect(retried.accepted).toBe(true);
+      expect(retried.turn.id).toBe(started.turn.id);
+      expect(runtime.prompts).toHaveLength(1);
+      // The key still binds to its input: a changed input is a conflict, not a new turn.
+      await expect(second.client.request("turn/start", { ...start, input: { text: "other", messageId: "msg" } }))
+        .rejects.toMatchObject({ code: "IDEMPOTENCY_CONFLICT" });
+      expect(runtime.prompts).toHaveLength(1);
+    } finally { await second.client.close(); await first.client.close(); }
+  });
+});

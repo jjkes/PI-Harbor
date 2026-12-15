@@ -1,13 +1,19 @@
 import type { AgentHost, Principal } from "@pi-harbor/agent-host";
 import { RacpError } from "@pi-harbor/shared";
 import {
+  RACP_ACTIVE_TURN_STATUSES,
   RACP_CLOSE_REVOKED,
+  RACP_EVENT_KINDS,
   RACP_MAX_TERMINAL_INPUT_BYTES,
+  RacpEventKindSchema,
   RacpApprovalResponseSchema,
+  allowedDecisionsAreCoherent,
   WorkspaceToolExecuteSchema, WorkspaceToolAbortSchema, WorkspaceFilesRequestSchema,
   WorkspacePluginFilesRequestSchema,
   RacpCursorSchema,
   RacpInputResponseSchema,
+  RacpQueueResumeParamsSchema,
+  RacpFindMessageParamsSchema,
   RacpRequestContextSchema,
   TerminalOpenParamsSchema,
   TerminalInputParamsSchema,
@@ -17,13 +23,16 @@ import {
   type RacpCursor,
   type RacpLimits,
   type RacpOperation,
+  type RacpPolicy,
   type RacpServerCapabilities,
   type RacpEventEnvelope,
+  type RacpEventKind,
 } from "@pi-harbor/shared";
 import Type from "typebox";
 import * as Value from "typebox/value";
 
-import type { DeviceTokenAuthenticator } from "./auth.js";
+import type { RacpAuthenticator } from "./auth.js";
+import { assertModeWithinCeiling, defaultCreateMode } from "./ceiling-guard.js";
 import type { RacpHostOperations } from "./host-operations.js";
 import type { RacpConnection } from "./server.js";
 import { TerminalOwnership } from "./terminal-ownership.js";
@@ -33,9 +42,12 @@ export type OperationContext = {
   principal: Principal;
   agentHost: AgentHost;
   operations: RacpHostOperations;
-  authenticator: DeviceTokenAuthenticator;
+  authenticator?: RacpAuthenticator;
   limits: RacpLimits;
   capabilities: RacpServerCapabilities;
+  requireRelayControl: () => void;
+  isRelayDecisionAuthorized: () => boolean;
+  policy: Readonly<RacpPolicy>;
   traceId: string;
   now: () => number;
   deliverEvent: (envelope: RacpEventEnvelope) => void;
@@ -49,6 +61,26 @@ export type OperationContext = {
 
 export type OperationHandler = (context: OperationContext, params: Record<string, unknown>) => Promise<unknown>;
 
+
+/**
+ * The notification kinds an account device may request on a host-scope
+ * subscription (android app design §6.3): approvals, inputs, turn boundaries
+ * and session state changes, never the bulk item or delta kinds.
+ */
+export const ACCOUNT_HOST_EVENT_KINDS = [
+  "approval.requested",
+  "approval.resolved",
+  "input.requested",
+  "input.resolved",
+  "turn.started",
+  "turn.completed",
+  "turn.failed",
+  "turn.interrupted",
+  "turn.canceled",
+  "session.changed",
+] as const satisfies readonly RacpEventKind[];
+
+const ACCOUNT_HOST_EVENT_KIND_SET: ReadonlySet<string> = new Set(ACCOUNT_HOST_EVENT_KINDS);
 const SessionIdParams = Type.Object({ sessionId: Type.String({ minLength: 1 }) });
 const TurnIdParams = Type.Object({ turnId: Type.String({ minLength: 1 }) });
 const AttachParams = Type.Object({
@@ -61,6 +93,7 @@ const SubscribeParams = Type.Object({
   scope: Type.Union([Type.Literal("session"), Type.Literal("host")]),
   sessionId: Type.Optional(Type.String({ minLength: 1 })),
   after: Type.Optional(RacpCursorSchema),
+  kinds: Type.Optional(Type.Array(RacpEventKindSchema, { minItems: 1, maxItems: RACP_EVENT_KINDS.length, uniqueItems: true })),
 });
 const TurnStartParams = Type.Object({
   sessionId: Type.String({ minLength: 1 }),
@@ -75,6 +108,35 @@ const TurnStartParams = Type.Object({
   }),
   context: RacpRequestContextSchema,
 });
+const RelayTurnStartParams = Type.Object({
+  sessionId: TurnStartParams.properties.sessionId,
+  idempotencyKey: TurnStartParams.properties.idempotencyKey,
+  admission: TurnStartParams.properties.admission,
+  input: Type.Object({
+    text: Type.String({ pattern: "\\S" }),
+    messageId: Type.Optional(Type.String({ pattern: "\\S" })),
+  }, { additionalProperties: false }),
+  context: Type.Object(RacpRequestContextSchema.properties, { additionalProperties: false }),
+}, { additionalProperties: false });
+const decisionId = Type.String({ pattern: "\\S" });
+const relayTarget = {
+  sessionId: decisionId,
+  turnId: decisionId,
+  context: Type.Object({ requestId: decisionId }, { additionalProperties: false }),
+};
+const RelayApprovalParams = Type.Object({
+  ...relayTarget,
+  approvalId: decisionId,
+  decision: Type.Union([Type.Literal("allow-once"), Type.Literal("deny"), Type.Literal("approve"), Type.Literal("reject")]),
+}, { additionalProperties: false });
+const RelayInputParams = Type.Object({
+  ...relayTarget,
+  inputId: decisionId,
+  answers: RacpInputResponseSchema.properties.answers,
+}, { additionalProperties: false });
+const RelayTurnStopParams = Type.Object({
+  ...SessionIdParams.properties, ...TurnIdParams.properties,
+}, { additionalProperties: false });
 const HistoryParams = Type.Object({
   sessionId: Type.String({ minLength: 1 }),
   beforeItemId: Type.Optional(Type.String()),
@@ -111,6 +173,17 @@ function check<T extends Type.TSchema>(schema: T, params: unknown): Type.Static<
     throw new RacpError("INVALID_ARGUMENT", `invalid params${first?.path ? ` at ${first.path}` : ""}: ${first?.message ?? "schema mismatch"}`);
   }
   return params;
+}
+
+function isLocalSession(id: string): boolean {
+  return !id.startsWith("native-pi:") && !id.startsWith("remote:");
+}
+
+// A session can still exist in Agent Host after it leaves the shared catalog.
+async function requireVisibleAccountSession(context: OperationContext, sessionId: string) {
+  const session = isLocalSession(sessionId) && (await context.operations.sessions.list()).find(({ id }) => id === sessionId);
+  if (!session) throw new RacpError("FORBIDDEN", "session unavailable to account devices");
+  return session;
 }
 
 function requireTerminal(context: OperationContext) {
@@ -164,6 +237,7 @@ export function createOperations(): Map<RacpOperation, OperationHandler> {
     if (context.connection.auth.kind !== "pairing") {
       throw new RacpError("FORBIDDEN", "connection/pair needs a pairing token on the upgrade request");
     }
+    if (!context.authenticator?.pair) throw new RacpError("FORBIDDEN", "device pairing is disabled");
     const paired = await context.authenticator.pair(
       context.connection.auth.tokenHash,
       input.deviceLabel?.trim() || "desktop",
@@ -228,7 +302,8 @@ export function createOperations(): Map<RacpOperation, OperationHandler> {
 
   handlers.set("session/list", async (context) => {
     const sessions = await context.operations.sessions.list();
-    return { sessions: sessions.map((summary) => context.agentHost.describeSession(summary)) };
+    const visible = context.connection.auth.kind === "account-device" ? sessions.filter(({ id }) => isLocalSession(id)) : sessions;
+    return { sessions: visible.map((summary) => context.agentHost.describeSession(summary)) };
   });
   handlers.set("session/get", async (context, params) => {
     const input = check(SessionIdParams, params);
@@ -238,15 +313,22 @@ export function createOperations(): Map<RacpOperation, OperationHandler> {
   });
   handlers.set("session/create", async (context, params) => {
     const input = check(SessionCreateParams, params);
-    const summary = await context.operations.sessions.create(input, context.principal);
+    const { principal, policy } = context;
+    assertModeWithinCeiling(principal, input.permissionMode, policy);
+    const permissionMode = input.permissionMode ?? defaultCreateMode(principal, policy);
+    const summary = await context.operations.sessions.create(permissionMode ? { ...input, permissionMode } : input, principal);
     context.agentHost.publishSessionChange("session.created", summary);
     return { session: context.agentHost.describeSession(summary) };
   });
   handlers.set("session/attach", async (context, params) => {
     const input = check(AttachParams, params);
+    if (context.connection.auth.kind === "account-device") {
+      if (input.role && input.role !== "viewer") throw new RacpError("FORBIDDEN", "account attachment requires viewer");
+      await requireVisibleAccountSession(context, input.sessionId);
+    }
     return context.agentHost.attach(context.principal, {
       sessionId: input.sessionId,
-      ...(input.role ? { role: input.role } : {}),
+      role: context.connection.auth.kind === "account-device" ? "viewer" : input.role,
       ...(input.after ? { after: input.after } : {}),
       ...(input.includeSnapshot !== undefined ? { includeSnapshot: input.includeSnapshot } : {}),
     });
@@ -256,8 +338,28 @@ export function createOperations(): Map<RacpOperation, OperationHandler> {
     return context.agentHost.history(context.principal, input);
   });
 
+  handlers.set("session/findMessage", async (context, params) => {
+    const input = check(RacpFindMessageParamsSchema, params);
+    if (context.connection.auth.kind === "account-device") {
+      await requireVisibleAccountSession(context, input.sessionId);
+    }
+    return context.agentHost.findMessage(context.principal, input);
+  });
+
   handlers.set("events/subscribe", async (context, params) => {
     const input = check(SubscribeParams, params);
+    const accountReader = context.connection.auth.kind === "account-device";
+    if (accountReader) {
+      if (input.scope === "session") {
+        if (!input.sessionId) throw new RacpError("FORBIDDEN", "account readers can only subscribe to a session");
+        await requireVisibleAccountSession(context, input.sessionId);
+      } else if (input.sessionId || !input.kinds || input.kinds.some((kind) => !ACCOUNT_HOST_EVENT_KIND_SET.has(kind))) {
+        // §6.3: the background host subscription names the notification kinds it
+        // needs; an account reader may ask for those and nothing else.
+        throw new RacpError("FORBIDDEN", "account readers can only subscribe to notification kinds");
+      }
+      if (context.connection.isClosed) throw new RacpError("AGENT_UNAVAILABLE", "connection closed");
+    }
     if (context.connection.subscriptions.size >= context.limits.maxSubscriptionsPerConnection) {
       throw new RacpError("RATE_LIMITED", "subscription limit reached for this connection", {
         details: { limit: context.limits.maxSubscriptionsPerConnection },
@@ -265,9 +367,19 @@ export function createOperations(): Map<RacpOperation, OperationHandler> {
     }
     const result = context.agentHost.subscribe(
       context.principal,
-      { scope: input.scope, ...(input.sessionId ? { sessionId: input.sessionId } : {}), ...(input.after ? { after: input.after } : {}) },
       {
-        deliver: (envelope) => context.deliverEvent(envelope),
+        scope: input.scope,
+        ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+        ...(input.after ? { after: input.after } : {}),
+        ...(input.kinds ? { kinds: input.kinds } : {}),
+      },
+      {
+        deliver: (envelope) => {
+          // A host-scope notification stream spans every session; never reveal
+          // one an account reader cannot list (§5.1).
+          if (accountReader && envelope.sessionId !== undefined && !isLocalSession(envelope.sessionId)) return;
+          context.deliverEvent(envelope);
+        },
         close: (error, lastSafeCursor) => context.closeSubscription(result.subscriptionId, error, lastSafeCursor),
       },
     );
@@ -293,12 +405,24 @@ export function createOperations(): Map<RacpOperation, OperationHandler> {
   });
 
   handlers.set("turn/start", async (context, params) => {
-    const input = check(TurnStartParams, params);
+    const relay = context.connection.auth.kind === "account-device";
+    const input: Type.Static<typeof TurnStartParams> = relay ? check(RelayTurnStartParams, params) : check(TurnStartParams, params);
     if (Buffer.byteLength(input.input.text, "utf8") > context.limits.maxPromptBytes) {
       throw new RacpError("PAYLOAD_TOO_LARGE", "prompt exceeds maxPromptBytes");
     }
     if (input.input.attachments?.length) {
       throw new RacpError("CAPABILITY_UNAVAILABLE", "attachments are not offered by this Host");
+    }
+    if (relay) {
+      const key = input.idempotencyKey ?? input.context.idempotencyKey;
+      if (!key?.trim() || (input.context.idempotencyKey !== undefined && input.context.idempotencyKey !== key)) {
+        throw new RacpError("INVALID_ARGUMENT", "relay text requires an unambiguous idempotency key");
+      }
+      if (input.admission === "queue" && !context.capabilities.turnQueue) {
+        throw new RacpError("FORBIDDEN", "turn queue was not negotiated");
+      }
+      await requireVisibleAccountSession(context, input.sessionId);
+      context.requireRelayControl();
     }
     return context.agentHost.startTurn(context.principal, {
       sessionId: input.sessionId,
@@ -313,24 +437,93 @@ export function createOperations(): Map<RacpOperation, OperationHandler> {
     });
   });
   handlers.set("turn/get", async (context, params) => ({ turn: context.agentHost.getTurn(check(TurnIdParams, params).turnId) }));
-  handlers.set("turn/stop", async (context, params) => ({
-    turn: await context.agentHost.stopTurn(context.principal, check(TurnIdParams, params).turnId),
-  }));
+  handlers.set("turn/stop", async (context, params) => {
+    const { turnId } = check(TurnIdParams, params);
+    if (context.connection.auth.kind === "account-device") {
+      const { sessionId } = check(RelayTurnStopParams, params);
+      const session = await requireVisibleAccountSession(context, sessionId);
+      context.requireRelayControl();
+      if (context.agentHost.describeSession(session).activeTurnId !== turnId) {
+        throw new RacpError("FORBIDDEN", "not the current session turn");
+      }
+      const turn = context.agentHost.getTurn(turnId);
+      if (turn.sessionId !== sessionId || !RACP_ACTIVE_TURN_STATUSES.includes(turn.status)) {
+        throw new RacpError("FORBIDDEN", "not the current session turn");
+      }
+    }
+    return { turn: await context.agentHost.stopTurn(context.principal, turnId) };
+  });
   handlers.set("turn/interrupt", async (context, params) => ({
     turn: await context.agentHost.interruptTurn(context.principal, check(TurnIdParams, params).turnId),
   }));
   handlers.set("turn/cancel", async (context, params) => ({
     turn: await context.agentHost.cancelTurn(context.principal, check(TurnIdParams, params).turnId),
   }));
-  handlers.set("turn/prioritize", async (context, params) => ({
-    turn: await context.agentHost.prioritizeTurn(context.principal, check(TurnIdParams, params).turnId),
-  }));
+  handlers.set("turn/prioritize", async (context, params) => {
+    if (context.connection.auth.kind === "account-device") {
+      const { sessionId, turnId } = check(RelayTurnStopParams, params);
+      if (!context.capabilities.turnQueue) throw new RacpError("FORBIDDEN", "turn queue was not negotiated");
+      await requireVisibleAccountSession(context, sessionId);
+      context.requireRelayControl();
+      const turn = context.agentHost.getTurn(turnId);
+      if (turn.sessionId !== sessionId || turn.status !== "queued") {
+        throw new RacpError("FORBIDDEN", "not a queued turn of this session");
+      }
+    }
+    return { turn: await context.agentHost.prioritizeTurn(context.principal, check(TurnIdParams, params).turnId) };
+  });
 
-  handlers.set("approval/respond", async (context, params) =>
-    context.agentHost.respondApproval(context.principal, check(RacpApprovalResponseSchema, params)),
-  );
+  handlers.set("queue/resume", async (context, params) => {
+    const { sessionId } = check(RacpQueueResumeParamsSchema, params);
+    if (context.connection.auth.kind === "account-device") {
+      await requireVisibleAccountSession(context, sessionId);
+      context.requireRelayControl();
+    }
+    return context.agentHost.resumeQueue(context.principal, sessionId);
+  });
+
+  function relayGuard(context: OperationContext, sessionId: string, turnId: string, request?: {
+    sessionId: string; turnId: string; expiresAt: string;
+  }) {
+    const isAuthorized = context.isRelayDecisionAuthorized;
+    if (!isAuthorized() || !request || request.sessionId !== sessionId || request.turnId !== turnId
+      || !(Date.parse(request.expiresAt) > context.now())) {
+      throw new RacpError("FORBIDDEN", "decision unavailable for this session and turn");
+    }
+    return { sessionId, turnId, isAuthorized };
+  }
+
+  async function respondRelayInput(context: OperationContext, params: Record<string, unknown>) {
+    const { sessionId, turnId, ...response } = check(RelayInputParams, params);
+    await requireVisibleAccountSession(context, sessionId);
+    const request = context.agentHost.pendingInputRequests(sessionId).find(({ input }) => input.id === response.inputId)?.input;
+    const guard = relayGuard(context, sessionId, turnId, request);
+    return context.agentHost.respondInput(context.principal, response, guard);
+  }
+
+  handlers.set("approval/respond", async (context, params) => {
+    if (context.connection.auth.kind === "account-device") {
+      const { sessionId, turnId, ...response } = check(RelayApprovalParams, params);
+      await requireVisibleAccountSession(context, sessionId);
+      const request = context.agentHost.pendingApprovals(sessionId).find(candidate => candidate.id === response.approvalId);
+      const guard = relayGuard(context, sessionId, turnId, request);
+      if (!request || !allowedDecisionsAreCoherent(request) || !request.allowedDecisions.includes(response.decision)) {
+        throw new RacpError("FORBIDDEN", "decision not offered by the pending request");
+      }
+      // Contract approval requires an explicit mode, which relay decisions cannot supply.
+      if (response.decision === "approve") throw new RacpError("FORBIDDEN", "contract approval requires local permission selection");
+      return context.agentHost.respondApproval(context.principal, response, guard);
+    }
+    const input = check(RacpApprovalResponseSchema, params);
+    if (input.decision === "approve") {
+      assertModeWithinCeiling(context.principal, input.permissionMode, context.policy);
+    }
+    return context.agentHost.respondApproval(context.principal, input);
+  });
   handlers.set("input/respond", async (context, params) =>
-    context.agentHost.respondInput(context.principal, check(RacpInputResponseSchema, params)),
+    context.connection.auth.kind === "account-device"
+      ? respondRelayInput(context, params)
+      : context.agentHost.respondInput(context.principal, check(RacpInputResponseSchema, params)),
   );
 
   handlers.set("attachment/create", unavailable("attachments"));
@@ -351,6 +544,7 @@ export function createOperations(): Map<RacpOperation, OperationHandler> {
 
   handlers.set("session/configure", async (context, params) => {
     const { sessionId, ...input } = check(SessionConfigureParams, params);
+    assertModeWithinCeiling(context.principal, input.permissionMode, context.policy);
     const summary = await context.operations.sessions.configure(sessionId, input);
     context.agentHost.publishSessionChange("session.changed", summary);
     return { session: context.agentHost.describeSession(summary) };

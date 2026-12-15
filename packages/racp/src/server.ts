@@ -3,13 +3,13 @@ import { randomUUID } from "node:crypto";
 import { AgentHost, RacpError, type Principal } from "@pi-harbor/agent-host";
 import {
   RACP_DEFAULT_LIMITS,
-  RACP_DEFAULT_POLICY,
   RACP_EVENT_NOTIFICATION,
   RACP_INITIALIZED_NOTIFICATION,
   RACP_OPERATIONS,
   RACP_PROTOCOL_VERSION,
   RACP_SUBSCRIPTION_CLOSED_NOTIFICATION,
   RacpInitializeParamsSchema,
+  parseAccountDeviceSubject,
   protocolVersionsCompatible,
   rolesAllowOperation,
   type RacpEventEnvelope,
@@ -21,7 +21,7 @@ import {
 } from "@pi-harbor/shared";
 import * as Value from "typebox/value";
 
-import type { ConnectionAuth, DeviceTokenAuthenticator } from "./auth.js";
+import type { ConnectionAuth, RacpAuthenticator } from "./auth.js";
 import { ConnectionRegistry } from "./connection-registry.js";
 import type { RacpHostOperations } from "./host-operations.js";
 import { TerminalOwnership } from "./terminal-ownership.js";
@@ -37,6 +37,8 @@ import {
   type JsonRpcMessage,
 } from "./jsonrpc.js";
 import { createOperations, type OperationContext, type OperationHandler } from "./operations.js";
+import { createPolicyStore, type RacpPolicyStore } from "./policy-store.js";
+import { SendPolicy } from "./send-policy.js";
 
 /** One accepted transport connection, as the server drives it. */
 export interface ServerConnectionTransport {
@@ -44,23 +46,38 @@ export interface ServerConnectionTransport {
   close(code: number, reason: string): void;
   onMessage(handler: (frame: string, byteLength: number) => void): void;
   onClose(handler: () => void): void;
+  /** Bytes handed to the transport the peer has not accepted yet (§4.10).
+   * Absent on direct and SSH connections, which are never measured. */
+  bufferedBytes?(): number;
+  /** Called once the send backlog falls below the low-water mark (§4.10). */
+  onDrain?(handler: () => void): void;
 }
 
 export type RacpServerOptions = {
   agentHost: AgentHost;
   operations: RacpHostOperations;
-  authenticator: DeviceTokenAuthenticator;
+  /** Account routes are authenticated before accept() and need no token store. */
+  authenticator?: RacpAuthenticator;
+  /** Local, live consent for this authenticated account-device subject. */
+  authorizeRelayControl?: (subject: string) => boolean;
+  /** Additional live consent for responding to pending approvals and inputs. */
+  authorizeRelayDecisions?: (subject: string) => boolean;
   /** Stable Host identity (D448). */
   hostId: string;
   serverName?: string;
   serverVersion: string;
   limits?: Partial<RacpLimits>;
-  policy?: Partial<RacpPolicy>;
+  policy?: Partial<RacpPolicy> | RacpPolicyStore;
   log: (level: "info" | "warn" | "error", message: string, data?: Record<string, unknown>) => void;
   now?: () => number;
   /** Deadline for `connection/initialize` after the socket opened (spec §12). */
   initializeTimeoutMs?: number;
 };
+
+// Viewer also grants workspace reads on direct connections. Account routes do not.
+const ACCOUNT_READER_OPERATIONS = new Set<RacpOperation>([
+  "connection/ping", "session/list", "session/attach", "session/findMessage", "events/subscribe", "events/ack", "events/unsubscribe",
+]);
 
 type Subscription = { id: string; sessionId?: string };
 
@@ -75,8 +92,11 @@ export class RacpConnection {
   readonly id = `conn_${randomUUID()}`;
   principal: Principal;
   initialized = false;
+  accountCapabilities?: RacpServerCapabilities;
   readonly subscriptions = new Map<string, Subscription>();
   readonly terminals = new Set<string>();
+  /** Backlog gate applied to every frame this connection sends (§4.10). */
+  readonly sendPolicy: SendPolicy;
   private readonly pendingServerRequests = new Map<string, ServerRequestWaiter>();
   private readonly afterResponse: Array<() => void> = [];
   private serverRequestCounter = 0;
@@ -87,13 +107,40 @@ export class RacpConnection {
     readonly transport: ServerConnectionTransport,
     private readonly server: RacpServer,
   ) {
-    this.principal = { ...auth.principal, connectionId: this.id };
+    this.sendPolicy = new SendPolicy(transport);
+    if (auth.kind === "account-device") {
+      this.principal = { kind: "account-device", subject: auth.principal.subject, roles: ["viewer"], pairedDevice: false, connectionId: this.id };
+      this.auth = { ...auth, principal: this.principal };
+    } else {
+      this.principal = { ...auth.principal, connectionId: this.id };
+    }
   }
 
   send(message: JsonRpcMessage): void {
     if (this.closed) return;
+    let frame: string;
     try {
-      this.transport.send(encodeFrame(message));
+      frame = encodeFrame(message);
+    } catch (error) {
+      this.server.log("warn", "racp send failed", { connectionId: this.id, error: String(error) });
+      return;
+    }
+    // Every server→client frame passes the backlog gate before the transport (§4.10).
+    const decision = this.sendPolicy.review(message, frame);
+    if (decision.action === "drop") return;
+    if (decision.action === "close") {
+      const { close } = decision;
+      this.server.log("warn", "racp connection closed: client too slow", {
+        connectionId: this.id,
+        errorCode: close.error.code,
+        droppedEphemeralEvents: close.droppedEphemeralEvents,
+        ...(close.lastSafeCursor ? { lastSafeCursor: close.lastSafeCursor } : {}),
+      });
+      this.close(close.code, close.reason);
+      return;
+    }
+    try {
+      this.transport.send(frame);
     } catch (error) {
       this.server.log("warn", "racp send failed", { connectionId: this.id, error: String(error) });
     }
@@ -105,6 +152,9 @@ export class RacpConnection {
 
   /** A server-initiated request (spec §4.3); resolves with the client's result. */
   request<T = unknown>(method: string, params: unknown, timeoutMs: number): Promise<T> {
+    if (this.auth.kind === "account-device") {
+      return Promise.reject(new RacpError("FORBIDDEN", "account devices cannot handle server requests"));
+    }
     this.serverRequestCounter += 1;
     const id = `srv_${this.serverRequestCounter}`;
     return new Promise<T>((resolve, reject) => {
@@ -174,7 +224,7 @@ export class RacpConnection {
  */
 export class RacpServer {
   readonly limits: RacpLimits;
-  readonly policy: RacpPolicy;
+  private readonly policyStore?: RacpPolicyStore;
   readonly capabilities: RacpServerCapabilities;
   private readonly connections = new Map<string, RacpConnection>();
   private readonly connectionRegistry = new ConnectionRegistry();
@@ -185,16 +235,20 @@ export class RacpServer {
 
   constructor(private readonly options: RacpServerOptions) {
     this.limits = { ...RACP_DEFAULT_LIMITS, ...options.limits };
-    this.policy = { ...RACP_DEFAULT_POLICY, ...options.policy };
+    if (options.policy) {
+      this.policyStore = "get" in options.policy ? options.policy : createPolicyStore(options.policy);
+    }
     this.now = options.now ?? (() => Date.now());
     this.capabilities = {
       eventReplay: true,
+      eventKindFilter: true,
       snapshot: true,
       approvals: true,
       inputRequests: true,
       attachments: false,
       serverRequests: true,
       turnQueue: true,
+      queueResume: true,
       hostEvents: true,
       history: true,
       remoteHostProfile: true,
@@ -207,6 +261,10 @@ export class RacpServer {
       bindings: ["RACP-WS"],
     };
     this.handlers = createOperations();
+  }
+
+  get policy(): Readonly<RacpPolicy> {
+    return this.policyStore?.get() ?? this.options.agentHost.policy;
   }
 
   get log(): RacpServerOptions["log"] {
@@ -340,7 +398,9 @@ export class RacpServer {
       return;
     }
     if (!isRequest(message)) {
-      if (isNotification(message) && message.method === RACP_INITIALIZED_NOTIFICATION) connection.initialized = true;
+      if (connection.auth.kind !== "account-device" && isNotification(message) && message.method === RACP_INITIALIZED_NOTIFICATION) {
+        connection.initialized = true;
+      }
       return;
     }
     const traceId = this.traceId();
@@ -366,6 +426,20 @@ export class RacpServer {
     }
     if (!(method in RACP_OPERATIONS)) throw new RacpError("METHOD_NOT_FOUND", `unknown operation ${method}`);
     const operation = method as RacpOperation;
+    const isRelayDecisionAuthorized = () => {
+      const caps = connection.accountCapabilities;
+      const negotiated = (operation === "approval/respond" && caps?.relayApprovals === true)
+        || (operation === "input/respond" && caps?.relayInputs === true);
+      return negotiated && this.relayAuthorized(connection) && this.hasDecisionConsent(connection);
+    };
+    if (connection.auth.kind === "account-device" && !ACCOUNT_READER_OPERATIONS.has(operation)) {
+      const caps = connection.accountCapabilities;
+      const offered = (operation === "turn/start" && caps?.relayText) || (operation === "turn/stop" && caps?.relayStop)
+        || (operation === "turn/prioritize" && caps?.turnQueue) || (operation === "queue/resume" && caps?.queueResume);
+      if (!(offered ? this.relayAuthorized(connection) : isRelayDecisionAuthorized())) {
+        throw new RacpError("FORBIDDEN", "account operation not authorized");
+      }
+    }
     const handler = this.handlers.get(operation);
     if (!handler) throw new RacpError("METHOD_NOT_FOUND", `unknown operation ${method}`);
     if (!rolesAllowOperation(connection.principal.roles, operation)) {
@@ -378,7 +452,12 @@ export class RacpServer {
       operations: this.options.operations,
       authenticator: this.options.authenticator,
       limits: this.limits,
-      capabilities: this.capabilities,
+      capabilities: connection.accountCapabilities ?? this.capabilities,
+      isRelayDecisionAuthorized,
+      requireRelayControl: () => {
+        if (!this.relayAuthorized(connection)) throw new RacpError("FORBIDDEN", "relay control no longer authorized");
+      },
+      policy: this.policy,
       traceId,
       now: this.now,
       deliverEvent: (envelope) => this.deliverEvent(connection, envelope),
@@ -406,6 +485,29 @@ export class RacpServer {
     connection.notify(RACP_EVENT_NOTIFICATION, envelope);
   }
 
+  private relayAuthorized(connection: RacpConnection): boolean {
+    const { auth, principal } = connection;
+    if (auth.kind !== "account-device" || connection.isClosed) return false;
+    const peer = parseAccountDeviceSubject(principal.subject);
+    if (!peer || peer.accountId !== auth.accountId || peer.deviceId !== auth.deviceId) return false;
+    try {
+      return this.options.authorizeRelayControl?.(principal.subject) === true && !connection.isClosed;
+    } catch {
+      this.options.log("warn", "relay authorization failed", { connectionId: connection.id });
+      return false;
+    }
+  }
+
+  private hasDecisionConsent(connection: RacpConnection): boolean {
+    try {
+      return this.options.authorizeRelayDecisions?.(connection.principal.subject) === true
+        && !connection.isClosed && this.connections.get(connection.id) === connection;
+    } catch {
+      this.options.log("warn", "relay decision authorization failed", { connectionId: connection.id });
+      return false;
+    }
+  }
+
   private initialize(connection: RacpConnection, params: unknown): RacpInitializeResult {
     if (!Value.Check(RacpInitializeParamsSchema, params)) {
       throw new RacpError("INVALID_ARGUMENT", "invalid connection/initialize params");
@@ -416,14 +518,31 @@ export class RacpServer {
     if (!params.bindings.includes("RACP-WS")) {
       throw new RacpError("PROTOCOL_MISMATCH", "client does not offer the RACP-WS binding");
     }
-    // A pairing connection may only pair; everything else needs the device's roles.
+    if (connection.auth.kind === "account-device") {
+      const offer = params.capabilities;
+      const control = (offer.relayText === true || offer.relayStop === true) && this.relayAuthorized(connection);
+      const relayText = control && offer.relayText === true;
+      const decisions = control && (offer.relayApprovals === true || offer.relayInputs === true) && this.hasDecisionConsent(connection);
+      if (control) connection.principal.roles = decisions ? ["controller", "approver", "viewer"] : ["controller", "viewer"];
+      connection.accountCapabilities = {
+        ...this.capabilities,
+        relayText, relayStop: control && offer.relayStop === true,
+        relayApprovals: decisions && offer.relayApprovals === true,
+        relayInputs: decisions && offer.relayInputs === true,
+        turnQueue: relayText && offer.turnQueue === true && this.capabilities.turnQueue,
+        queueResume: relayText && offer.queueResume === true && this.capabilities.queueResume === true,
+        approvals: false, inputRequests: false, serverRequests: false,
+        hostEvents: false, history: false, remoteHostProfile: false, terminal: false,
+        workspaceTools: false, workspaceFiles: false, workspacePluginFiles: false,
+      };
+    }
     connection.initialized = true;
     return {
       protocolVersion: RACP_PROTOCOL_VERSION,
       server: { name: this.options.serverName ?? "pi-host", version: this.options.serverVersion, hostId: this.options.hostId },
       connectionId: connection.id,
       principal: { subject: connection.principal.subject, roles: [...connection.principal.roles] },
-      capabilities: this.capabilities,
+      capabilities: connection.accountCapabilities ?? this.capabilities,
       limits: this.limits,
       policy: this.policy,
     };

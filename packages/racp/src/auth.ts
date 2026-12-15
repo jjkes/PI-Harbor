@@ -123,10 +123,11 @@ export function isLoopbackAddress(address: string | undefined): boolean {
   return false;
 }
 
-/** What the upgrade handler learned about a connection before any RPC ran. */
+/** Verified by the transport before admission; account routes do not use bearer tokens. */
 export type ConnectionAuth =
   | { kind: "device"; principal: Principal; device: DeviceRecord }
-  | { kind: "pairing"; principal: Principal; tokenHash: string };
+  | { kind: "pairing"; principal: Principal; tokenHash: string }
+  | { kind: "account-device"; principal: Principal; accountId: string; deviceId: string; routeId: string };
 
 export type AuthenticateInput = {
   authorization: string | undefined;
@@ -135,12 +136,17 @@ export type AuthenticateInput = {
   connectionId: string;
 };
 
+export interface RacpAuthenticator {
+  authenticate(input: AuthenticateInput): Promise<ConnectionAuth | null>;
+  pair?(tokenHash: string, label: string, roles: RacpRole[]): Promise<{ deviceId: string; token: string }>;
+}
+
 /**
  * The header-profile authenticator. A device token yields the device's
  * principal; a still-valid pairing token yields an unprivileged principal
  * that may only call `connection/pair`.
  */
-export class DeviceTokenAuthenticator {
+export class DeviceTokenAuthenticator implements RacpAuthenticator {
   constructor(
     private readonly store: DeviceCredentialStore,
     private readonly now: () => number = () => Date.now(),

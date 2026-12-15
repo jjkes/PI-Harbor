@@ -328,6 +328,71 @@ describe("RACP-WS reconnect", () => {
   });
 });
 
+describe("RACP-WS event kind filters", () => {
+  it("filters live and replayed Host events without renumbering the stream", async () => {
+    const h = await harness();
+    const { client, events } = await h.connect(OWNER_TOKEN);
+    const hostEvents = () => events.filter((event) => event.scope === "host");
+    try {
+      expect(client.initialized?.capabilities.eventKindFilter).toBe(true);
+      const filter = { scope: "host", kinds: ["session.changed"] };
+      const sub = await client.request<{ subscriptionId: string }>("events/subscribe", filter);
+      const created = await client.request<{ session: { id: string } }>("session/create", { title: "New" });
+      const sessionId = created.session.id;
+      await client.request("session/rename", { sessionId, title: "Live" });
+      await flush();
+      // A host-scope kind filter also sees the same kind from each session's
+      // stream (live only: it keeps the session cursor, not the host one).
+      expect(events.map((event) => [event.scope, event.kind])).toEqual([
+        ["session", "session.changed"], ["host", "session.changed"],
+      ]);
+      const after = client.cursorForHost();
+      expect(after?.sequence).toBe(2);
+      await client.request("events/unsubscribe", { subscriptionId: sub.subscriptionId });
+      await client.request("session/rename", { sessionId, title: "While away" });
+      await client.request("session/fork", { sessionId });
+      const resumed = await client.request("events/subscribe", { ...filter, after });
+      expect(resumed).toMatchObject({ replayComplete: true, starting: { epoch: after?.epoch, sequence: 5 } });
+      await client.request("session/rename", { sessionId, title: "Back" });
+      await flush();
+      expect(hostEvents().map((event) => [event.kind, event.sequence])).toEqual([
+        ["session.changed", 2], ["session.changed", 3], ["session.changed", 5],
+      ]);
+    } finally { await client.close(); }
+  });
+
+  it("counts only delivered session events across sparse and stale acknowledgements", async () => {
+    const h = await harness();
+    const { client, events } = await h.connect(VIEWER_TOKEN);
+    try {
+      const scope = { scope: "session" as const, sessionId: "s1" };
+      const { subscriptionId } = await client.request<{ subscriptionId: string }>("events/subscribe", { ...scope, kinds: ["turn.started"] });
+      const publish = (kind: "turn.started" | "item.completed" | "item.delta") =>
+        h.host.hub.publish({ ...scope, revision: 1, kind, payload: {} });
+      publish("turn.started");
+      publish("item.delta");
+      for (let index = 0; index < 1_000; index += 1) publish("item.completed");
+      publish("turn.started");
+      await client.request("events/ack", { subscriptionId, sequence: 1 });
+      await client.request("events/ack", { subscriptionId, sequence: 0 });
+      publish("turn.started");
+      await flush();
+      expect(events.map((event) => event.sequence)).toEqual([1, 1_002, 1_003]);
+    } finally { await client.close(); }
+  });
+
+  it("rejects malformed filters without creating a broad subscription", async () => {
+    const h = await harness();
+    const { client } = await h.connect(VIEWER_TOKEN);
+    try {
+      for (const kinds of [[], ["unknown"], ["session.changed", "session.changed"], "session.changed", null]) {
+        await expect(client.request("events/subscribe", { scope: "host", kinds })).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+      }
+      expect(h.host.hub.subscriptionCount()).toBe(0);
+    } finally { await client.close(); }
+  });
+});
+
 describe("RACP-WS remote-host profile", () => {
   it("creates, configures, forks, renames, and deletes sessions and publishes host events", async () => {
     const h = await harness();
