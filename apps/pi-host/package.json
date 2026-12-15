@@ -22,6 +22,7 @@
     "@pi-harbor/host-runtime": "workspace:*",
     "@pi-harbor/plugin-sdk": "workspace:*",
     "@pi-harbor/racp": "workspace:*",
+    "@pi-harbor/relay-client": "workspace:*",
     "@pi-harbor/shared": "workspace:*",
     "ws": "8.21.1"
   },

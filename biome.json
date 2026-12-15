@@ -12,6 +12,8 @@
 			"apps/desktop/src/features/settings/**/*.tsx",
 			"apps/desktop/electron/main/runtime/session-launch.ts",
 			"apps/desktop/electron/main/ipc/workspace-ipc.ts",
+			"apps/mobile/src/**/*.ts",
+			"apps/mobile/src/**/*.tsx",
 			"packages/shared/src/types/**/*.ts",
 			"scripts/check-architecture.mjs",
 			"scripts/e2e/*.mjs",
