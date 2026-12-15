@@ -1,5 +1,14 @@
 # 账号中继与远程会话共享设计
 
+> **Control authorization update ([ADR 0354](../../adr/0354-account-relay-control-consent.md)).**
+> This supersedes the Android scan or code-entry steps (A-02/A-03) and any
+> assumption that account trust grants mutual control. After same-account sign-in,
+> pending Android automatically displays six digits. A Desktop controller can
+> also display a code. Enter it and confirm locally on the target Desktop only.
+> Consent is one-way and Host-specific. Existing account-trust pairing remains
+> separate. The self-hosted relay matches the code; it is not an end-to-end key.
+> The remote session channel described below remains a design target.
+
 - 状态：提案，第 2 版，2026-12-01。§1.4 的第 1 至 3 条已由维护者确认，第 4、5 条待确认。尚未实现，本文不包含任何代码改动。
 - 范围：可自托管的账号中继服务 `pi-relay`；客户端的远程共享开关；同一账号下的设备互相远程使用会话；API 密钥同步。
 - 依据：2026-12-01 的 `main` 代码。文中 `路径:行号` 指向当时的仓库文件；同一处后面单独写的 `:行号` 沿用前面最近的文件。
@@ -237,7 +246,7 @@ apps/relay-server/src/
   link/             # 设备长连接、路由转发、信用窗口
   vault/            # 按 vaultId 分区的密文对象存储
   audit/            # 元数据审计、保留期清理
-  admin/            # 管理 CLI
+  admin/            # 管理 CLI 与管理界面
   db/               # SQLite 连接、迁移、仓储
 ```
 
@@ -330,9 +339,10 @@ audit_events(id, account_id, device_id, kind, peer_device_id, route_id,
 ### 6.6 部署与运维
 
 - `docker compose up` 启动 `pi-relay` 和 Caddy，Caddy 为 `RELAY_PUBLIC_URL` 自动申请证书。
-- 环境变量：`RELAY_PUBLIC_URL`、`RELAY_DATA_DIR`（SQLite 与备份）、`RELAY_LISTEN`（默认 `127.0.0.1:8787`）、`RELAY_TRUST_PROXY`、`RELAY_OPEN_SIGNUP`（默认 `0`）、`RELAY_AUDIT_RETENTION_DAYS`（默认 30）、`RELAY_VAULT_MAX_OBJECT_BYTES`、`RELAY_VAULT_MAX_ACCOUNT_BYTES`。
+- 环境变量：`RELAY_PUBLIC_URL`、`RELAY_DATA_DIR`（SQLite 与备份）、`RELAY_LISTEN`（默认 `127.0.0.1:8787`）、`RELAY_TRUST_PROXY`、`RELAY_OPEN_SIGNUP`（默认 `0`）、`RELAY_AUDIT_RETENTION_DAYS`（默认 30）、`RELAY_VAULT_MAX_OBJECT_BYTES`、`RELAY_VAULT_MAX_ACCOUNT_BYTES`、`RELAY_ADMIN_USERNAME`（默认 `admin`）、`RELAY_ADMIN_SECRET`（管理员密码，未设置即不提供管理界面）、`RELAY_ADMIN_PATH`（默认 `/admin`）。
 - 默认只监听本机，由反向代理终止 TLS。监听非本机地址又没有配置 TLS 时拒绝启动，除非显式打开开发模式。客户端只接受 `https://` 的中继地址（本机开发除外）。中继也可以只暴露在 Tailscale、WireGuard 这类内网里。
 - 管理 CLI：`create-account <email>`（输出开通码）、`issue-setup-code <email>`（重置口令用）、`disable-account`、`delete-account`、`reset-trust <email>`（§8.8）、`block-device <deviceId>`、`backup`（SQLite 在线备份）。
+- 管理界面：设置 `RELAY_ADMIN_SECRET` 后，同一批管理动作也可以在一个自托管的 HTML 界面上完成（详细设计 §2.10）。管理员在 `/admin/login` 用 `RELAY_ADMIN_USERNAME` 和该密码登录，浏览器获得 8 小时的内存会话 Cookie，可退出登录；既有 HTTP Basic 客户端沿用同一组账密。界面支持建账号并显示一次激活码、手动签发激活码或重置码、停用或启用、结束会话、重置信任链、删除账号、封禁设备、在线备份。界面与 CLI 共用实现，动作同样清信任缓存并关闭长连接；未设置密码时整条路径按 404 处理。
 - 日志是结构化 JSON，只含元数据。`/v1/health` 供容器探针使用。
 
 ### 6.7 中继能看到什么
@@ -1059,7 +1069,7 @@ apps/relay-server/                  # §6
 | 阶段 | 内容 | 验收 |
 |---|---|---|
 | P0 Host 前置修复 | §12 的 11 条；新 ADR 与规范草案（§20） | 真实 Rust/sidecar 路径上，`auto` 会话里上限为 `ask` 的远程 turn 写文件要等审批；吊销后已建立的连接立即断开；本机立即发送与排队投递并发时不丢消息；远程以 `auto` 新建会话被拒；现有 direct/SSH 测试全绿 |
-| P1 协议与中继 | `packages/shared` 的中继契约与签名内容（附录 D）；relay-server 的账号、开通码、令牌、限流、设备目录、信任链存储（结构、签名、按种类的签名者、频率与条目上限、CAS）、回执、配对信箱、长连接、按 vaultId 分区的保险库对象、审计、管理 CLI、Docker | 契约测试；签名按用途分离的测试；对象存储与 `S3Transport` 的条件读写用例一致；限流用例 |
+| P1 协议与中继 | `packages/shared` 的中继契约与签名内容（附录 D）；relay-server 的账号、开通码、令牌、限流、设备目录、信任链存储（结构、签名、按种类的签名者、频率与条目上限、CAS）、回执、配对信箱、长连接、按 vaultId 分区的保险库对象、审计、管理 CLI 与管理界面、Docker | 契约测试；签名按用途分离的测试；对象存储与 `S3Transport` 的条件读写用例一致；限流用例 |
 | P2 设备信任 | relay-client 的身份与指纹、信任链校验与本机签名记录、配对、恢复与设备复核、恢复密钥的替换规则、移除与回执、长连接；Desktop 账号页的登录、设备、配对、恢复 | 两台设备配对成功；E2E-RELAY-012 的配对与信任链部分；E2E-RELAY-015、016、018 |
 | P3 只读共享 | 端到端通道（含 `bye`、重放拒绝）；Desktop RACP Host 与 `desktop-host-operations`；connectors；共享开关；发现；会话列表、详情、attach、历史与事件重放 | E2E-RELAY-001 至 003；E2E-RELAY-012 的数据帧篡改与扣留检测部分；“本地 Agent + 远程工作区”路径的验证 |
 | P4 远程控制 | turn 的开始、排队、停止、打断、取消、提前；回答提问；审批；空闲会话的配置、fork、改名、压缩；工作区只读；撤回同意（`bye`、`bye.ack`、在线状态兜底）；`queue/resume`；来源设备标注；远程文本不做本机展开 | E2E-RELAY-004 至 011、E2E-RELAY-017 |
@@ -1223,6 +1233,11 @@ type LinkFrame =
 | `RELAY_RATE_LIMITED` | 触发限流 |
 | `RELAY_SETUP_CODE_REQUIRED` | 首次登录需要开通码 |
 | `RELAY_ACCOUNT_DISABLED` | 账号被停用 |
+| `RELAY_BAD_REQUEST` | schema 不符、多余字段、路径非法、设备公钥与已有行不一致（400）；长连接里也是坏帧的错误码 |
+| `RELAY_FORBIDDEN` | 权限不足（403），除 `RELAY_ACCOUNT_DISABLED`、`DEVICE_PENDING`、`DEVICE_BLOCKED` 等专门码以外 |
+| `RELAY_NOT_FOUND` | 没有这个路由、账号或资源（404）；配对信箱另有 `PAIRING_EXPIRED` |
+| `RELAY_PRECONDITION_FAILED` | 条件写不满足（412，保险库对象的 `If-Match`、`If-None-Match`），客户端按状态码处理 |
+| `RELAY_INTERNAL` | 中继内部错误（500），只返回 requestId，细节只进日志 |
 | `DEVICE_PENDING` | 设备尚未配对 |
 | `DEVICE_BLOCKED` | 设备已被移除或被管理员封禁 |
 | `DEVICE_LIMIT` | 超过设备数或待配对设备数上限 |

@@ -39,6 +39,111 @@ Remote Client of a `pi-host` on another machine (D375); operations that stay
 deferred are listed in §6.3 so that no binding invents them under another
 name.
 
+## 1.1 Account-relay session reader
+
+The self-hosted account relay uses an end-to-end Noise IK channel with
+ledger-verified device keys and a one-way grant on the target Desktop
+([ADR 0354](../../adr/0354-account-relay-control-consent.md)). Android only
+initiates outbound routes. Disabling sharing or revoking access closes the
+route and its subscriptions. The SSH profile is unchanged.
+
+On Android, sign-in shows the fixed relay, field-level validation and localized
+account or network errors. A control code is display-only. With control off,
+the Sessions tab links to Settings without enabling sharing. Otherwise show
+requests first, then recent sessions and computers. Distinguish offline, failed
+and empty listings. Opening a computer groups sessions by status and shows the
+mode and permission level. The reader separates messages, thinking and tools.
+Show known translated errors or direct the user to the computer, never raw
+remote diagnostics. Only a negotiated controller sees the multiline composer.
+Signing out from Settings or the account gate requires a confirmation naming
+the account when available. Dismissing it leaves the connection unchanged.
+Return to sign-in with confirmation only after successful local sign-out.
+
+On Desktop, `signedOut` always maps to `AccountState.email = null`, even if
+the local account document remembers an email. The sign-out response, state
+updates and initial read after restart must all return Settings to sign-in
+without clearing the saved device identity.
+
+On the controller Desktop, **Settings > Remote Hosts > Sessions** opens a
+session list for a connected account Host alongside ordinary paired Hosts.
+The directory MUST derive `relay-<deviceId>` entries from other devices with
+a non-empty Host ID in the verified account ledger, never from presence alone.
+It MUST NOT persist them in the paired Host registry or accept paired Host
+add/remove operations for these keys. A trusted controller may dial only when
+the relay is reachable, both peers have sharing enabled and the target is
+online. On every connection, including reconnects, the controller MUST match
+`server.hostId` from initialization against the ledger before requesting,
+publishing or routing any session.
+
+The account profile MUST NOT expose projects, workspace access, provider
+transfer, terminals or controls beyond the allowlist below, or forward
+sessions, history or events to another client. Loss of sharing, trust or the
+one-way grant MUST end active
+access. On sign-out, account switch or shutdown, the controller MUST detach
+old routes, drop cached session summaries and close subscriptions. A late
+transport or reply MUST NOT restore access, even for a reused device ID.
+Reconnection requires current authorization; a revoked grant cannot be reused.
+
+An `account-device` starts as a `viewer`. Besides initialization and
+`connection/ping`, it may call `session/list`, `session/attach`,
+`events/subscribe` with `scope: "session"`, `events/ack` and `events/unsubscribe`.
+List only visible, existing local sessions, excluding `native-pi:` and
+`remote:` IDs. Recheck visibility and locality on attach, subscribe and
+every mutation. The general role table does not expand this allowlist.
+
+Under [ADR 0356](../../adr/0356-relay-turn-controls-and-local-queue-review.md),
+negotiate optional `relayText` and `relayStop` independently at initialization.
+Each requires an explicit client declaration and a trusted Host callback
+authorizing it for the verified scope, current grant, sharing and ready
+policy. Recheck authorization at use. An enabled connection has `controller`
+and `viewer` roles, never a ceiling exemption. A missing or false capability
+disables that action; absent opt-in on either peer leaves legacy clients
+read-only. Neither roles nor generic queue capabilities suffice.
+
+[ADR 0357](../../adr/0357-account-relay-decisions.md) adds two independent
+decision capabilities. A `RacpClient` must opt into both `relayControl: true`
+and `relayDecisions: true` for decision access. Only a negotiated controller
+with a separate affirmative Host check (`localApprovalOnly: false`) may
+gain `approver` and the requested `relayApprovals` and/or `relayInputs`.
+By default decisions remain local. Neither `approver` alone nor the generic
+`approvals`, `inputRequests` or `serverRequests` capabilities authorize them.
+
+| Operation | Account-relay requirements |
+|---|---|
+| `turn/start` | `relayText`, `sessionId`, nonempty `idempotencyKey` and nonblank `input.text` only, with optional `input.messageId`. No `sessionMessageId` or attachments. Default `reject_if_busy`; `admission: "queue"` also requires `turnQueue`. |
+| `turn/stop` | `relayStop` and `{ sessionId, turnId }` matching the exact active turn. Never retarget a stale stop to its successor. |
+| `queue/resume` | `relayText` and `queueResume`, with `{ sessionId }`. Release the restart hold only (§5.2). |
+| `approval/respond` | `approver`, `relayApprovals` and exactly `{ sessionId, turnId, approvalId, decision, context: { requestId } }`. |
+| `input/respond` | `approver`, `relayInputs` and exactly `{ sessionId, turnId, inputId, answers, context: { requestId } }`. |
+
+Use pending items from the session snapshot or session events, never
+server-initiated requests. Require nonblank IDs and an unexpired pending
+item matching the session, turn and item ID. Recheck consent and the item
+at resolution. Reject stale, duplicate and competing responses without a
+second dispatch. `context.requestId` identifies the submission, not the item.
+
+For tools accept only an offered `allow-once` or `deny`. Reject `allow-session`
+and all caller-supplied `permissionMode` fields. For plans and goals, accept
+only an offered `reject` against a matching pending Host proposal. Return
+`FORBIDDEN` for `approve`: permission selection must stay local.
+For questions, validate one answer per question in order:
+`null` to skip or a nonempty list respecting the options and selection limit.
+
+Reject Host-wide subscriptions and every other write with `FORBIDDEN`,
+including session creation, configuration, steering, interruption, queue
+edits and unnegotiated decision methods. Clients MUST NOT automatically
+retry or replay mutations, even with an idempotency key. Refresh state
+before a new user action.
+
+A link outage defers delivery; it is not withdrawal. Within the original
+ledger and target device, an authenticated `bye` cancels only the
+sender's unclaimed work. Disabling Host sharing cancels such work for known
+controllers in that scope. Neither stops running turns. Verified removal on
+the same ledger also aborts that device's exact running turns by `sessionId`
+and `turnId`. An unbound legacy relay entry or one from another scope cannot
+be delivered or withdrawn on the strength of matching account and controller
+IDs. See the [withdrawal rules](../05-security/02-remote-control-security.md).
+
 ## 2. Terminology
 
 | Term | Meaning |
@@ -84,6 +189,7 @@ The client sends:
       "inputRequests": true,
       "attachments": true,
       "turnQueue": true,
+      "queueResume": true,
       "hostEvents": true,
       "history": true,
       "toolRelay": true,
@@ -113,12 +219,14 @@ The Host returns:
     },
     "capabilities": {
       "eventReplay": true,
+      "eventKindFilter": true,
       "snapshot": true,
       "approvals": true,
       "inputRequests": true,
       "attachments": true,
       "serverRequests": true,
       "turnQueue": true,
+      "queueResume": true,
       "hostEvents": true,
       "history": true,
       "remoteHostProfile": true,
@@ -260,13 +368,29 @@ type Turn = {
 
 Only one turn per session may be `running`, `waiting_approval`, or
 `waiting_input`. Up to `maxQueuedTurnsPerSession` turns may be `queued`; the
-Host releases them first-in first-out after the active turn's terminal event.
+Host drains promoted entries in click order, then the remaining queue in
+position order. Only eligible promoted input may join an active turn (§7.4).
 Queued turns and their idempotency keys are persisted by Rust host-core
-(D375), so a Host restart restores the queue in order. A restored queue is
-held; release resumes on the first controller attach, local or remote, so a
-reboot never starts work unattended.
+(D375). On restart the Host restores each nonempty queue in order and holds
+it. The optional snapshot field `queueHeld` and durable session events
+`queue.held` and `queue.resumed` (payload `{ queueHeld, queued }`) expose
+that state. Restoring authorization retries deferred delivery only for
+unheld queues. Account-device attach, prioritize and reorder never release
+a hold. Direct and SSH controllers and owners retain implicit release on
+controller/owner attach or a successful queue move.
+
+When the Host advertises `queueResume: true`, a controller or owner can call
+`queue/resume { sessionId }` (v1 mutation). It returns `{ released: boolean,
+queued: number }` with the depth before asynchronous delivery. Repeating it
+without a hold returns `released: false`. Release does not bypass authorization.
+Clients MUST NOT offer resume if the capability is absent or false.
+The hold is independent of a delivery claim. A resumed queue can still be
+blocked by an unresolved head. It remains inspectable and counts toward the
+queue depth and limit. Clients receive no claim token, relay binding or
+private queue principal, including in snapshots, events and errors.
+
 Runtime events received before a queued start is acknowledged belong to the
-dequeued turn being started. They must not change the next waiting entry's
+claimed turn being started. They must not change the next waiting entry's
 status or prevent that entry from being canceled.
 `canceled` is the terminal state of a queued turn that never started;
 `interrupted` is the terminal state of a started turn that was stopped or
@@ -300,6 +424,8 @@ type EventKind =
   | "session.changed"
   | "session.archived"
   | "host.changed"
+  | "queue.held"
+  | "queue.resumed"
   | "turn.queued"
   | "turn.started"
   | "turn.completed"
@@ -392,6 +518,7 @@ type SessionSnapshot = {
   session: Session
   activeTurn?: Turn
   queuedTurns: Turn[]
+  queueHeld?: boolean
   items: ItemSummary[]
   activeItems: ItemSummary[]
   pendingApprovals: ApprovalRequest[]
@@ -560,6 +687,7 @@ to this same catalog.
 | `turn/interrupt` | controller | Abort the turn now; cancels a queued turn; idempotent |
 | `turn/cancel` | controller | Remove a queued turn that has not started; idempotent |
 | `turn/prioritize` | controller | Move a queued turn to the head of its session's queue; idempotent |
+| `queue/resume` | controller | Release a held session queue when `queueResume` is advertised (§5.2) |
 | `approval/respond` | approver | Resolve one live approval request |
 | `input/respond` | controller | Resolve one live input request |
 | `attachment/create` | controller | Reserve a bounded attachment slot |
@@ -761,6 +889,7 @@ Request:
   "scope": "session",
   "sessionId": "ses_01J...",
   "after": { "epoch": "ep_7f", "sequence": 314 },
+  "kinds": ["turn.started", "item.completed"],
   "includeSnapshot": false,
   "context": { "requestId": "req_events_1" }
 }
@@ -782,6 +911,19 @@ Response:
 `session.changed`, `session.archived`, and `host.changed` for every session
 the principal may see, with its own epoch and sequence stream. Without a host
 subscription a client never learns about sessions the local user creates.
+
+Clients MAY supply `kinds` only when the Host advertises
+`capabilities.eventKindFilter: true` at initialization. Omit it for older Hosts
+or to receive all otherwise visible kinds. It MUST be a non-empty array of
+distinct `RacpEventKind` values. Invalid filters return `INVALID_ARGUMENT`
+without opening a subscription. The filter narrows replay and live delivery
+(including live ephemeral events) for this subscription only. It neither
+changes authorization nor adds session events to the Host stream.
+
+`after` and `starting` use the original stream's epoch and sequence. Filtering
+does not renumber events or change replay retention. After a complete replay,
+`starting.sequence` is one past the stream head, even when the last events
+were filtered out. Gaps between matching events do not imply lost delivery.
 
 The WebSocket server then sends `session/event` notifications. The HTTP server
 returns an SSE stream whose `id` is `"<epoch>:<sequence>"` and whose `data` is
@@ -838,6 +980,33 @@ The queue lives in the Host so every client, including the local desktop,
 sees the same pending prompts; a client-side queue is not part of the
 contract. A full queue returns `AGENT_BUSY` with `details.queueFull: true`.
 
+Desktop local immediate sends use Agent Host admission with `reject_if_busy`
+(DM-07). Main calls `deliverPrompt` for admitted prompts without re-entering
+renderer IPC. A busy immediate send is not silently queued.
+
+For durable queued delivery (HP-09, [ADR 0355](../../adr/0355-scoped-queue-delivery-claims.md)),
+Agent Host MUST claim the persisted head before either starting a turn or
+steering promoted input. After the claim, recheck authorization and current
+delivery conditions before calling the runtime. A failed claim permits no
+dispatch. The [private Host RPCs](06-host-rpc-protocol.md) settle as follows:
+
+- On confirmed acceptance, `complete` removes the row. This acknowledges
+  input, not completion of the running turn.
+- On definite non-acceptance (a pre-start `AGENT_BUSY`, `steer` returning
+  `false`, or deferral before dispatch), `release` restores eligibility in
+  place, preserving ID, priority, position, provenance and idempotency key.
+- An ambiguous runtime exception, crash or failed settlement leaves the
+  unresolved claim in durable quarantine. Never infer refusal from a timeout
+  or error text. Do not replay, cancel, promote, reorder or skip past that
+  row, even after restart or resume. Only [local review](01-ipc-protocol.md)
+  can dismiss it once no delivery is in flight. This is not exactly-once delivery.
+
+RACP and Agent Host share a live policy. Initialization reports a snapshot;
+subsequent requests on existing connections use the current policy. At
+queued delivery the Host reapplies the current ceiling to non-exempt work.
+A tighter ceiling narrows permissions; relaxing it cannot raise the mode
+above the one admitted. No policy update promotes an account viewer.
+
 The Host applies a remote permission ceiling: a turn started by a remote
 principal runs under the lower of `Session.permissionMode` and the Host's
 `remoteMaxPermissionMode` (default `ask`, ordered `ask` <
@@ -873,13 +1042,12 @@ The three operations share this shape and each returns the current turn state.
 - `turn/interrupt` is the local abort: the Host stops the stream, cancels
   interruptible tools, and ends the turn as `interrupted`. Completed writes
   are never rolled back. On a queued turn it behaves as `turn/cancel`.
-- `turn/cancel` removes a queued turn and marks it `canceled`; on a started
-  turn it returns `CONFLICT`.
-- `turn/prioritize` moves a queued turn to the head of its session's queue
-  (the desktop's "send now") and emits `turn.queued` with the new position;
-  it never touches the running turn, so a client that wants the entry to
-  start at the next boundary also calls `turn/stop`. On a started turn it
-  returns `CONFLICT`.
+- `turn/cancel` removes an unclaimed waiting turn and marks it `canceled`;
+  it cannot cancel a claimed input or a started turn.
+- `turn/prioritize` appends an eligible waiting turn to the priority block
+  and emits `turn.queued` with its new position. It does not request a stop.
+  Eligible input can be delivered by steering under the active turn's grants;
+  otherwise it waits for a turn boundary. Promotion cannot pass a claim.
 
 A late call after a terminal event is a successful no-op. None of the three
 rewinds a persisted transcript.
@@ -958,10 +1126,12 @@ The Host MAY evict old durable events after the limit. Eviction and epoch
 change MUST make the cursor invalid and cause `resync.required`, never silent
 loss.
 
-WebSocket clients SHOULD send `events/ack` with the highest applied durable
-sequence. The Host MAY use the acknowledgment to release transport buffers, but
-it MUST NOT delete durable session state solely because a client acknowledged
-an event.
+WebSocket clients SHOULD send `events/ack` with the `subscriptionId` and the
+highest applied durable `sequence`. Only delivered durable events count toward
+that subscription's outstanding limit. An ACK clears those through the supplied
+sequence; gaps, duplicate ACKs and older ACKs do not add outstanding events.
+The Host MAY release transport buffers but MUST NOT delete durable session
+state solely because a client acknowledged an event.
 
 When a client is too slow for the send queue, the Host MAY drop ephemeral
 events first. If durable events would be lost, it MUST close the subscription

@@ -59,14 +59,137 @@ an authority that the authenticated principal does not already have.
 ### 3.1 Client to Gateway
 
 The production Gateway MUST validate an established identity before routing.
-D385 makes remote control user-local by construction. No project-operated
-identity or account service is in the path: the only credential a client ever
-holds is a device token issued by the user's own Host at pairing (§3.4). A
-Gateway, if a user runs one, is self-hosted on the user's infrastructure and
-admits clients with those same Host-issued device credentials; it validates
-the token's Host id, expiry, and revocation state before routing. OIDC
-federation and the pi-backend account service are out of scope for remote
-control, and refresh tokens do not exist in this model.
+D385 excludes project-operated identity and account services. In the SSH and
+Gateway profiles, the client holds a device token issued by the user's own
+Host at pairing (§3.4). A self-hosted Gateway validates that token's Host ID,
+expiry and revocation state before routing. Neither profile uses account
+refresh tokens. OIDC federation and the pi-backend account service remain
+out of scope.
+
+#### Separate profile: self-hosted account relay
+
+[ADR 0354](../../adr/0354-account-relay-control-consent.md) permits account
+access and refresh tokens for the user's own relay. They authenticate account
+operations only. The relay is trusted to enforce account isolation and match a
+code to the correct controller. It sees the code; a malicious relay could
+substitute a pending identity. The code is not an end-to-end key, a Host
+credential or proof of peer identity independent of the relay.
+
+The self-hosted relay's separate operator console is disabled unless
+`RELAY_ADMIN_SECRET` is configured. It admits exactly one administrator account,
+`RELAY_ADMIN_USERNAME` (default `admin`), with that secret as its password. The
+HTML login form issues an eight-hour, in-memory session cookie with `HttpOnly`
+and `SameSite=Strict`, plus `Secure` when the public relay URL uses HTTPS.
+Restarting the relay revokes every form session and logout revokes the current
+one. Existing HTTP Basic access uses the same user name and password. Login and
+every state-changing form POST enforce the same-origin check; repeated bad
+credentials are throttled by client IP without locking out a correct credential.
+Only `RELAY_DEV=1` permits a narrow local exception: when both configured and
+supplied hosts are loopback, `localhost`, `127.0.0.1` and `::1` may alias one
+another only with the same scheme and port. A development browser that sends
+`Origin: null` is accepted only when the configured public host and request Host
+are both loopback. Production never trusts request `Host` or accepts these
+aliases or a null Origin.
+Activation codes remain one-time, expire after 24 hours, are displayed only once
+and are stored only as hashes, never in audit records or logs. Their redirect
+URLs carry only an opaque single-use handoff ID; the code itself waits in a
+bounded, five-minute in-memory slot and is consumed by the first landing-page
+read, so reloads, browser history and crafted code query parameters cannot
+redisplay it.
+
+- The same-account controller displays six digits. Pending Android does this
+  automatically after sign-in, with no scanning or code entry. Desktop can
+  also act as controller. Only the target Desktop accepts local entry and
+  confirmation. The relay MUST restrict codes to one account, expire them
+  after five minutes, rate-limit creation and redemption, and reject reuse,
+  self-redemption and stale controller sessions.
+- The trusted target MUST verify device keys and ledger identity before
+  granting control. It may sign a new device admission without vault access.
+  Neither that admission nor separate account-trust pairing grants control.
+  A legacy signed descriptor with a null Host ID MUST NOT be upgraded in place.
+- The local grant binds the account and genesis, target device and Host ID,
+  and controller identity and keys. It MUST NOT apply in reverse, on another
+  Host or after the controller is removed from the current ledger. It confers
+  no SSH owner exemption, session access or transport by itself.
+- Android MUST initiate routes only. For RACP both peers MUST enable sharing.
+  For `purpose: "withdrawal"` only the sender may have sharing off. Both
+  routes require Noise IK (`Noise_IK_25519_AESGCM_SHA256`) bound to account,
+  device IDs and route ID. Peers MUST check the authenticated purpose against
+  the route, verify static keys and ledger consistency, and the target MUST
+  recheck the one-way grant. Loss of sharing, trust or authorization MUST end
+  RACP access and subscriptions.
+- Only allow access to currently visible, existing local sessions. The
+  default `viewer` can list, attach, subscribe to session events, acknowledge
+  and unsubscribe. [ADR 0356](../../adr/0356-relay-turn-controls-and-local-queue-review.md)
+  permits `controller` plus `viewer` without a ceiling exemption only when a
+  trusted Host callback verifies scope, current sharing, grant and policy
+  readiness and the client explicitly opts in. Recheck on every mutation.
+  Missing capabilities grant nothing; old peers remain read-only.
+- Enforce the [account allowlist](../03-runtime/19-remote-agent-control-protocol.md#11-account-relay-session-reader):
+  `relayText` permits plain text starts (`turnQueue` for queued admission)
+  and, with `queueResume`, explicit resume. `relayStop` permits stopping only
+  the exact active turn. Deny Host-wide subscriptions, server-initiated
+  requests and writes outside this allowlist. Never automatically replay
+  a mutation. SSH is unchanged.
+- Desktop stores `ceiling` (default `ask`) and `localApprovalOnly` (default
+  `true`) locally per trusted account, ledger genesis and local device. Only
+  publish validated, atomically saved changes for the current identity.
+  A missing file uses defaults; an unreadable or invalid file blocks access.
+  RACP and Agent Host share the live ceiling. Changing `localApprovalOnly`
+  closes account connections and requires fresh negotiation. Neither
+  setting alone enables sharing or grants controller or approver rights.
+- Under [ADR 0357](../../adr/0357-account-relay-decisions.md), only an
+  authorized controller with explicit decision opt-in and a separate live
+  Host check permitting decisions (`localApprovalOnly: false`) may gain
+  `approver`. Require `relayApprovals` for approvals and `relayInputs` for
+  answers. Missing, failed or stale checks MUST deny access. Bind each
+  response to a still-pending, unexpired request in the exact visible local
+  session and turn. Reject duplicates, wrong targets and unoffered actions.
+  Allow only `allow-once` or `deny` for tools, never `allow-session` or a
+  caller-selected `permissionMode`. For a plan or goal, permit only `reject`
+  against a matching pending Host proposal. Approval stays local.
+- Android MUST obtain system device confirmation for each submission,
+  including denials and answers. A UI confirmation alone is insufficient.
+  Cancellation, failure, unavailability or a change in connection, target
+  or authority during confirmation MUST prevent submission. Never cache
+  confirmation or retry a lost response. Refresh pending state instead.
+- For relay work the canonical subject `relay:<accountId>:<deviceId>` already
+  identifies the account and controlling device. Only Desktop Main at admission
+  may supply `relayScope = SHA256(JSON.stringify([genesisHash,localDeviceId]))`
+  from the verified ledger genesis and receiving device. This is a binding,
+  not a credential. Do not accept it from a client, infer it on restore or
+  substitute the rotating ledger head. Scope alone grants no access.
+- Require the exact subject and scope for delivery, withdrawal, Host sharing
+  shutdown and verified removal. Missing legacy bindings or mismatches MUST
+  NOT be repaired, dispatched or canceled by a different ledger or target,
+  even when both IDs recur. Non-relay local, direct and SSH admissions do not
+  require a relay binding.
+- For queued starts and promoted steering, check identity, verified ledger
+  head, scope, sharing, relay readiness and controller grant again after the
+  durable claim and before dispatch. Missing evidence or link loss defers
+  delivery; it is not revocation. A pre-dispatch deferral releases the claim
+  in place. An unresolved claim blocks replay and cancellation. Never expose
+  queue subjects, scope, tokens or raw identity evidence to clients in queue
+  summaries, events or errors. See [ADR 0355](../../adr/0355-scoped-queue-delivery-claims.md).
+- Only the local operator may dismiss an unresolved or legacy entry after
+  review and a second confirmation. Recheck the session, turn, review kind
+  and absence of in-flight delivery. Never expose that operation over RACP.
+  Dismissal neither resends input nor stops running work or releases a hold.
+- On sharing disable or sign-out, persist a pending `bye` per target. Retry
+  the same `withdrawalId` until a matching `bye.ack` from that peer, including
+  before handing a new ordinary transport to RACP. Pending withdrawals and
+  receipts are scoped by account, genesis and local device.
+- A withdrawal-only route MUST never reach RACP. Accept one authenticated
+  `bye`, then close after `bye.ack`; reject RACP frames. For either route,
+  derive the sender from the authenticated peer. Acknowledge a new ID only
+  after durable cancellation of matching queued turns and persistence
+  of the receipt. Failure means no ACK. A retained duplicate gets the same
+  ACK without canceling later work. Presence alone is not a withdrawal.
+  RC-14: a matching unresolved claim MUST NOT receive `bye.ack`. Neither
+  `bye` nor disabling Host sharing aborts running work. Only verified device
+  removal in the same scope also aborts that device's exact running turns.
+
+#### Gateway authentication profiles
 
 Because a browser cannot set request headers on the `WebSocket` and
 `EventSource` APIs, the Gateway offers two authentication profiles:
@@ -273,6 +396,7 @@ than raw SSH stderr, tokens, password/private-key paths or forwarded URLs.
 | Read session history | yes | yes | yes | yes |
 | Create/attach as viewer | yes | yes | yes | yes |
 | Start or queue a turn | no | yes | optional | yes |
+| Resume a held queue (when advertised) | no | yes | no | yes |
 | Stop, interrupt, or cancel a session turn | no | yes | optional | yes |
 | Resolve tool approval (`allow-once`, `deny`) | no | no by default | yes | yes |
 | Resolve tool approval with `allow-session` | no | no | policy | yes |
@@ -301,7 +425,7 @@ The following client fields are advisory only or forbidden:
   permission-mode field is the explicit selection on a Plan/Goal `approve`,
   and it is validated against `allowedPermissionModes`;
 - `admission: "queue"` cannot bypass single-turn execution; it only places a
-  bounded, cancelable entry in the Host queue;
+  bounded entry in the Host queue, cancelable until claimed for delivery;
 - `workspaceRoot` cannot replace a Host-owned project binding;
 - `toolName` cannot select a tool outside the Host catalog;
 - `confirm` cannot replace an approval request or create an approval result;
@@ -332,6 +456,13 @@ withhold nothing. Its turns report the session's own mode as
 `effectivePermissionMode`. The Host policy `applyCeilingToPairedDevices`
 (default off) re-applies the ceiling to paired devices for an operator who
 wants every remote turn to start at `ask`.
+
+For a non-exempt principal authorized to create or configure a Session, the
+Host MUST reject an explicit `permissionMode` above `remoteMaxPermissionMode`
+with `FORBIDDEN` rather than silently lowering it. If omitted, `session/create`
+uses the lower of the Host default and the ceiling; `session/configure` leaves
+the durable mode unchanged. The SSH exemption above still applies. Account
+relay principals cannot call either operation.
 
 `allow-session` is offered to a remote approver only when Host policy allows
 remote session grants; otherwise the request's `allowedDecisions` omit it. A
@@ -533,7 +664,7 @@ The Gateway MUST be able to revoke:
 - a pending attachment or upload target.
 
 Revocation closes active connections, prevents new mutations, cancels queued
-turns the revoked principal submitted, and leaves the Agent Host's local turn
+turns still cancelable in the revoked scope, and leaves the Agent Host's local turn
 policy unchanged. A running turn is interrupted only when the revoked scope or
 incident policy explicitly requires it; revocation must not silently replay or
 roll back a completed turn.

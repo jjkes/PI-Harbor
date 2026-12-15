@@ -2,7 +2,7 @@
 
 - Baseline Version: `0.4.22`
 - Date: `2026-10-08`
-- Status: `Frozen for implementation details (indefinite local permission approvals + Plan checkpoint artifact + approval/execution startup fence + protocol v11 + schema v16 + host-owned plugin session import/read/update/delete P0/P1 + selectable shell catalog + icon-free composer prompt row + turn-boundary context checkpoint compaction + session-scoped work panel + edge-specific work-panel/chat resize ownership + models.dev chat model catalog + provider/runtime safety + M5 hardening + settings IA + project archive + sidebar organization + app update delivery + three-platform release + Extensions page density and theme-readable actions + custom global UI font + ChatGPT-style logical project groups + categorized plugin providers in Add Service)`
+- Status: `Frozen for implementation details (indefinite local permission approvals + Plan checkpoint artifact + approval/execution startup fence + protocol v11 + schema v33 + host-owned plugin session import/read/update/delete P0/P1 + selectable shell catalog + icon-free composer prompt row + turn-boundary context checkpoint compaction + session-scoped work panel + edge-specific work-panel/chat resize ownership + models.dev chat model catalog + provider/runtime safety + M5 hardening + settings IA + project archive + sidebar organization + app update delivery + three-platform release + Extensions page density and theme-readable actions + custom global UI font + ChatGPT-style logical project groups + categorized plugin providers in Add Service)`
 - Language policy: **English-first**
 - Backend policy: **Rust host core + pi agent sidecar**
 
@@ -124,6 +124,20 @@
 > approval vocabulary, and D375 schedules the SSH-tunnel remote Host first
 > while Gateway and browser access stay unscheduled. None of them changes the
 > current exclusion.
+>
+> [ADR 0354](../adr/0354-account-relay-control-consent.md) requires a one-way
+> grant for account relay access to visible, existing local sessions.
+> [ADR 0356](../adr/0356-relay-turn-controls-and-local-queue-review.md) keeps
+> legacy peers read-only and allows negotiated text, exact active-turn stop
+> and explicit queue resume under the live Host policy, without SSH exemption.
+> [ADR 0357](../adr/0357-account-relay-decisions.md) keeps approvals and
+> answers local by default (`localApprovalOnly: true`). Remote responses
+> require separate negotiation, current Host consent and an exact pending
+> request. Android must obtain system device confirmation before each response.
+> [ADR 0355](../adr/0355-scoped-queue-delivery-claims.md) keeps relay scope and
+> delivery claims private (SQLite v32 to v33, Host protocol v11). Local review
+> can dismiss an unresolved or legacy entry without replay or release of a
+> restart hold. Resume cannot bypass authorization or clear a claim.
 
 ## Frozen Decisions
 
@@ -239,7 +253,7 @@ details:
 6. focused migration, policy, streaming, timeout, recovery, and rendered
    EN/zh-CN verification
 
-The frozen protocol remains v9 and storage schema remains v10. Future changes
+The M6 versions above are historical. Subsequent amendments
 must preserve the automated M6 scenarios E2E-104 through E2E-117 or update the
 relevant decision record before changing the contract.
 > D623 / ADR 0064 amends the inline automatic compaction trigger to 90% of

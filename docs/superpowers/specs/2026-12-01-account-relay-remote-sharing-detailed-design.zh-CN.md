@@ -1,5 +1,14 @@
 # 账号中继与远程会话共享：详细设计
 
+> **Control authorization update ([ADR 0354](../../adr/0354-account-relay-control-consent.md)).**
+> This supersedes the Android scan or code-entry steps (A-02/A-03) and any
+> assumption that account trust grants mutual control. After same-account sign-in,
+> pending Android automatically displays six digits. A Desktop controller can
+> also display a code. Enter it and confirm locally on the target Desktop only.
+> Consent is one-way and Host-specific. Existing account-trust pairing remains
+> separate. The self-hosted relay matches the code; it is not an end-to-end key.
+> The remote session channel described below remains a design target.
+
 - 状态：草案，第 1 版，2026-12-01。尚未实现，本文不包含代码改动。
 - 上游：[概要设计](2026-12-01-account-relay-remote-sharing-design.zh-CN.md)（第 2 版）。本文只补实现所需的细节；目标、取舍和安全论证以概要设计为准，这里不重复。
 - 原型：`docs/design/account-relay-remote-sharing.html`，界面编号见 §0.4。
@@ -252,6 +261,9 @@ sequenceDiagram
 | `RELAY_VAULT_MAX_ACCOUNT_BYTES` | `67108864` | 不小于单对象上限 |
 | `RELAY_DEV` | `0` | 新增。开发模式：放开监听地址和 `http://` 限制 |
 | `RELAY_LOG_LEVEL` | `info` | 新增。任何级别都不输出被脱敏的字段 |
+| `RELAY_ADMIN_USERNAME` | `admin` | 新增。唯一管理员账号，1 至 64 个 `[A-Za-z0-9._@-]` 字符；表单登录与 HTTP Basic 共用 |
+| `RELAY_ADMIN_SECRET` | 未设置 | 新增。设置后开启自托管管理界面（§2.10），作管理员密码；未设置或为空时整条管理路径落到普通 404 |
+| `RELAY_ADMIN_PATH` | `/admin` | 新增。管理界面的路径前缀，不能是 `/v1`，也不能以 `/v1/` 开头 |
 
 配置在启动时一次性校验，失败就打印原因并以非零码退出。概要设计 §15 的其余限额写成 `config.ts` 里的 `LIMITS` 常量，不开放成环境变量，P6 压测后再决定哪些要开放。
 
@@ -530,7 +542,7 @@ stateDiagram-v2
 - 整库删除：`DELETE /v1/vaults/{vaultId}` 在一个事务里删除该 vault 的全部对象和包装。`vaultId` 是链上最新 `vault.set` 引用的 vault 时，返回 409 `VAULT_ROTATION_PENDING`。
 - 孤立回收：每天一次。既不是链上最新、也不是上一个 `vault.set` 引用的 vault，且 30 天没有写入，就整库删除，写审计 `vault.gc`。这一条处理轮换失败后没人清理的暂存 vault（§6.15 第 8 条）。
 
-### 2.10 审计、日志与管理 CLI
+### 2.10 审计、日志与管理入口
 
 - 审计类别：`auth.login`、`auth.login_failed`、`auth.refresh_replay`、`auth.logout`、`auth.password`、`device.pending`、`device.cleared`、`device.blocked`、`ledger.append`（只记 seq 和种类）、`pairing.*`、`link.open`、`link.close`、`route.*`（对端、routeId、字节数、结果）、`vault.delete`、`vault.gc`、`admin.*`。不记 IP、口令、令牌、开通码、请求正文。每六小时按 `RELAY_AUDIT_RETENTION_DAYS` 删除过期记录。
 - 日志用一行一条的结构化 JSON（`audit/log.ts`），只含元数据：时间、级别、事件、requestId、方法、路径、状态码、耗时。脱敏字段（按字段名不分大小写，任意深度）：`authorization`、`cookie`、`password`、`oldPassword`、`newPassword`、`setupCode`、`accessToken`、`refreshToken`、`body`、`wrapper`。长连接的 `link.hello` 不进日志，请求正文和保险库正文从不传入。
@@ -541,6 +553,15 @@ stateDiagram-v2
   - `reset-trust <email>`：在一个事务里删除该账号的信任链条目、回执、配对信箱、保险库对象与包装，设备全部置为 `pending`，令牌保留，发新的 `activate` 码（旧的开通码、重置码一并作废）；然后关闭账号的全部长连接。旧设备重连后拉到空链或新的创世条目，进入 `genesis_changed`（§3.13、P-21），不会被直接登出。
   - `block-device <deviceId>`：设备置为 `blocked`，吊销令牌，关闭长连接和路由。不改信任链，设备之间是否互信仍看各自的链。
   - `backup`：`VACUUM INTO 'backups/relay-<时间>.sqlite'`，保留最近 7 份。
+- 管理界面：设置 `RELAY_ADMIN_SECRET` 时，中继在 `RELAY_ADMIN_PATH` 下提供一组自托管 HTML 页面（`admin/surface.ts` 路由与查询、`admin/pages.ts` 模板）。`RELAY_ADMIN_USERNAME` 指定唯一管理员账号（默认 `admin`），该 secret 是管理员密码。未设置或为空时整条路径落到普通 404，部署漏配不会意外暴露。
+  - 登录：管理员在 `/admin/login` 提交账号和密码；成功后用 303 返回管理首页并签发随机会话 Cookie。Cookie 带 `HttpOnly`、`SameSite=Strict` 和管理路径 `Path`，公开地址为 HTTPS 时还带 `Secure`，有效期 8 小时。服务端只保存令牌摘要，最多保留 128 个内存会话，重启即全部失效；`POST /logout` 吊销当前会话并清除 Cookie。既有 HTTP Basic 客户端继续可用，但必须使用同一组账号和密码。表单或 Basic 凭据连续输错都按 IP 退避，超限返回 429 与 `Retry-After`，正确凭据不被错误尝试锁死。
+  - 页面：概览（协议版本、运行时长、监听与公开地址、数据库文件大小、计数、最近 10 条审计、立即备份）、账号列表（按邮箱片段搜索，最多 200 个，含新建账号表单）、账号详情（状态、创世设备、账本头 `seq` 与前 12 位 head hash、活跃会话数、设备表）、审计（按类型筛选，最近 200 条）、删除确认页。
+  - 动作与 CLI 一一对应：新建账号并显示一次激活码、手动生成激活码或签发重置码、停用或启用、结束全部会话、重置信任链、删除账号、封禁设备、清除待配对设备、在线备份。它们调用 `admin/actions.ts` 里的同一批函数，动作自己写 `audit_events` 行，所以两条入口的结果不会分叉。
+  - 动作提交后按 `AdminSync` 通知运行中的中继：`reset-trust`、`delete-account` 清该账号的信任缓存并以 1001 关闭它的长连接；`disable-account`、`block-device` 走策略路径（1008，携带 `RELAY_ACCOUNT_DISABLED` 或 `DEVICE_BLOCKED`）。管理套接字与管理界面共用同一份钩子。
+  - CSRF：所有 `POST`（包括登录和退出）要求同源，即 `Origin`（缺时用 `Referer`）的 origin 与配置的 `RELAY_PUBLIC_URL` origin 一致，否则 403；不信任可被客户端控制或经代理改写的请求 `Host`。仅 `RELAY_DEV=1` 时，若配置与来源主机都是回环地址，允许 `localhost`、`127.0.0.1`、`::1` 在同协议、同端口下互为别名；本地浏览器发送 `Origin: null` 时，要求配置公开主机和请求 Host 都是回环地址。生产模式不允许这些例外。两者都缺时视为非浏览器调用，由会话 Cookie 或 Basic 凭据把关。表单请求体上限 8 KiB。
+  - 页面是无框架、无前端脚本的手写 HTML，每个动态值都转义；响应带 `default-src 'none'; style-src 'unsafe-inline'; form-action 'self'` 的 CSP，以及 `x-frame-options: DENY`、`referrer-policy: no-referrer`、`cache-control: no-store`。
+  - 新签发的代码只出现在动作 303 跳转后的那一次渲染里，库里只有哈希，既不进审计也不进日志。跳转 URL 只携带随机的一次性交接 ID；代码明文只在服务端内存中最多等待 5 分钟（最多 32 个），落地页读取时立即删除，刷新、回退或伪造 `code` 查询参数都不能再次显示。删除账号必须把该账号的邮箱再输一遍，不一致只回到确认页，不删除任何行。
+  - 页面不展示口令哈希、令牌、包装密钥和账本正文，与 §2.3 的“中继不保存明文”一致。
 
 ### 2.11 部署与运维
 
@@ -572,6 +593,7 @@ stateDiagram-v2
 | T-RS-16 | 集成 | 审计和日志里没有口令、令牌、开通码、IP 和保险库正文（概要设计 §17.3 E2E-RELAY-014 的中继部分） | §2.10 |
 | T-RS-17 | 集成 | 管理套接字执行 `reset-trust` 后缓存清空、长连接关闭、设备变为 `pending`；服务不在时 CLI 直接开库 | §2.10 |
 | T-RS-18 | 集成 | `SIGTERM`：长连接以 1001 关闭，进行中的请求完成，数据库正常关闭 | §2.11 |
+| T-RS-19 | 集成 | 管理界面：无凭据显示登录页，只有配置的管理员账密能登录；会话 Cookie 的 HttpOnly/SameSite/Secure、8 小时过期和退出均生效，连续错误按 IP 限流且正确账密不被锁死；登录后新建账号及手动签发的激活码能激活首台设备（库里只有哈希）；页面执行 `reset-trust`、`block-device` 时与 CLI 一样关闭长连接（1001 / 1008 `DEVICE_BLOCKED`）；删除账号要求回输邮箱，不一致不删任何行；跨站 `POST` 返回 403；未设置 `RELAY_ADMIN_SECRET` 时整条路径 404 | §2.10 |
 
 ### 2.13 实施任务
 
@@ -587,7 +609,7 @@ stateDiagram-v2
 | RS-08 | `link/routes.ts`：路由、转发、信用窗口；`purpose: "withdrawal"` | P1；`purpose` 在 P4 | RS-07 | T-RS-12、13 |
 | RS-09 | `vault/`：对象、包装、配额、整库删除、孤立回收 | P1 | RS-05 | T-RS-14、15 |
 | RS-10 | `audit/` 与日志脱敏 | P1 | RS-01 | T-RS-16 |
-| RS-11 | `admin/`：套接字与 CLI | P1 | RS-05、RS-07 | T-RS-17 |
+| RS-11 | `admin/`：套接字、CLI 与管理界面 | P1 | RS-05、RS-07 | T-RS-17、19 |
 | RS-12 | Dockerfile、compose、Caddyfile、优雅退出、部署文档 | P1 | RS-01 至 RS-11 | T-RS-18；按文档部署一次 |
 
 ### 2.14 差异与待确认
@@ -604,6 +626,7 @@ stateDiagram-v2
 10. `reset-trust` 把设备置为 `pending` 并保留令牌，让旧设备能发现创世变化（P-21），而不是被直接登出。概要设计 §8.8 没有说明设备和令牌怎么处理。
 11. 限流状态和挑战值只在内存里，中继重启后清零。
 12. 登录失败统一返回 `RELAY_AUTH_REQUIRED`，界面在登录场景显示“邮箱或口令不正确”（§7.7），附录 B 没有单独的“口令错误”码。
+13. 新增自托管的 Web 管理界面（§2.2 的 `RELAY_ADMIN_USERNAME`、`RELAY_ADMIN_SECRET`、`RELAY_ADMIN_PATH`，§2.10）：管理员账密表单登录与内存会话、手动生成激活码，其余动作与 CLI 相同；页面不展示口令哈希、令牌、包装密钥和账本正文。概要设计 §6.6 只写了管理 CLI，也没有这三个环境变量。
 
 ## 3. relay-client 与协议核心
 
@@ -2283,13 +2306,14 @@ flowchart LR
 
 - 概要设计，确认后逐条改：
   - §9.4、§9.8 与附录 A：撤回专用路由，`route.open` 与 `route.incoming` 的 `purpose` 字段（§10.1 第 3 条）。
-  - 附录 B：`RELAY_BAD_REQUEST`、`RELAY_FORBIDDEN`、`RELAY_NOT_FOUND`、`RELAY_PRECONDITION_FAILED`、`RELAY_INTERNAL`（§2.14 第 5 条）。
+  - 附录 B：`RELAY_BAD_REQUEST`、`RELAY_FORBIDDEN`、`RELAY_NOT_FOUND`、`RELAY_PRECONDITION_FAILED`、`RELAY_INTERNAL` 已补入；保险库的 `VAULT_QUOTA_EXCEEDED`、`VAULT_KEY_UNTRUSTED`、`VAULT_ROTATION_PENDING` 原本就在表里（§2.14 第 5 条）。
   - §6.3 与 §7.1：`POST /v1/auth/register`、`DELETE /v1/devices/{deviceId}`，以及开放注册的流程（§2.14 第 3、4 条，§10.1 第 15 条）。
   - §8.1 与附录 D：`deviceId` 和指纹的 Crockford base32 编码，恢复密钥的派生（§3.9）。
   - §2.2 第 9 条：`CONFIG_SYNC_AUTH` 前缀已经存在，缺的是令牌更新后自动恢复（§6.15 第 3 条）。
   - §8.3 与 §13：信任链分叉统一按 §13 处理（§10.1 第 16 条）。
   - §11.2：`changePassword` 等新通道和新的私有 RPC（§7.10 第 1 条、§6.15 第 1 条）。
   - §11.5：页面位置与 P-21（§10.1 第 6、7 条）。
+  - §6.6 与环境变量清单：自托管管理界面及其 `RELAY_ADMIN_USERNAME`、`RELAY_ADMIN_SECRET`、`RELAY_ADMIN_PATH` 已补入（§2.14 第 13 条）。
   - 多端（[多端文档](2026-12-01-account-relay-android-app-detailed-design.zh-CN.md) §11）：中继地址打包时固定；新增安卓 App 与阶段 P7；设备描述的 `hostId`、`wrapPub` 可以为 `null`；长连接加应用层心跳；附录 B 新增 `RELAY_NOT_CONFIGURED`、`RELAY_ORIGIN_MISMATCH`。
   - §10.1、§10.2 里其他被确认的条目。
 - 概要设计 §20 列出的规范、ADR、隐私政策和中文镜像。

@@ -558,6 +558,28 @@ Responses with a wrong proposal, session, turn, tool-call, version, or expired
 host-owned deadline fail with a stable Plan/Goal approval error. There is no
 request-changes action.
 
+#### Account-relay decisions
+
+The [account profile](19-remote-agent-control-protocol.md#11-account-relay-session-reader)
+does not expose arbitrary IPC calls. On the receiving Desktop, keep
+`localApprovalOnly: true` by default. Main must check the current sharing
+policy separately from turn control. The Host must validate the negotiated
+capability, `approver` role and exact pending session, turn and item before
+the bridge invokes a local handler. The submission's `context.requestId` is
+not the runtime request ID.
+
+- `toolResolvePermission` receives the original `{ requestId, decision }`;
+  a relay tool decision is `allow-once` or `deny`, never `allow-session`.
+- `askToolResolve` receives the original `sessionId` and `requestId` with
+  the validated positional `answers`.
+- For a plan or goal, accept only `reject` against a matching `plans.pending`
+  proposal. The Host supplies proposal metadata for `plansResolve`; the
+  rejection carries neither a mode nor a model. Keep `approve` local because
+  it requires explicit permission selection.
+
+Keep local resolution and account responses on the same pending item.
+Do not dispatch a duplicate, retarget a stale reply or replay it on reconnect.
+
 ### 5.5 getStatus
 
 ```ts
@@ -594,8 +616,8 @@ type AgentStatus = {
 The Host owns the per-session prompt queue; the renderer mirrors it. A
 Send-while-running pushes through `pi-desktop/agent/queue/push` and the
 headless Agent Host module admits, orders, and drains the durable entries
-(`turn_queue`, schema v18). Every change is fanned out as
-`pi-desktop/agent/event/queueChanged`.
+(`turn_queue`, schema v33). Public queue changes are fanned out as
+`pi-harbor/agent/event/queueChanged` (`IPC.event.agentQueueChanged`).
 
 ```ts
 type AgentQueuePushRequest = {
@@ -612,6 +634,7 @@ type QueuedTurnSummary = {
   attachments?: AgentPromptAttachment[];
   position: number;   // 1-based queue position
   priority?: number;  // set only for a promoted entry; the click order
+  review?: 'unresolved' | 'legacy'; // local queue only; never in flight
   createdAt: string;
 };
 
@@ -620,8 +643,23 @@ type QueuedTurnSummary = {
 // pi-desktop/agent/queue/remove     -> { ok: true }   (turnId)
 // pi-desktop/agent/queue/prioritize -> { ok: true }   (turnId; "send now")
 // pi-desktop/agent/queue/reorder    -> { moved: boolean } (turnId, direction)
-// pi-desktop/agent/event/queueChanged -> { sessionId, entries }
+// pi-harbor/agent/event/queueChanged -> AgentQueueNotification
+type AgentQueueChangedEvent = { sessionId: string; entries: QueuedTurnSummary[] };
+type AgentQueueInvalidatedEvent = {
+  reason: "remote.queue.changed";
+  hostKey: string;
+  sessionId: string;
+};
+
+type AgentQueueNotification = AgentQueueChangedEvent | AgentQueueInvalidatedEvent;
 ```
+
+Local queue snapshots keep their original shape. Only snapshots update the
+local queue mirror; an empty list clears that session's queue. An authorized
+relay event carries only the invalidation reason, Host key and namespaced
+session ID, never entries or peer event data. The active relay composer
+matches both identifiers before rereading the queue. A notification never
+resumes the queue or submits input. Ignore malformed or mixed payloads.
 
 `push` returns `AGENT_BUSY` with `queueFull` once a session holds eight
 entries and `IDEMPOTENCY_CONFLICT` when a key is reused with other input.
@@ -638,9 +676,25 @@ other principals retain the existing turn-boundary delivery and queue policy.
 `reorder` swaps one non-promoted entry with its adjacent
 non-promoted neighbour and reports `moved: false` for a promoted entry, a
 missing entry, or a block/queue edge; a promoted entry is never a neighbour.
-`remove` cancels an entry that has not started. A restored queue stays held
-until the desktop attaches as the owner, so a reboot never starts work
-unattended.
+`remove` cancels an unclaimed waiting entry. Neither promotion nor reorder
+can move or pass a claimed head. A restored queue stays held until authorized
+release, including local owner attach. Release does not clear an unresolved
+claim. Queue summaries and events never expose delivery tokens, relay scope
+or principal identity. Claim and settlement have no renderer IPC channels.
+
+Under [ADR 0356](../../adr/0356-relay-turn-controls-and-local-queue-review.md),
+the local queue list marks a claim with an unknown outcome `unresolved`
+and an unbound legacy relay entry `legacy`. Omit `review` for ordinary
+entries and while delivery is in flight. Never infer failure from age.
+
+- After the operator checks the transcript and explicitly confirms a second
+  time, call `IPC.agentQueueDismissReviewed({ sessionId, turnId, kind })`,
+  where `kind` is the listed `review` value. Recheck the local session,
+  exact row and current kind; reject stale, mismatched or in-flight requests.
+  Remove only that row. Do not resend it, affect running work, acknowledge
+  withdrawal or release a restart hold. This is not a remote queue action.
+- `IPC.agentQueueResume({ sessionId })` explicitly releases a restart hold.
+  It neither dismisses a row nor bypasses delivery authorization or a claim.
 
 The promoted block is delivered as adjacent messages rather than as separate
 turns: promoted entries join the active turn through the steering channel
@@ -652,7 +706,8 @@ leaves the queue and its own turn is canceled because it never runs on its own.
 An entry the runtime refuses to accept stays queued and leaves at the next
 boundary as its own turn.
 
-The queue's delivery contract is frozen by ADR 0265. A turn's own settlement is
+ADR 0355 amends ADR 0265: only confirmed acceptance consumes a durable input;
+an unknown outcome blocks replay. A turn's own settlement is
 authoritative for the queue: the terminal event can be dropped (a terminal event
 naming a turn Main no longer owns never reaches the module) or never emitted, so
 the settlement closes the turn inside the module and releases the queue the turn

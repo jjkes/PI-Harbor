@@ -6452,6 +6452,7 @@ eleven-tool-round desktop paths are verified by
 | 基线后本地自动化 | E2E-220 |
 | 基线后本地自动化（MCP `pi_session_get` 超大 compaction） | E2E-MCP-session-get-projects-large-compaction |
 | MVP 后远程控制 | E2E-221、E2E-222、E2E-223、E2E-224、E2E-225、E2E-226、E2E-227、E2E-228、E2E-229、E2E-230、E2E-231、E2E-232、E2E-REMOTE-HOST-settings-compact-inventory |
+| MVP 后账号中继（三设备场景） | E2E-RELAY-001、E2E-RELAY-002、E2E-RELAY-003、E2E-RELAY-004、E2E-RELAY-005、E2E-RELAY-006、E2E-RELAY-007、E2E-RELAY-008、E2E-RELAY-009、E2E-RELAY-010、E2E-RELAY-011、E2E-RELAY-012、E2E-RELAY-013、E2E-RELAY-014、E2E-RELAY-015、E2E-RELAY-016、E2E-RELAY-017、E2E-RELAY-018、E2E-RELAY-019、E2E-RELAY-020、E2E-RELAY-021 |
 | 受信任扩展（R7 v1） | E2E-DIALOG-long-text-boundaries、E2E-241、E2E-242、E2E-HOOKS-cancel-and-dispose、E2E-243、E2E-TRUSTED-EXTENSION-temporary-session-cwd-is-scratch、E2E-244、E2E-245、E2E-PLUGIN-imported-pi-package-skills、E2E-PLUGIN-import-extension-installs-dependencies、E2E-PLUGIN-import-extension-reports-missing-dependency、E2E-PLUGIN-declared-provider-appears-in-the-native-provider-list |
 | 受信任扩展（R7 v1 npm 恢复） | E2E-PLUGIN-import-extension-recovers-missing-npm |
 | Post-MVP 回归覆盖（插件工具调度） | E2E-PLUGIN-slow-tool-is-not-cut-off-by-host-dispatch |
@@ -6495,6 +6496,11 @@ eleven-tool-round desktop paths are verified by
 
 发布工件路径由 E2E-192、E2E-192a、E2E-196a、E2E-196b、E2E-196c 和 E2E-200 覆盖
 （质量，M6+）。
+
+账号中继的三设备场景 `E2E-RELAY-001` 至 `E2E-RELAY-021` 以 Planned（草稿）状态记录在英文源规格的
+`Account relay three-device scenarios (E2E-RELAY-001 to E2E-RELAY-021)` 一节，位于 Post-MVP
+远程控制目标场景的末尾。来源是账号中继与远程共享概要设计 §17.3 与详细设计 §8.2；
+每条场景的状态只列出当前覆盖到它的单元测试和集成测试，三设备端到端自动化尚未实现。
 
 ---
 

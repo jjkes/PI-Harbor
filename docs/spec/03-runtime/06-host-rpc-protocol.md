@@ -199,7 +199,7 @@ Rules:
    advertises `"a2a"`. A v10 host or client is rejected before the UI becomes
    interactive, so a mixed pair cannot call a missing domain.
 
-Protocol v11 is paired with host-core storage schema v30. Schema v12 had added
+Protocol v11 is paired with host-core storage schema v33. Schema v12 had added
 the A2A tables (`a2a_tasks`, `a2a_messages`, `a2a_artifacts`,
 `a2a_push_configs`) via `migrate_v11_to_v12`; `migrate_v12_to_v13` drops those
 tables, and v14 adds the plugin-session ownership sidecar and soft-delete
@@ -210,7 +210,9 @@ ownership. Schema v25 adds model publication evidence, schema v26 adds the
 Plan/Goal approval execution model (D675), schema v27 adds the per-session
 Team roster (ADR 0338), schema v28 adds project workspaces (ADR 0340), schema
 v29 marks the lossless tool-image envelope, and schema v30 adds the per-session
-Fast mode switch (ADR 0334). A fresh database creates neither A2A tables
+Fast mode switch (ADR 0334). Schema v31 adds session progress reports, v32
+persists the turn permission ceiling, and v33 adds scoped queue delivery
+claims (ADR 0355). A fresh database creates neither A2A tables
 nor unowned plugin-session rows. The schema version is an internal persistence
 invariant, not an additional JSON-RPC field; the checkpoint architecture
 remains host-owned.
@@ -521,13 +523,31 @@ to later refresh and inference; the vendor picker does not collect them.
   caller-supplied replacement text.
 - `session.queuePush` / `session.queueList` / `session.queueRemove` /
   `session.queuePrioritize` / `session.queueReorder` — the Host-owned turn queue
-  (D386 / ADR 0213 / ADR 0265, schema v18); push is idempotent per principal and
+  (ADR 0213 / 0265 / 0355, schema v33); push is idempotent per principal and
   key, bounded at eight entries per session. `queuePrioritize` appends an entry
   to the end of its session's priority block (`priority = MAX + 1`) and refuses
   an already promoted entry with `CONFLICT`; `queueReorder` swaps one
   non-promoted entry with its adjacent non-promoted neighbour and reports
   `{ moved }`. Listing and delivery order is `priority ASC` for promoted entries
-  followed by `position ASC` for the rest
+  followed by `position ASC` for the rest. Private Host Runtime entries in
+  `queueList` (`entries`) and `queuePush` (`entry`) may include `relayScope?:
+  string` and `deliveryToken?: string`. Only Desktop Main supplies a relay
+  scope at admission. Push MUST NOT accept a caller-supplied delivery token,
+  replace an existing binding or let `requeueFront` bypass a claim.
+- `session.queueClaim { sessionId, id }` → `{ deliveryToken: string | null }`.
+  Rust checks the actual first row in that session's persisted delivery order
+  and writes a fresh opaque token in one transaction. A missing, non-head or
+  already claimed row returns `null`, never the existing token. Without a
+  successful claim the Host MUST NOT dispatch or skip to a later row.
+- `session.queueSettle { id, deliveryToken, outcome: "complete" | "release" }`
+  → `{ settled: boolean }`. Atomically match both ID and current token. Delete
+  on `complete`; clear only the token on `release`. A missing row, stale token
+  or duplicate settlement returns `false` without mutation. Storage failures
+  are errors, not successful settlements. `queueRemove`, `queuePrioritize`
+  and `queueReorder` cannot remove, move or overtake a claimed entry.
+  Claim and settlement are private Host Runtime operations, not renderer IPC,
+  plugin or RACP methods. Memory and legacy test stores may retain the older
+  port; a failed durable claim must never fall back to dequeue and reinsert.
 - `session.endTurn` — atomically moves a running turn to its terminal state and
   conditionally returns the newly created notification for `completed`/`error`;
   returns no notification when `createNotification=false`, for `aborted`, or

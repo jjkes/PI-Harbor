@@ -73,10 +73,10 @@ ToolBudget 一次授予全部资源和容量；等待前驱或资源不占槽位
 | 主题 | 决定 |
 |---|---|
 | 默认模式 | Agent |
-| Agent 工具 | 读取 / Glob / Grep / 写入 / 编辑 / Bash + 已注册的插件工具 |
-| Plan 工具 | 读取 / Glob / Grep / BrowserPreview / Bash / SubmitPlan + 声明 plan-safe 动作的插件工具 |
-| Goal 工具 | 读取 / Glob / Grep / BrowserPreview / Bash / SubmitGoal + 声明 plan-safe 动作的插件工具 |
-| Plan 和 Goal 硬拒绝 | 写入 / 编辑 / 没有 `planSafeActions` 的插件工具 / 未知工具 / 另一类的提交工具 |
+| Agent 工具 | 读取 / Glob / Grep / 写入 / 编辑 / Bash / Browser / Computer + 已注册的插件工具 + 可选的 Jev 分类器 |
+| Plan 工具 | 读取 / Glob / Grep / BrowserPreview / Bash / SubmitPlan + 只读的 `Browser` 动作 + 声明 plan-safe 动作的插件工具 |
+| Goal 工具 | 读取 / Glob / Grep / BrowserPreview / Bash / SubmitGoal + 只读的 `Browser` 动作 + 声明 plan-safe 动作的插件工具 |
+| Plan 和 Goal 硬拒绝 | 写入 / 编辑 / `Computer` / 变更类 `Browser` 动作 / 没有 `planSafeActions` 的插件工具 / 未知工具 / 另一类的提交工具 |
 | 插件 `planSafeActions` | 非空的 `action` 字符串数组；运行时在 Plan/Goal 中隐藏没有该列表的插件工具，host 放行已列出的工具，plugin-runtime 拒绝列表外的任何动作（ADR 0211） |
 | 本地权限确认 | 无自动截止时间；必须明确决定或取消 |
 | 允许会话范围 | 工具名称 |

@@ -11564,7 +11564,8 @@ must keep splitting are covered by `markdown-blocks.test.mjs`.
 | Post-MVP | E2E-022A, E2E-022B, E2E-022C, E2E-024I, E2E-024J, E2E-024K, E2E-024L, E2E-024M (plugin roadmap R2/R3/R6) |
 | Post-baseline local automation | E2E-220 |
 | Post-baseline local automation (MCP `pi_session_get` large compaction) | E2E-MCP-session-get-projects-large-compaction |
-| Post-MVP remote control | E2E-221, E2E-222, E2E-223, E2E-224, E2E-225, E2E-226, E2E-227, E2E-228, E2E-229, E2E-230, E2E-231, E2E-232, E2E-REMOTE-HOST-settings-compact-inventory |
+| Post-MVP remote control | E2E-221, E2E-221a, E2E-221b, E2E-222, E2E-223, E2E-224, E2E-225, E2E-226, E2E-227, E2E-228, E2E-229, E2E-230, E2E-231, E2E-232, E2E-REMOTE-HOST-settings-compact-inventory |
+| Post-MVP account relay (three-device scenarios) | E2E-RELAY-001, E2E-RELAY-002, E2E-RELAY-003, E2E-RELAY-004, E2E-RELAY-005, E2E-RELAY-006, E2E-RELAY-007, E2E-RELAY-008, E2E-RELAY-009, E2E-RELAY-010, E2E-RELAY-011, E2E-RELAY-012, E2E-RELAY-013, E2E-RELAY-014, E2E-RELAY-015, E2E-RELAY-016, E2E-RELAY-017, E2E-RELAY-018, E2E-RELAY-019, E2E-RELAY-020, E2E-RELAY-021 |
 | Trusted extensions (R7 v1) | E2E-DIALOG-long-text-boundaries, E2E-241, E2E-242, E2E-HOOKS-prompt-chain, E2E-HOOKS-context-every-request, E2E-HOOKS-cancel-and-dispose, E2E-TRUSTED-EXTENSION-custom-agent-stream-and-binding, E2E-243, E2E-TRUSTED-EXTENSION-temporary-session-cwd-is-scratch, E2E-244, E2E-245, E2E-PLUGIN-imported-pi-package-skills, E2E-PLUGIN-import-extension-installs-dependencies, E2E-PLUGIN-import-extension-reports-missing-dependency, E2E-PLUGIN-declared-provider-appears-in-the-native-provider-list, E2E-PLUGIN-provider-catalog-add-service |
 | Trusted extensions (R7 v1 npm recovery) | E2E-PLUGIN-import-extension-recovers-missing-npm |
 | Post-MVP regression coverage (plugin tool dispatch) | E2E-PLUGIN-slow-tool-is-not-cut-off-by-host-dispatch |
@@ -16223,6 +16224,228 @@ E2E-232 are the acceptance targets of the scheduled SSH-tunnel and
 integration milestones, while E2E-227 and E2E-228 run when the Gateway and
 browser milestones are scheduled.
 
+#### E2E-221a: Account relay and Android session reader
+
+- **Preconditions**: Use isolated Desktop profiles, a disposable development
+  relay, a controller-only Android device and an existing local Desktop session.
+- **Steps and expected results**:
+  1. Sign in on a fresh Desktop profile, restart and sign in again. Its Host ID
+     stays stable; a second fresh profile gets a different ID. Reopening a
+     legacy signed descriptor with a null Host ID must not rewrite it.
+     In Account and remote sharing, confirm sign-out. Verify the account
+     card and previous email disappear, the sign-in form accepts a setup
+     code, and neither a later state update nor a restart restores the
+     previous login. Sign in again on the same device.
+  2. On first setup, generate a recovery key. Setup remains disabled until the
+     user confirms saving it. Complete setup and verify the genesis record
+     includes the recovery recipient. A discarded draft must not be included.
+  3. Sign in on Android with the same account. While pending, the phone
+     automatically displays six digits, including leading zeros where present.
+     It offers neither QR scanning nor code entry. Sign-in alone grants nothing.
+  4. Enter the code on the target Desktop. Verify no grant before local
+     confirmation. Confirm and check its authorized-controller list after a
+     restart. The phone joins the ledger without a Host ID or vault access.
+     Another trusted Host can see the phone but has not authorized it.
+  5. Pair two Desktops through the separate account-trust flow. Neither gains
+     control. Display a control code on one Desktop and confirm it on the other.
+     Only the displaying Desktop gains permission to control the confirming one.
+     A legacy null-ID Desktop cannot authorize a controller as a Host.
+  6. Reject expired, replayed, self-issued and cross-account codes without
+     adding grants. Separately verify account pairing rejects a forced vault
+     grant for a device without a wrapping key, without admitting that device.
+  7. Enable sharing on both devices. Verify the phone initiates an outbound
+     Noise IK route to the granting Desktop only. A sharing Host without a
+     matching grant must refuse access even on the same ledger.
+  8. With a legacy or non-opted-in peer, list only local sessions (no
+     `native-pi:` or `remote:` IDs). Attach as a viewer and subscribe from
+     the snapshot cursor. Verify replay
+     and live events for that session only, ACK durable events and unsubscribe
+     on exit. Check that updates stop. No creation, composer or approval controls
+     appear. The Host must reject session creation, writes and Host-wide events.
+  9. Disconnect the relay link. Verify offline state and cleared presence and
+     sharing indicators. Reconnect and retry from a fresh snapshot. Repeat on
+     sign-out. Disable sharing while reading, then re-enable and reconnect.
+     Remove the phone and refresh the ledger. Both disabling sharing and removal
+     must close active routes and subscriptions. Removal must also prevent
+     reconnection with the old grant. Existing SSH access remains unchanged.
+  10. Build both clients in release mode without a relay override. Check that
+      the relay is unconfigured and neither client connects to loopback.
+  11. With the one-way Desktop grant from step 5, enable sharing on both
+      Desktops and keep an ordinary paired Host connected on the controller.
+      Open **Settings > Remote Hosts**. Without negotiated controls the
+      target appears as read-only next to
+      the paired Host. Verify that an offline or non-sharing peer is not dialed,
+      presence alone cannot add a Host, and a mismatched Host ID exposes no
+      sessions. The relay entry must not be saved, added or removed through
+      the paired Host registry.
+  12. On the connected target's row, select **Sessions** and open an existing
+      local session. Check its transcript and live updates as a viewer. Verify
+      the restrictions in step 8 on Desktop too: no workspace, terminal,
+      provider transfer or forwarding of the session, history or events to
+      another client. Check that the reverse direction still has no access.
+  13. While reading, disable sharing on either Desktop, then repeat with a
+      revoked grant or removed controller. Check that subscriptions stop, old
+      sessions disappear and the paired Host remains usable. Retry with the
+      obsolete grant and verify refusal. Separately, delay connection setup,
+      switch accounts or quit, then release the pending transport. No old
+      session or route may reappear, even for the same device ID.
+  14. Separately, use a non-exempt RACP writer with Host default `auto` and
+      ceiling `ask`. Explicit `auto` on `session/create` or `session/configure`
+      must return `FORBIDDEN` without mutation. Omit `permissionMode`: creation
+      uses `ask`; configuring an existing `auto` session preserves `auto`.
+      Verify the default SSH pairing exemption still applies.
+  15. In a Host fixture, seed bound queued and running work for two controllers
+      alongside local work, never through the viewer. Disconnect or change
+      presence: nothing is canceled. Disable one controller's sharing or sign
+      it out (RC-14). Only its authenticated `bye` cancels its unclaimed queue
+      entries for that ledger and target device. Drop `bye.ack`;
+      retry the same ID on a withdrawal-only route. Verify no RACP traffic,
+      no ACK before durable cancellation and receipt storage, and no second
+      cancellation for a retained duplicate. Disable Host sharing: cancel known
+      controllers' queues, not running turns. Separately, verified removal on
+      the same ledger also aborts only that device's exact running turns.
+  16. Restart with a nonempty queue (HP-08). Verify `queueHeld`, `queue.held`
+      and no delivery on account attach or reconnect. Without negotiated
+      resume, `queue/resume` must return `FORBIDDEN`. On a
+      capable direct connection, resume as owner before attaching. Check one
+      `queue.resumed`, the pre-delivery depth and `released: false` on repeat.
+  17. Send locally while busy (DM-07). Expect `AGENT_BUSY`, not an implicit
+      enqueue. For durable queued input (HP-09), pause after claim. Defer
+      authorization before dispatch: no runtime call. Separately return a
+      definite pre-start `AGENT_BUSY` or refuse promoted steering with `false`.
+      Each release preserves ID, key, input, provenance, position and priority
+      in place. Retry with authorization: confirmed acceptance removes the row
+      for both prompt and steering. Restart and verify neither runs again.
+  18. Tighten the shared ceiling while a non-exempt turn waits. Verify the new
+      limit on the existing writer connection, at delivery and on reconnect.
+      Relaxing it must not elevate previously admitted work. Toggle
+      `localApprovalOnly`: account connections close and must renegotiate.
+      Neither setting enables sharing or grants write access by itself.
+  19. Upgrade a populated v32 fixture to v33, reopen it and compare with a fresh
+      database. Verify the backup, both nullable columns, unchanged indexes,
+      order, IDs and keys, and no inferred scope or token. Local and direct/SSH
+      work remains usable. A legacy relay row never dispatches. For bound rows,
+      reuse the account and controller IDs with a new genesis, then a different
+      receiving device. Neither delivery, `bye`, sharing disable nor verified
+      removal may adopt or withdraw another scope's row. Restore the matching
+      identity and verify the authorization and hold checks still apply.
+  20. At the private Host boundary, race two claims on the actual head with a
+      promoted row ahead of an older plain row. Only one obtains a token.
+      A stale head, wrong session or repeated claim gets none. Wrong-token and
+      repeated settlements change nothing. Push cannot forge a token or pass
+      the claim with `requeueFront`. Lose authorization while the claim is
+      pending: no prompt or steering may be sent after the recheck.
+  21. For both delivery paths, separately crash after claim, lose the runtime
+      reply and fail settlement persistence. Reopen and resume the session.
+      Verify the private list retains the unresolved head and token, no replay
+      or cancellation (including a false withdrawal ACK), and no promotion,
+      reorder or dispatch past it. It still occupies one of eight slots; a
+      same-key retry cannot duplicate it. Check renderer summaries, RACP
+      snapshots, events and errors for absence of private subjects, scope,
+      identity evidence and tokens. An unrelated session still drains.
+  22. On Android and the controller Desktop, explicitly negotiate `relayText`
+      and `relayStop` with a consenting Host. Verify non-exempt `controller`
+      and `viewer` roles. Omit each capability in turn, then omit the trusted
+      Host callback, scope or policy readiness. No corresponding action is
+      available. Losing sharing or the grant prevents further control.
+  23. Send nonblank text with an idempotency key, with and without a message
+      ID. Verify one turn per send and the live ceiling. Reject blank text, a
+      missing key, `sessionMessageId`, attachments, hidden or nonlocal sessions,
+      other writes and unnegotiated responses. While busy, require `turnQueue`
+      for explicit queue admission. After restart, attach must not release
+      the hold; explicitly resume with `queueResume`. Stop only the exact
+      active `(sessionId, turnId)`; a stale stop must not affect a successor.
+      Lose each mutation reply and reconnect: refresh, never replay.
+  24. Inspect the local queue from steps 19 and 21. Verify `legacy` and
+      `unresolved` review markers, never for an in-flight delivery. Reject
+      remote, stale, wrong-kind and in-flight dismissal. Withhold `bye.ack`
+      while unresolved (RC-14). Check the transcript, cancel the second
+      confirmation, then confirm: only that row disappears. No resend,
+      change to running work or release of a restart hold occurs. Explicitly
+      resume locally and verify only eligible remaining work drains.
+  25. With `localApprovalOnly: true` on the target, raise a tool request and
+      a question. Even an opted-in controller must not gain `approver` or
+      submit either response. Turn off the setting, reconnect and omit
+      decision opt-in, then omit control opt-in. Neither may submit. With
+      both opt-ins verify `approver` and independently negotiated
+      `relayApprovals` and `relayInputs`. No server requests are enabled.
+  26. On Android, review the pending items from the attached session. Cancel
+      system device confirmation, then test unavailable and failed confirmation.
+      No response leaves the device. Require a fresh system confirmation for
+      each `allow-once`, `deny` and question response. Verify one delivery
+      to the original Host request per confirmed action and refreshed pending
+      state. Change sessions during confirmation: discard the result.
+  27. Reject a wrong session, turn or item, expired or duplicate submissions,
+      malformed answers, `allow-session` and a supplied `permissionMode`.
+      Race a local resolution against a remote one: only one may settle.
+      For plans and goals, accept only `reject` against a matching pending
+      Host proposal, without a mode. Expect `FORBIDDEN` for `approve`.
+      Tighten policy while a decision is pending: the old route must not
+      dispatch it and a fresh connection cannot submit it. Lose a reply
+      and reconnect: refresh pending state without resending.
+  28. On Android in light and dark modes, test sign-in on a narrow screen at
+      normal and 200% font size. Verify the relay is read-only. Submit empty
+      fields, a malformed email and a short password. Correct each inline error,
+      reveal the password and submit with the keyboard. The password is masked
+      again. Verify network loss and incorrect credentials show different
+      localized messages and editing clears the previous failure.
+  29. With phone control off, open Settings from Sessions. Cancel the first
+      sharing prompt, then approve it. Check attention first, recent session
+      status and computer, grouped mode and permissions, refresh, offline retry
+      and a genuinely empty list. Open a conversation. Check messages, tools,
+      multiline draft retention on failure and no composer for viewers. Unknown
+      errors must not show raw diagnostics. Change appearance and restart.
+  30. Test sign-out from Settings and while waiting for authorization. Check the
+      account shown in the sheet. Cancel and Android Back must not sign out.
+      Confirm once and verify the sign-in screen and signed-out notice, with
+      no prior session list reachable by pressing Back.
+- **Specs**: [RACP](../03-runtime/19-remote-agent-control-protocol.md),
+  [IPC](../03-runtime/01-ipc-protocol.md), [storage](../03-runtime/04-data-storage.md),
+  [Host RPC](../03-runtime/06-host-rpc-protocol.md)
+  and [relay security](../05-security/02-remote-control-security.md).
+- **Status**: Planned. `apps/desktop/test/boot-relay-hosts.test.mjs` uses
+  in-memory transports; `apps/relay-server/src/http/relay-reader-flow.test.ts`
+  exercises loopback Noise WebSockets and the Desktop bridge with test
+  runtime and Host RPC boundaries. Neither constitutes two-Desktop, Android
+  device or release acceptance.
+
+#### E2E-221b: A relay administrator signs in and manually issues an activation code
+
+- **Preconditions**: A disposable relay has open signup disabled, a non-default
+  `RELAY_ADMIN_USERNAME` and a strong `RELAY_ADMIN_SECRET`. Its public URL uses
+  HTTPS, with a separate loopback fixture for cookie attributes and activation.
+- **Steps and expected results**:
+  1. Open `/admin` without credentials. No account data is exposed and the HTML
+     administrator login form is returned. `/admin/login` offers account and
+     password fields. Wrong credentials return 401 and a cross-origin login POST
+     returns 403. In development only, same-scheme/port loopback aliases are
+     accepted; another port and every production alias are rejected. Ten bad
+     attempts return 429 with `Retry-After`; the correct credential still succeeds.
+  2. Sign in with the configured account. The 303 response sets a random session
+     cookie scoped to the admin path with `HttpOnly`, `SameSite=Strict`, an
+     eight-hour `Max-Age` and `Secure` on HTTPS. The cookie loads the account
+     pages. Existing HTTP Basic access accepts only that same account/password.
+  3. Create an account from the account page and, separately, use **Manually
+     generate activation code** on an existing account. Each action redirects to
+     an account page showing its grouped activation code once. The redirect URL
+     contains only an opaque handoff ID, never the code. The database has only
+     the code hash; revisiting the URL, using a crafted `code` query, audit
+     records and logs do not reveal the plaintext.
+  4. Hand the code to the intended user's first login. It sets the user's own
+     password and activates the first device. It cannot be reused. Advancing the
+     administrator clock beyond eight hours invalidates the old console cookie.
+  5. Sign in again and choose **Log out**. The session is revoked, the clearing
+     cookie has `Max-Age=0`, and the old cookie cannot read or mutate admin data.
+- **Specs linked**: [relay security](../05-security/02-remote-control-security.md)
+  and the [relay detailed design](../../superpowers/specs/2026-12-01-account-relay-remote-sharing-detailed-design.zh-CN.md)
+  §2.2 and §2.10.
+- **Acceptance**: Security, Quality
+- **Milestone**: Post-MVP
+- **Status**: HTTP integration covered by
+  `apps/relay-server/src/admin/admin.test.ts`; configuration coverage is in
+  `apps/relay-server/src/config.test.ts`. Interactive browser acceptance remains
+  planned.
+
 #### E2E-221: RACP initialization negotiates capabilities and policy
 
 - **Preconditions**: A test Agent Host and an authenticated client support
@@ -16724,6 +16947,282 @@ browser milestones are scheduled.
 - **Acceptance**: Security, Quality
 - **Milestone**: Post-MVP (rollout R3)
 - **Status**: Draft; integration fixture required
+
+### Account relay three-device scenarios (E2E-RELAY-001 to E2E-RELAY-021)
+
+These are the three-device scenarios of the account relay: §17.3 of the
+account relay overview design and §8.2 of the
+[relay detailed design](../../superpowers/specs/2026-12-01-account-relay-remote-sharing-detailed-design.zh-CN.md).
+The environment is one disposable relay, devices A, B and C signed in on one
+account and D on another account. They are recorded here as Draft acceptance
+targets: no automated three-device run exists today, so each **Status** line
+names only the unit and integration tests that cover part of the scenario and
+never claims an end-to-end pass.
+
+#### E2E-RELAY-001: Sharing gates visibility between devices and accounts
+
+- **Preconditions**: One disposable relay. A, B and C are trusted devices on the same account and D is on a second account. A and B enable sharing; C leaves sharing off. A has at least one local session.
+- **Steps and expected results**:
+  1. On C, open Settings > Remote Hosts and the account device list. A and B appear as account devices that do not share; no relay host is offered in the Remote Hosts inventory and C opens no route to either of them.
+  2. On A and B, confirm that C is listed without sharing and is not offered as a reachable relay host; no session of C appears anywhere.
+  3. On D, confirm none of A, B or C is visible: no device, no presence and no session.
+  4. Have the relay evaluate a route across accounts (D asks for A), from a non-sharing initiator (C asks for A) and to a non-sharing target (A asks for C). Expect `route.reject` with `PEER_UNTRUSTED` for the other account and `PEER_NOT_SHARING` when either end has sharing off; no bytes are forwarded.
+  5. Enable sharing on C and repeat step 1: A and B now appear as relay hosts, still with no grant that lets C control them.
+- **Specs linked**: [RACP](../03-runtime/19-remote-agent-control-protocol.md), [relay security](../05-security/02-remote-control-security.md) and the [relay detailed design](../../superpowers/specs/2026-12-01-account-relay-remote-sharing-detailed-design.zh-CN.md) §2, §3, §5 and §8.2.
+- **Milestone**: Post-MVP
+- **Status**: Planned. Relay route admission and refusal are covered by `apps/relay-server/src/link/link.test.ts`; a non-sharing, offline or wrong-Host-ID peer opening no route is covered by `packages/relay-client/src/account/service-link.test.ts` and `apps/desktop/test/boot-relay-hosts.test.mjs`. No three-device or cross-account run exists.
+
+#### E2E-RELAY-002: A viewer lists the Host's sessions and attaches to the same snapshot
+
+- **Preconditions**: A and B are trusted on one account and both enable sharing. B holds a viewer grant for A. A has at least two local sessions, one idle and one with history, plus one `native-pi:` session.
+- **Steps and expected results**:
+  1. On B open A as a relay host and list sessions. A's local sessions appear with their own session ids; `native-pi:` sessions and any `remote:`-prefixed session are absent (no multi-hop).
+  2. Attach to the session with history. The snapshot carries the cursor (`epoch`, `sequence`), the turns and items and the `queueHeld` flag; compared with A's own transcript the messages, tool rows and turn state are identical.
+  3. As a viewer, B has no composer, no approval controls and no workspace read. `session/create`, `session/configure`, `session/delete` and workspace calls return `FORBIDDEN`; owner-only members are never offered to an account device.
+  4. While A streams a new turn, B receives durable events in `sequence` order after the snapshot cursor with ephemeral deltas between them; leaving the session unsubscribes and updates stop.
+- **Specs linked**: [RACP](../03-runtime/19-remote-agent-control-protocol.md), [relay security](../05-security/02-remote-control-security.md) and the [relay detailed design](../../superpowers/specs/2026-12-01-account-relay-remote-sharing-detailed-design.zh-CN.md) §3, §4, §5 and §8.2.
+- **Milestone**: Post-MVP
+- **Status**: Planned. Viewer scoping is covered by `packages/racp/src/account-reader.test.ts`, `apps/desktop/test/relay-read-only-backend.test.mjs` and `apps/desktop/test/relay-reader-renderer.test.mjs`; the loopback desktop-to-desktop path is in `apps/relay-server/src/http/relay-reader-flow.test.ts`. A snapshot comparison between two real Desktops is not automated.
+
+#### E2E-RELAY-003: Three devices watch one session in the same event order
+
+- **Preconditions**: A, B and C are trusted on one account and all enable sharing. B and C hold viewer grants for A. A has one session with history.
+- **Steps and expected results**:
+  1. B and C attach to A's session. Both snapshots carry the same `epoch` and agree on the last `sequence`.
+  2. A sends a new local message. B and C receive the same durable events in the same order with identical `sequence` numbers; ephemeral deltas stay between durable events and carry `afterSequence`, never a durable `sequence`.
+  3. Disconnect B while C stays connected and A completes another turn. B reconnects and resumes from its last cursor and receives the retained durable events; without a usable cursor — a new epoch or evicted events — B resynchronizes from a fresh snapshot instead of inventing events.
+  4. Pause one reader's socket: ephemeral events are dropped before durable ones, and a durable event that cannot be sent closes the connection with `CLIENT_TOO_SLOW` carrying the last safe cursor so the reader resumes.
+- **Specs linked**: [RACP](../03-runtime/19-remote-agent-control-protocol.md), [relay security](../05-security/02-remote-control-security.md) and the [relay detailed design](../../superpowers/specs/2026-12-01-account-relay-remote-sharing-detailed-design.zh-CN.md) §3, §4 and §8.2.
+- **Milestone**: Post-MVP
+- **Status**: Planned. `packages/agent-host/src/event-log.test.ts` covers per-session fan-out, replay from a cursor, resync on epoch change or eviction and slow subscribers; `packages/racp/src/send-policy.test.ts` covers the backlog rules; `packages/racp/src/racp.test.ts` covers cursor replay and snapshot fallback. No three-device run exists.
+
+#### E2E-RELAY-004: A remote turn uses only the Host's workspace and provider, and the Host UI labels its source device
+
+- **Preconditions**: A and B share, and B holds a controller grant for A with relay text and stop negotiated. A's session is bound to workspace W1 and provider P1; B has its own workspace W2 and provider P2.
+- **Steps and expected results**:
+  1. On B send text with an idempotency key to A's session. One turn starts on A; its tool calls touch only W1 and its model request uses A's provider P1. B's W2 and P2 are untouched and no provider key reaches B.
+  2. B receives the ordered durable events and live deltas, ending in one terminal event; B's transcript matches A's.
+  3. A's own window shows the turn in the transcript with the source device's label (`origin`); the label survives a renderer reload and a reopened session because history carries `origin`.
+  4. A's local user can stop the turn and B sees the terminal event with its reason.
+  5. Remote text is delivered verbatim: local-only expansion such as `/mcp:` is not applied to remote-origin text on A.
+- **Specs linked**: [RACP](../03-runtime/19-remote-agent-control-protocol.md), [relay security](../05-security/02-remote-control-security.md) and the [relay detailed design](../../superpowers/specs/2026-12-01-account-relay-remote-sharing-detailed-design.zh-CN.md) §4, §5, §7 and §8.2.
+- **Milestone**: Post-MVP
+- **Status**: Planned. One admitted text turn, targeted stop, capability negotiation and privilege rejection are covered by `packages/racp/src/account-control.test.ts`; the Desktop controller path by `apps/desktop/test/relay-control-backend.test.mjs`, and the loopback desktop-to-desktop prompt, queue and stop path by `apps/relay-server/src/http/relay-reader-flow.test.ts`. The durable `origin` label is not in the tree yet, and a real provider with two physical Desktops is not automated.
+
+#### E2E-RELAY-005: Two devices answer the same approval and only one executes
+
+- **Preconditions**: A and B share; B holds an approver grant with the decisions opt-in for A. A runs a turn that raises one tool approval request and leaves it pending.
+- **Steps and expected results**:
+  1. Both A's local UI and B display the same pending request with the same revision and the local approval vocabulary.
+  2. Answer it on one device and then on the other. Only the first answer settles the request and the tool runs exactly once; the second answer is refused with `alreadyResolved` and changes nothing.
+  3. Repeat with the other device first. In both orders the pending state clears on both devices and the transcript records one settlement.
+  4. Send an expired, stale-revision or unoffered decision: it is refused and the pending request stays open.
+  5. Disconnect B while a decision is pending, then reconnect: B refreshes the pending state and does not resend its answer.
+- **Specs linked**: [RACP](../03-runtime/19-remote-agent-control-protocol.md), [relay security](../05-security/02-remote-control-security.md) and the [relay detailed design](../../superpowers/specs/2026-12-01-account-relay-remote-sharing-detailed-design.zh-CN.md) §4, §7 and §8.2.
+- **Milestone**: Post-MVP
+- **Status**: Planned. `packages/agent-host/src/approvals.test.ts` covers one-time settlement of the local vocabulary; `packages/racp/src/account-control.test.ts` covers settling an offered decision once; `apps/desktop/test/relay-decisions-backend.test.mjs` and `apps/relay-server/src/http/relay-reader-flow.test.ts` cover scoped single delivery of relay decisions. A concurrent local-versus-remote race on real devices is not automated.
+
+#### E2E-RELAY-006: Retrying with the same idempotency key after a drop creates no second turn
+
+- **Preconditions**: A and B share, with a controller grant for A. A's session is idle.
+- **Steps and expected results**:
+  1. B sends text with an idempotency key; A admits the turn and B sees it start.
+  2. Drop B's network in the middle of the turn. The turn keeps running on A.
+  3. B reconnects in the same epoch and resends the same idempotency key. The Host returns the original acceptance: no second turn and the same turn id.
+  4. Resend the key with different text: the Host refuses instead of admitting a new turn.
+  5. After a new epoch (A restarted), the same key is not replayed automatically; B attaches to a fresh snapshot and has to send a new request.
+- **Specs linked**: [RACP](../03-runtime/19-remote-agent-control-protocol.md), [relay security](../05-security/02-remote-control-security.md) and the [relay detailed design](../../superpowers/specs/2026-12-01-account-relay-remote-sharing-detailed-design.zh-CN.md) §3, §4 and §8.2.
+- **Milestone**: Post-MVP
+- **Status**: Planned. `packages/agent-host/src/agent-host.test.ts` and `packages/agent-host/src/durable-delivery.test.ts` cover idempotency keys across admission, retry and restore; `packages/racp/src/racp.test.ts` covers the repeated key returning the same turn and refusing a changed input; `apps/relay-server/src/http/relay-reader-flow.test.ts` covers admitting Android text once. A real two-Desktop network drop is not automated.
+
+#### E2E-RELAY-007: A restarted Host holds its queue until `queue/resume`
+
+- **Preconditions**: A restarted with a queue that holds remote-origin entries (queued by B with a controller grant). Clients negotiate capabilities at attach.
+- **Steps and expected results**:
+  1. After A restarts with the nonempty queue, attaching clients read a fresh snapshot for the new `epoch`; the snapshot reports `queueHeld`, the Host emits `queue.held` and nothing is delivered.
+  2. B attaches and calls `prioritize` and reorder on a queued entry. Neither releases the hold; `queue/resume` remains the only release.
+  3. A client that did not negotiate `queueResume` calls `queue/resume`: expect `FORBIDDEN`.
+  4. A capable controller calls `queue/resume { sessionId }`: expect `{ released: true, queued: n }`, one `queue.resumed` event and the pre-delivery depth; the entries then start in order.
+  5. Repeat `queue/resume`: expect `{ released: false }` without an error and no second release.
+- **Specs linked**: [RACP](../03-runtime/19-remote-agent-control-protocol.md), [relay security](../05-security/02-remote-control-security.md) and the [relay detailed design](../../superpowers/specs/2026-12-01-account-relay-remote-sharing-detailed-design.zh-CN.md) §4, §7 and §8.2.
+- **Milestone**: Post-MVP
+- **Status**: Planned. Held-queue admission is covered by `packages/agent-host/src/agent-host.test.ts`, `packages/agent-host/src/turn-queue.test.ts` and `packages/racp/src/queue-policy.test.ts`; the Desktop controller resume path by `apps/desktop/test/relay-control-backend.test.mjs` and `apps/relay-server/src/http/relay-reader-flow.test.ts`. A real Desktop restart with a persisted queue is not automated.
+
+#### E2E-RELAY-008: Turning sharing off cancels queued turns, keeps the running one, and a drop or an app quit cancels nothing
+
+- **Preconditions**: A and B share, with a controller grant for A. B has one running turn and two queued messages on A.
+- **Steps and expected results**:
+  1. On B turn sharing off. A cancels only B's queued entries (reason `consent_withdrawn`, one `turn.canceled` event per entry) and the running turn runs to completion. No running turn is aborted by a consent withdrawal.
+  2. Repeat with only a network drop: disconnect B's link. Neither the running turn nor the queue changes.
+  3. Repeat with B quitting the app directly (no sign-out): exiting is not consent withdrawal, so the queued messages remain and run.
+  4. Deliver a duplicate `bye` for a queue entry that is already canceled: no second cancellation is reported.
+- **Specs linked**: [RACP](../03-runtime/19-remote-agent-control-protocol.md), [relay security](../05-security/02-remote-control-security.md) and the [relay detailed design](../../superpowers/specs/2026-12-01-account-relay-remote-sharing-detailed-design.zh-CN.md) §3, §4, §5 and §8.2.
+- **Milestone**: Post-MVP
+- **Status**: Planned. `apps/desktop/test/relay-turn-control.test.mjs` covers sharing off cancelling only queued turns once per controller; `packages/agent-host/src/agent-host.test.ts` covers principal-scoped cancel and abort; `packages/relay-client/src/account/service-withdrawal.test.ts` covers that neither a disconnection nor sharing is inferred as withdrawal; the loopback relay flow is in `apps/relay-server/src/http/relay-reader-flow.test.ts`. A real quit-with-queue run is not automated.
+
+#### E2E-RELAY-009: Removing a device closes its routes, cancels its queue and aborts its turn, and the remover sees Host receipts
+
+- **Preconditions**: A and B share, with a controller grant for A. B has a queued entry and a running turn on A that already completed one tool effect. C is another trusted device, online.
+- **Steps and expected results**:
+  1. Remove B from the device list on another trusted device. The ledger appends `device.remove`; the relay marks B blocked and revokes its tokens.
+  2. B's routes close (`DEVICE_BLOCKED`), the queued entry is canceled and the running turn is aborted with reason `device_removed`. A completed tool effect is not rolled back or replayed.
+  3. The device performing the removal shows a receipt for each remaining trusted Host: confirmed only when its signed ack has `seq ≥ S`, verifies with the device's `signPub` and its `headHash` matches the local chain at that `seq`; otherwise unconfirmed, updating when `ledger.acked` arrives.
+  4. B cannot reconnect with the old grant; a Host that has not yet seen the removal refuses B once the new head is known.
+- **Specs linked**: [RACP](../03-runtime/19-remote-agent-control-protocol.md), [relay security](../05-security/02-remote-control-security.md) and the [relay detailed design](../../superpowers/specs/2026-12-01-account-relay-remote-sharing-detailed-design.zh-CN.md) §2, §3, §4 and §8.2.
+- **Milestone**: Post-MVP
+- **Status**: Planned. `packages/agent-host/src/agent-host.test.ts` covers aborting a removed device's running turn once with its reason; `apps/desktop/test/relay-turn-control.test.mjs` covers same-chain removal stopping only the removed controller; `packages/relay-client/src/account/service.test.ts` covers a device that removes itself; `apps/relay-server/src/http/routes-ledger.test.ts` covers the relay marking a removed device blocked and storing signed acks. Removal receipts are not computed in the client yet, and no multi-Host removal run is automated.
+
+#### E2E-RELAY-010: An `auto` session still requires approval for a remote turn capped at `ask`
+
+- **Preconditions**: A's session has persistent permission mode `auto`. B holds a controller grant for A whose live ceiling is `ask`. A's host default is `auto`, and the account-device principal is not exempt from the ceiling.
+- **Steps and expected results**:
+  1. On B send text that writes a file. The turn starts with the ceiling applied; the write waits for an approval and does not run until A or an authorized approver answers. An `allow-session` answer is refused, so B cannot raise the limit for the session.
+  2. On B call `session/create` with `permissionMode: "auto"`: expect `FORBIDDEN` (`PERMISSION_MODE_ABOVE_CEILING`) and no session created.
+  3. On B call `session/configure` changing the session to `auto`, or submit an approval reply that would change the persistent mode: also `FORBIDDEN` without mutation.
+  4. Omit `permissionMode` on create: the created session gets the clamped `ask`. Omit it when configuring the existing `auto` session: `auto` is preserved and the per-turn ceiling still applies.
+- **Specs linked**: [RACP](../03-runtime/19-remote-agent-control-protocol.md), [relay security](../05-security/02-remote-control-security.md) and the [relay detailed design](../../superpowers/specs/2026-12-01-account-relay-remote-sharing-detailed-design.zh-CN.md) §4 and §8.2.
+- **Milestone**: Post-MVP
+- **Status**: Planned. `packages/racp/src/ceiling-guard.test.ts` covers the ceiling guard and the default clamp; `packages/racp/src/account-control.test.ts` covers rejecting privileged input including `allow-session`; `packages/agent-host/src/approvals.test.ts` covers the vocabulary and mode rules; `packages/agent-host/src/agent-host.test.ts` covers policy re-reads; the Rust unit tests in `crates/host-core/src/permissions.rs` cover `strictest` and that a ceiling never widens a mode. The end-to-end path from a remote turn through the sidecar into host-core is not automated.
+
+#### E2E-RELAY-011: A local immediate send racing a remote turn neither loses nor duplicates a turn
+
+- **Preconditions**: A and B share, with a controller grant for A. A's session is idle and A's own window is open on it.
+- **Steps and expected results**:
+  1. Run the race in both orders: (a) A sends immediately just before B's remote text is delivered; (b) B's remote turn is admitted just before A sends immediately.
+  2. In both orders one turn runs and the other input is queued: no turn is lost and none is duplicated.
+  3. When A's immediate send meets a busy session, A receives `AGENT_BUSY` and nothing is queued for it.
+  4. A remote entry that met a busy runtime returns to the head of the session's queue with its id and idempotency key intact; it is delivered after the running turn settles or on the retry timer, still as one turn.
+  5. Restart A at that point: neither input runs twice.
+- **Specs linked**: [RACP](../03-runtime/19-remote-agent-control-protocol.md), [relay security](../05-security/02-remote-control-security.md) and the [relay detailed design](../../superpowers/specs/2026-12-01-account-relay-remote-sharing-detailed-design.zh-CN.md) §4, §5 and §8.2.
+- **Milestone**: Post-MVP
+- **Status**: Planned. `packages/agent-host/src/agent-host.test.ts` covers `reject_if_busy` returning `AGENT_BUSY` without queueing and serialized per-session admission; `packages/agent-host/src/durable-delivery.test.ts` covers busy release and requeue; `packages/host-runtime/src/host-queue.integration.test.ts` covers the queue integration; `apps/desktop/test/relay-control-backend.test.mjs` covers the controller queue path. No real two-device race is automated.
+
+#### E2E-RELAY-012: A malicious relay simulator is refused on tampered frames, swapped pairing keys, forged chains and withheld removals
+
+- **Preconditions**: A relay simulator able to rewrite or withhold any frame; A, B and C trusted on one account with a new device pending pairing; a fixture device removal.
+- **Steps and expected results**:
+  1. Tamper with a data frame on an open route: the Noise record fails authentication, the route closes (`E2E_RECORD_INVALID`) and no RACP frame is dispatched.
+  2. Swap the pairing public key while a new device joins: the joining device's `mac1` and fingerprint check fail, the creator closes the mailbox and reports a fingerprint mismatch; no device is added.
+  3. Feed a forged trust chain (bad signature, sequence gap, wrong previous hash, rewritten entry): the relay refuses the append (`LEDGER_INVALID`), and a device that folds the chain rejects it and disables its account features without auto-repair.
+  4. Withhold `device.remove` from one Host: the remover's receipt for that Host stays unconfirmed; a device that holds the new head compares heads when it handshakes with the withholding Host, reports `LEDGER_STALE`, closes that route and does not adopt the stale view.
+  5. Feed a rewritten entry at a known `sequence` to a device: expect `LEDGER_FORK`, account features disabled and all routes closed.
+- **Specs linked**: [RACP](../03-runtime/19-remote-agent-control-protocol.md), [relay security](../05-security/02-remote-control-security.md) and the [relay detailed design](../../superpowers/specs/2026-12-01-account-relay-remote-sharing-detailed-design.zh-CN.md) §2, §3 and §8.2.
+- **Milestone**: Post-MVP
+- **Status**: Planned. Tampered records and Noise authentication are covered by `packages/relay-client/src/e2e/records.test.ts` and `packages/relay-client/src/e2e/noise.test.ts`; a pairing mismatch closing the mailbox by `packages/relay-client/src/account/service-pairing.test.ts`; forged and rewritten chains by `packages/relay-client/src/protocol/ledger-fold.test.ts` and `packages/relay-client/src/account/ledger.test.ts`; the relay's own ledger checks by `apps/relay-server/src/http/routes-ledger.test.ts`. No malicious-relay simulator drives two live Desktop Hosts.
+
+#### E2E-RELAY-013: Synced API keys stop reaching a removed device after rotation
+
+- **Preconditions**: A, B and C are trusted on one account with sharing on; C has vault access. API key sync is on, with a fixture provider key configured on A.
+- **Steps and expected results**:
+  1. Turn on API key sync on A, then pair B with vault sync allowed. B receives the provider configuration and key after joining.
+  2. Remove C, a device with vault access. The confirmation warns that the vault key rotates and that the real key should be rotated at the provider.
+  3. The remaining vault-access devices finish the rotation: a new vault generation is published and the wrapped key is addressed only to the remaining vault-access devices plus the recovery key in force.
+  4. C tries to fetch the new wrapped key and the vault objects: expect it is refused and can never read a later version.
+  5. Turn API key sync off on A: the account backend pauses without clearing; turn it on and changes resume.
+- **Specs linked**: [RACP](../03-runtime/19-remote-agent-control-protocol.md), [relay security](../05-security/02-remote-control-security.md) and the [relay detailed design](../../superpowers/specs/2026-12-01-account-relay-remote-sharing-detailed-design.zh-CN.md) §3, §6 and §8.2.
+- **Milestone**: Post-MVP
+- **Status**: Planned. The layers exist and are covered separately: `packages/relay-client/src/vault-keys.test.ts` covers wrap-object signing and verification, the recipient set, the 72-hour wait and dropping removed devices; `apps/relay-server/src/vault/vault.test.ts` covers wrapped-key upload, retrieval and authorization; `crates/host-core/src/config_sync/rotation_tests.rs` covers the vault rotation state machine against the fake relay (pending gate, staged head, commit, abort, crash restart, two-device race, `restore` refusal); `packages/relay-client/src/account/vault-rotator.test.ts` covers the rotator with a fake host. A three-device run through a real relay that reads a removed device's refusal is not automated.
+
+#### E2E-RELAY-014: The relay database and logs carry no fixture secret, prompt or tool argument
+
+- **Preconditions**: A disposable relay with its SQLite database and log files accessible; prompts, tool arguments and a provider API key use distinctive fixture strings.
+- **Steps and expected results**:
+  1. Run the read, control, approval, removal and sync flows of E2E-RELAY-002 to E2E-RELAY-013.
+  2. Search the relay SQLite database for every fixture string: none of the API key, prompt text or tool arguments appears in any table; vault objects are opaque ciphertext.
+  3. Search the relay logs and audit rows: entries hold metadata only (time, level, event, request id, method, path, status, duration; audit rows hold the kind and ids). No password, token, setup code, IP address, request body or vault body appears.
+  4. Force an error response: the returned error carries a code only and never echoes request content.
+- **Specs linked**: [RACP](../03-runtime/19-remote-agent-control-protocol.md), [relay security](../05-security/02-remote-control-security.md) and the [relay detailed design](../../superpowers/specs/2026-12-01-account-relay-remote-sharing-detailed-design.zh-CN.md) §2, §6 and §8.2.
+- **Milestone**: Post-MVP
+- **Status**: Planned. `apps/relay-server/src/audit/audit.test.ts` covers audit rows that never carry the value, retention and log redaction; `apps/relay-server/src/vault/vault.test.ts` covers opaque vault objects and wrapped keys. A three-device run that searches the relay database and logs is not automated.
+
+#### E2E-RELAY-015: Joining with the recovery key reviews the device list and rotates, withholding inbound routes until the review completes
+
+- **Preconditions**: All trusted devices are lost; a new device R signed in with the recovery key is in `pendingPairing`. The chain lists old devices A and B, and R knows the recovery key.
+- **Steps and expected results**:
+  1. R joins with the recovery key: it fetches the chain, finds the entry that writes this recovery key with a valid co-signature, pins the genesis hash, appends `device.add { via: "recovery", vaultAccess: true }` and enters the review state.
+  2. Before the review completes, R refuses every inbound route and `setSharing(true)` returns `RECOVERY_REVIEW_REQUIRED`; nothing is unwrapped or uploaded.
+  3. Restart R during the review: it returns to the review, not to trusted, and requires the recovery key again.
+  4. Review the device list, drop the unknown devices and finish: a wrong recovery key returns `RECOVERY_KEY_INVALID` and writes nothing; a correct one appends `device.remove` for the dropped devices, marks rotation pending and only then becomes trusted.
+  5. After the review R can enable sharing. With no `vault.set` on the chain the review and removal still complete and rotation is skipped.
+- **Specs linked**: [RACP](../03-runtime/19-remote-agent-control-protocol.md), [relay security](../05-security/02-remote-control-security.md) and the [relay detailed design](../../superpowers/specs/2026-12-01-account-relay-remote-sharing-detailed-design.zh-CN.md) §3, §6 and §8.2.
+- **Milestone**: Post-MVP
+- **Status**: Planned. `packages/relay-client/src/account/service-recovery-use.test.ts` covers joining with the recovery key, stopping at the review gate, staying in the review across a restart and removing dropped devices; `packages/relay-client/src/account/service-recovery.test.ts` covers genesis with a recovery key; `packages/relay-client/src/account/ledger.test.ts` and `apps/relay-server/src/http/routes-ledger.test.ts` cover recovery-signed entries. Rotation after the review is not in the tree yet.
+
+#### E2E-RELAY-016: An administrator trust reset disables online old devices without trusting the new chain
+
+- **Preconditions**: An account with trusted devices A and B online; an administrator can run the relay's `reset-trust` command for the account.
+- **Steps and expected results**:
+  1. Run `reset-trust <email>` on the relay. The relay deletes the account's ledger entries, acks, pairing mailboxes, vault objects and wraps, sets every device to pending, keeps tokens and issues a new activation code.
+  2. Online A and B notice the change (their long connections close; after reconnecting they pull an empty chain or a new genesis). Both enter the disabled state with reason `genesis_changed`, close their routes and stop account features; neither is simply signed out.
+  3. Neither device auto-trusts the new chain or appends a genesis on its own; the UI offers to re-pair.
+  4. Sign out on A: the pinned genesis hash, chain copy and own signed records for the old chain are discarded; the local provider configuration and keys remain usable locally.
+- **Specs linked**: [RACP](../03-runtime/19-remote-agent-control-protocol.md), [relay security](../05-security/02-remote-control-security.md) and the [relay detailed design](../../superpowers/specs/2026-12-01-account-relay-remote-sharing-detailed-design.zh-CN.md) §2, §3 and §8.2.
+- **Milestone**: Post-MVP
+- **Status**: Planned. `packages/relay-client/src/account/service.test.ts` covers `genesis_changed` disabling the account and dropping the local chain; `packages/relay-client/src/account/ledger.test.ts` covers a changed genesis; `apps/relay-server/src/admin/commands.test.ts` covers the `reset-trust` command. A live old device reacting to the reset is not automated.
+
+#### E2E-RELAY-017: A dropped `bye` is resent on the next route and the Host also cancels from presence
+
+- **Preconditions**: A and B share and B has queued entries on A. A relay simulator or fixture drops the `bye` control record once.
+- **Steps and expected results**:
+  1. B turns sharing off and the `bye` is dropped. B keeps the withdrawal as undelivered and shows it as not yet delivered.
+  2. The next route B opens to A first delivers the same `bye`; after `bye.ack` the undelivered record is deleted; a 10-second timeout keeps it for the next route.
+  3. Deliver a duplicate `bye` with the same `withdrawalId`: A cancels nothing again and returns the same `bye.ack`.
+  4. With `bye` withheld entirely, the relay reports `presence.changed` with `sharing: false` (or `signedOut: true`) for B: A cancels B's queued entries without an ack; when B reconnects the `bye` is still delivered.
+  5. A new turn sent after B re-enables sharing is not affected by the old `bye`.
+- **Specs linked**: [RACP](../03-runtime/19-remote-agent-control-protocol.md), [relay security](../05-security/02-remote-control-security.md) and the [relay detailed design](../../superpowers/specs/2026-12-01-account-relay-remote-sharing-detailed-design.zh-CN.md) §2, §3, §4 and §8.2.
+- **Milestone**: Post-MVP
+- **Status**: Planned. `packages/relay-client/src/account/withdrawals.test.ts` covers retrying the same `bye` across restarts and deduplicating by receipt; `packages/relay-client/src/account/service-withdrawal.test.ts` covers retry after reconnect with sharing off and replay before the next ordinary transport; `packages/agent-host/src/agent-host.test.ts` covers the principal-scoped cancel; the loopback flow is in `apps/relay-server/src/http/relay-reader-flow.test.ts`. A real relay dropping `bye` is not automated.
+
+#### E2E-RELAY-018: A stolen device is rate limited, removed with the recovery key, and its pending recovery key is voided
+
+- **Preconditions**: A stolen device S is still trusted; the user holds the recovery key; the account has a second trusted device A.
+- **Steps and expected results**:
+  1. S floods the ledger with entries. The relay admits at most 20 entries per signing device per hour (not counting `device.remove` and recovery-signed entries) and then returns 429 `LEDGER_RATE_LIMITED`.
+  2. S removes the other devices. The user signs in on a new device and joins with the recovery key.
+  3. S sets a new recovery key without the old key's co-signature: the change enters the 72-hour waiting period instead of taking effect.
+  4. The user removes S with the recovery key during the wait: the pending recovery key is cancelled together with its signer and never becomes effective.
+  5. Replacing the recovery key with the old key's co-signature takes effect at once; without it the 72-hour wait applies.
+- **Specs linked**: [RACP](../03-runtime/19-remote-agent-control-protocol.md), [relay security](../05-security/02-remote-control-security.md) and the [relay detailed design](../../superpowers/specs/2026-12-01-account-relay-remote-sharing-detailed-design.zh-CN.md) §2, §3 and §8.2.
+- **Milestone**: Post-MVP
+- **Status**: Planned. `apps/relay-server/src/http/routes-ledger.test.ts` covers the per-device hourly append limit; `packages/relay-client/src/protocol/ledger-fold.test.ts` covers the 72-hour wait and cancelling a pending key when its signer is removed; `packages/relay-client/src/account/service-recovery-use.test.ts` covers the 72-hour wait; `apps/relay-server/src/auth/limiter.test.ts` covers the login and unauthenticated limits. A stolen-device exercise is not automated.
+
+#### E2E-RELAY-019: A rotation crash before and after publishing `vault.set` both finish after restart
+
+- **Preconditions**: Two vault-access devices A and B; a fixture crash point before and after the `vault.set` compare-and-swap; the relay stores vault objects.
+- **Steps and expected results**:
+  1. Trigger a rotation and crash the rotating device before publishing `vault.set`. On restart the rotation record is reported and the upload gate stays closed; reconciliation finds that the chain's latest vault is not the staged one and aborts, the staged vault is deleted on the relay and local changes return to the chain's vault.
+  2. Crash after `vault.set` succeeded. On restart reconciliation finds that the chain's latest vault is the staged one and commits; the device keeps syncing on the new generation.
+  3. Rotate from both devices at once: one compare-and-swap wins, the loser aborts and joins the winner's vault.
+  4. Through the whole exercise no local change is lost, and `restore` returns `VAULT_ROTATION_PENDING` while a rotation is pending.
+- **Specs linked**: [RACP](../03-runtime/19-remote-agent-control-protocol.md), [relay security](../05-security/02-remote-control-security.md) and the [relay detailed design](../../superpowers/specs/2026-12-01-account-relay-remote-sharing-detailed-design.zh-CN.md) §6 and §8.2.
+- **Milestone**: Post-MVP
+- **Status**: Planned. The host-core half is implemented and tested at the integration level: `crates/host-core/src/config_sync/rotation_tests.rs` covers `markRotationPending`, `stageRotation` (pulls the old vault, merges it with the local state and publishes the merged first head), `reconcileRotation`, the upload gate, a crash-restart matrix (record written, staged head written, committed), an abort on the old chain that keeps the gate closed through a `configure` rejoin, two devices staging against the same old vault and settling against a designated winner, and a `configure` join that carries the baseline so a local deletion survives the switch. `packages/relay-client/src/account/vault-rotator.test.ts` covers the orchestration with a fake host. A real relay run with a killed process and a published `vault.set` is not automated.
+
+#### E2E-RELAY-020: A replayed old vault head pauses sync and prompts a rollback
+
+- **Preconditions**: Two devices syncing through the account vault; a relay simulator that replays an older head for the vault.
+- **Steps and expected results**:
+  1. Replay a head older than the device's last revision. The backend detects that the head's revision neither equals nor descends from the last revision and reports `CONFIG_SYNC_ROLLBACK_SUSPECTED`, recording `account.rollback`.
+  2. Sync pauses: the device stops uploading, keeps its local changes pending, and the settings page prompts a rollback choice.
+  3. Choose "remote": the replayed head becomes the baseline and pending local changes are merged above it.
+  4. Repeat and choose "local": a new revision is written on top of the remote head and the rollback record clears.
+  5. A peer whose head is neither known nor in the recent history is reported as a fork without pausing sync.
+- **Specs linked**: [RACP](../03-runtime/19-remote-agent-control-protocol.md), [relay security](../05-security/02-remote-control-security.md) and the [relay detailed design](../../superpowers/specs/2026-12-01-account-relay-remote-sharing-detailed-design.zh-CN.md) §2, §6 and §8.2.
+- **Milestone**: Post-MVP
+- **Status**: Planned. The account vault backend exists: `crates/host-core/src/config_sync/rollback.rs` and `account_sync_tests.rs` cover rollback detection, the pause, both `resolveRollback` choices and the advisory fork record; `rotation_tests.rs` covers the upload gate that a rotation adds. A relay simulator that replays an old vault head end to end is not automated.
+
+#### E2E-RELAY-021: A withdrawal-only route carries `bye` to an offline peer and closes on a RACP frame
+
+- **Preconditions**: A and B share and B has a queued entry on A. B turns sharing off while A is offline; B is online when A comes back.
+- **Steps and expected results**:
+  1. B turns sharing off while A is offline. B records an undelivered withdrawal for A.
+  2. A comes online and B opens a route with `purpose: "withdrawal"`. The relay does not check B's (now off) sharing switch for this purpose but keeps its own limits: one route per device pair, 16 KiB cumulative and 30 seconds idle.
+  3. B sends `bye`. A cancels B's queued entries and answers `bye.ack` after the cancellation is durable; B deletes the withdrawal record and the route closes.
+  4. Send a RACP record on this route instead of `bye`: A closes the route; the relay's limits also close a route that exceeds its budget or stays idle.
+  5. A second concurrent withdrawal route to the same pair is refused with `ROUTE_LIMIT`.
+- **Specs linked**: [RACP](../03-runtime/19-remote-agent-control-protocol.md), [relay security](../05-security/02-remote-control-security.md) and the [relay detailed design](../../superpowers/specs/2026-12-01-account-relay-remote-sharing-detailed-design.zh-CN.md) §2, §3, §4 and §8.2.
+- **Milestone**: Post-MVP
+- **Status**: Planned. `packages/relay-client/src/account/service-withdrawal.test.ts` covers the dedicated withdrawal purpose, rejecting RACP on dedicated routes and silent-sender expiry; `packages/relay-client/src/account/withdrawals.test.ts` covers retry after a restart and deduplication; `packages/agent-host/src/agent-host.test.ts` and `packages/agent-host/src/durable-delivery.test.ts` cover the cancel with `bye.ack` after durable cancellation; `apps/relay-server/src/http/relay-reader-flow.test.ts` covers waiting for a durable withdrawal. A real offline-then-online pair is not automated. The detailed design §8.2 lists E2E-RELAY-021 as new and still to be confirmed.
 
 ## Trusted extension scenarios (R7 v1)
 

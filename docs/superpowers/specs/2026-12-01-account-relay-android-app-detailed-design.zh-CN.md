@@ -1,5 +1,14 @@
 # 账号中继：安卓 App 与多端一致性 详细设计
 
+> **Control authorization update ([ADR 0354](../../adr/0354-account-relay-control-consent.md)).**
+> This supersedes the Android scan or code-entry steps (A-02/A-03) and any
+> assumption that account trust grants mutual control. After same-account sign-in,
+> pending Android automatically displays six digits. A Desktop controller can
+> also display a code. Enter it and confirm locally on the target Desktop only.
+> Consent is one-way and Host-specific. Existing account-trust pairing remains
+> separate. The self-hosted relay matches the code; it is not an end-to-end key.
+> The remote session channel described below remains a design target.
+
 | 项 | 内容 |
 |---|---|
 | 状态 | 草案，待评审 |
@@ -487,7 +496,7 @@ T-MC-19 以 Draft 状态写进 `docs/spec/06-delivery/04-e2e-test-plan.md`。
 | MC-08 | App 骨架：Metro、导航、主题、i18n、生成配置、依赖锁版本 | P7，可提前 | MC-01、MC-04 | T-MC-04、10 |
 | MC-09 | App 平台端口：noble `CryptoProvider`、`WebSocketFactory`、Keystore 存储；真机测耗时 | P7 | MC-03、MC-08 | T-MC-09、17 |
 | MC-10 | 账号流程：登录、扫码与配对码加入、指纹、共享开关、退出、被移除 | P7 | MC-05、MC-09 | T-MC-13、20 |
-| MC-11 | Host 与会话：列表、切换、新建、发送、排队 | P7 | MC-07、MC-10 | T-MC-19 |
+| MC-11 | Host 与会话：列表、切换、新建、发送、排队 | P7 | MC-07、MC-10、RC-13（consumer-connector，经中继的路由） | T-MC-19 |
 | MC-12 | 对话渲染、工具卡片、diff、审批与提问、生物识别确认 | P7 | MC-11 | T-MC-05、21 |
 | MC-13 | 前台服务与 Headless JS、通知、去重、A-12 | P7 | MC-07、MC-11 | T-MC-14、15、16、18 |
 | MC-14 | Desktop：配对二维码、手机加入状态、设备列表的手机行、只读地址 | P2 | MC-02、MC-05、UI-04 | T-MC-12、T-UI-02 |

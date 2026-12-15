@@ -1,4 +1,4 @@
-# 04. Data Storage (Schema v30)
+# 04. Data Storage (Schema v33)
 
 
 ### Lossless tool-image storage (#1868)
@@ -964,6 +964,8 @@ CREATE TABLE turn_queue (
   position         INTEGER NOT NULL,
   priority         INTEGER,
   voice_origin_json TEXT,
+  relay_scope      TEXT,
+  delivery_token   TEXT,
   created_at       INTEGER NOT NULL
 );
 CREATE INDEX idx_turn_queue_session ON turn_queue(session_id, position);
@@ -974,8 +976,9 @@ CREATE UNIQUE INDEX idx_turn_queue_idempotency
 
 - One row per prompt admitted behind an active turn (D375 / ADR 0213). The
   headless Agent Host module is the only writer through `session.queuePush`,
-  `session.queueList`, `session.queueRemove`, `session.queuePrioritize`, and
-  `session.queueReorder`; the store never starts a turn.
+  `session.queueList`, `session.queueRemove`, `session.queuePrioritize`,
+  `session.queueReorder`, `session.queueClaim` and `session.queueSettle`;
+  the store never starts a turn.
 - `position` is per session and only grows, so a removed entry never
   reorders the rest. `principal` plus `idempotency_key` make a retried push
   return the same row; a reused key with a different `input_hash` fails with
@@ -988,12 +991,22 @@ CREATE UNIQUE INDEX idx_turn_queue_idempotency
 - `user_message_id` and `voice_origin_json` (schema v20) retain the stable
   user-message identity and optional Live Voice operation provenance across
   restart. They are metadata only: queue recovery still does not replay work.
-  `IDEMPOTENCY_CONFLICT`. A session holds at most eight entries.
+- `relay_scope` (v33) binds a relay subject to its ledger genesis and target
+  device at admission. It is not part of the unique index. An idempotent retry
+  MUST NOT rebind the row. `NULL` is normal for non-relay rows; a relay row
+  without a matching binding cannot be delivered or withdrawn by that relay.
+- `delivery_token` (v33) is `NULL` until Rust atomically claims the actual
+  head in the order above. The row stays in the queue. Settlement compares
+  both row ID and token: `complete` deletes it after runtime acceptance;
+  `release` clears only the token on definite non-acceptance. Neither requires
+  deleting and reinserting a deferred prompt.
 - `attachments_json` keeps the prompt's attachment references; bytes stay in
   the session scratch or project root like any other prompt attachment.
-- After a restart the module lists every entry, holds each session's queue
-  until a controller attaches, and drains one entry after the active turn's
-  terminal event. Deleting the session cascades to its entries.
+- On restart, restore each nonempty queue held. A non-null token survives
+  both restart and resume. The unresolved head remains listable, counts
+  toward the eight-entry limit and retains its idempotency key. It cannot
+  be replayed, canceled, promoted, reordered or overtaken. Session deletion
+  still cascades to its entries. See [ADR 0355](../../adr/0355-scoped-queue-delivery-claims.md).
 
 **Session Todo checklist — schema v21**
 
@@ -1976,6 +1989,16 @@ truncating at a guessed position.
   transaction. Existing sessions need no backfill and read the documented
   settings defaults without a write. The v30→v31 migration keeps a v30 backup
   and changes no existing session, transcript, provider, or turn data.
+- **Schema v32** adds nullable `turns.permission_ceiling` so the ceiling on a
+  running remote turn survives a host-core restart.
+- **Schema v33 is additive.** On upgrade from v32, keep the pre-migration
+  backup, add nullable `TEXT` columns `turn_queue.relay_scope` and
+  `turn_queue.delivery_token` if absent, and advance `PRAGMA user_version`
+  to 33 in the same transaction as the schema changes. Earlier supported
+  upgrades pass through this step. Fresh databases have the same schema.
+  Existing v32 rows get two `NULL`s. Do not backfill from the current
+  account, drop rows or change order, priority, provenance, keys or indexes.
+  Older Hosts must reject the newer schema rather than ignore claims.
 - **Schema v28 is additive.** It adds the `project_workspaces` table and the
   nullable `sessions.workspace_id` column (ADR 0340). Existing sessions need
   no backfill and read as unbound (`workspace_id IS NULL`), so they keep
