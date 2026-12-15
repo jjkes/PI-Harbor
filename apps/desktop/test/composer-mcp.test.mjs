@@ -49,6 +49,8 @@ test("selection uses stable encoded IDs even when labels match", async () => {
   assert.equal(expandMcpInvocation("/mcp:docs template text", [{ name: "mcp:docs", kind: "template" }]), null);
 });
 
+const { createAgentHostBridge } = await import("../electron/main/agent-host-bridge.ts");
+
 function promptFixture(commandService, projectPath = "/repo", remoteWorkspace) {
   const handlers = new Map();
   const calls = [];
@@ -57,12 +59,12 @@ function promptFixture(commandService, projectPath = "/repo", remoteWorkspace) {
   const host = { async call(method, params) {
     calls.push({ method, params });
     if (method === "settings.get") return {};
-    if (method === "session.get") return { session: { id: "target", projectPath, remoteWorkspace, messages: [] } };
+    if (method === "session.get") return { session: { id: "target", permissionMode: "ask", projectPath, remoteWorkspace, messages: [] } };
     if (method === "session.beginTurn") return { turnId: "turn-1" };
     if (method === "session.appendMessage") return {};
     assert.fail(`unexpected RPC ${method}`);
   } };
-  registerAgentIpc({
+  const deliverPrompt = registerAgentIpc({
     registrar: { handle: (channel, handler) => handlers.set(channel, handler) },
     getHost: () => host,
     getSidecar: () => ({ setProjectInstructionRoot() {}, async call(method, params) {
@@ -70,7 +72,7 @@ function promptFixture(commandService, projectPath = "/repo", remoteWorkspace) {
       if (method === "agent.steeringContext") return { projectPath, remoteWorkspace, supportsVision: false };
       return { accepted: true, turnId: "turn-1" };
     } }),
-    getAgentHostBridge: () => null,
+    getAgentHostBridge: () => bridge,
     isTurnDispatchable: () => true,
     logger: { app() {} }, vendorOAuth: {}, agentExtensions: {}, cancelSessionTools() {},
     persistenceOutbox: {}, dataDir: "/unused-for-no-attachments",
@@ -87,7 +89,11 @@ function promptFixture(commandService, projectPath = "/repo", remoteWorkspace) {
     composerCommandService: commandService,
     loadComposerTemplatesCached: async () => [],
   });
-  return { calls, sidecarCalls, released: () => released,
+  const bridge = createAgentHostBridge({
+    channels: IPC.invoke, getHost: () => host, deliverPrompt, log() {},
+    invoke: async (channel, args) => handlers.get(channel)(...args),
+  });
+  return { calls, sidecarCalls, agentHost: bridge.agentHost, released: () => released,
     prompt: (content, extra = {}) => handlers.get(IPC.invoke.agentPrompt)({ sessionId: "target", content, ...extra }),
     steer: (content, extra = {}) => handlers.get(IPC.invoke.agentSteer)({ sessionId: "target", content, expectedTurnId: "turn-1", ...extra }),
   };
@@ -98,7 +104,9 @@ test("menu selection reaches runtime with MCP instructions and preserves the vis
   const selected = (await catalog.buildComposerCommands("/repo")).find(c => c.kind === "mcp");
   const input = `/${selected.name} find API docs`;
   const fixture = promptFixture(catalog);
-  await fixture.prompt(input);
+  const result = await fixture.prompt(input);
+  assert.deepEqual(result, { accepted: true, turnId: "turn-1" });
+  assert.equal(fixture.agentHost.getTurn(result.turnId).admission, "reject_if_busy");
   const row = fixture.calls.find(c => c.method === "session.appendMessage").params.message;
   assert.equal(row.command, input);
   assert.match(row.content, /Documentation/);

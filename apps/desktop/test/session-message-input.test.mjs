@@ -6,6 +6,21 @@ import { IPC } from "@pi-harbor/shared";
 register(new URL("./helpers/ts-import-hooks.mjs", import.meta.url));
 const { resolveSessionMessageInput } = await import("../../../packages/host-runtime/src/session-message-input.ts");
 const { registerAgentIpc } = await import("../electron/main/ipc/agent-ipc.ts");
+const { createAgentHostBridge } = await import("../electron/main/agent-host-bridge.ts");
+
+function registerPromptHandlers(handlers, host, options) {
+  const deliverPrompt = registerAgentIpc({
+    ...options,
+    registrar: { handle: (channel, handler) => handlers.set(channel, handler) },
+    getHost: () => host,
+    getAgentHostBridge: () => bridge,
+  });
+  const bridge = createAgentHostBridge({
+    channels: IPC.invoke, getHost: () => host, deliverPrompt, log() {},
+    invoke: async (channel, args) => handlers.get(channel)(...args),
+  });
+  return bridge;
+}
 
 const message = {
   id: "delivery-1", pluginId: "demo.sessions", sourceSessionId: "sender",
@@ -70,21 +85,18 @@ test("prompt IPC persists original session text, skips slash expansion and binds
       calls.push({ method, params });
       if (method === "session.collaboration.message") return { message };
       if (method === "settings.get") return {};
-      if (method === "session.get") return { session: { id: "target", messages: [] } };
+      if (method === "session.get") return { session: { id: "target", permissionMode: "ask", messages: [] } };
       if (method === "session.beginTurn") return { turnId: "turn-1" };
       if (method === "session.appendMessage") return {};
       assert.fail(`unexpected RPC ${method}`);
     },
   };
   let released = false;
-  registerAgentIpc({
-    registrar: { handle: (channel, handler) => handlers.set(channel, handler) },
-    getHost: () => host,
+  const bridge = registerPromptHandlers(handlers, host, {
     getSidecar: () => ({
       setProjectInstructionRoot() {},
       async call(method, params) { sidecarCalls.push({ method, params }); return { accepted: true, turnId: "turn-1" }; },
     }),
-    getAgentHostBridge: () => null,
     logger: { app() {} }, vendorOAuth: {}, agentExtensions: {}, cancelSessionTools() {},
     persistenceOutbox: {}, dataDir: "/unused-for-no-attachments",
     activeTurns: new Map(), activeTurnUsages: new Map(), approvedExecutionIdsBySession: new Map(), claimedExecutionSessions: new Map(),
@@ -101,6 +113,7 @@ test("prompt IPC persists original session text, skips slash expansion and binds
     loadComposerTemplatesCached: async () => { assert.fail("session text must not expand slash commands"); },
   });
   assert.deepEqual(await handlers.get(IPC.invoke.agentPrompt)(request), { accepted: true, turnId: "turn-1" });
+  assert.equal(bridge.agentHost.getTurn("turn-1").admission, "reject_if_busy");
   const begin = calls.find((entry) => entry.method === "session.beginTurn");
   assert.equal(begin.params.sessionMessageId, message.id);
   const row = calls.find((entry) => entry.method === "session.appendMessage").params.message;
@@ -121,12 +134,13 @@ test("abort waits for prompt admission before dispatching to the sidecar", async
   let releaseSessionOperation;
   let firstSessionOperation = true;
   const promptGate = new Promise((resolve) => { releasePrompt = resolve; });
+  const promptStarted = Promise.withResolvers();
   const sessionGate = new Promise((resolve) => { releaseSessionOperation = resolve; });
   const host = {
     async call(method) {
       calls.push(method);
       if (method === "settings.get") return {};
-      if (method === "session.get") return { session: { id: "target", messages: [] } };
+      if (method === "session.get") return { session: { id: "target", permissionMode: "ask", messages: [] } };
       if (method === "session.beginTurn") return { turnId: "turn-1" };
       if (method === "session.appendMessage") return {};
       assert.fail(`unexpected RPC ${method}`);
@@ -135,14 +149,13 @@ test("abort waits for prompt admission before dispatching to the sidecar", async
   const activeTurns = new Map();
   const sidecarCalls = [];
   const finishedTurns = [];
-  registerAgentIpc({
-    registrar: { handle: (channel, handler) => handlers.set(channel, handler) },
-    getHost: () => host,
+  registerPromptHandlers(handlers, host, {
     getSidecar: () => ({
       setProjectInstructionRoot() {},
       async call(method, params) {
         sidecarCalls.push({ method, params });
         if (method === "agent.prompt") {
+          promptStarted.resolve();
           await promptGate;
           return { accepted: true, turnId: "turn-1" };
         }
@@ -150,7 +163,6 @@ test("abort waits for prompt admission before dispatching to the sidecar", async
         assert.fail(`unexpected sidecar RPC ${method}`);
       },
     }),
-    getAgentHostBridge: () => null,
     logger: { app() {} }, vendorOAuth: {}, agentExtensions: { cancelPrompts() {} }, cancelSessionTools() {},
     persistenceOutbox: {}, dataDir: "/unused-for-no-attachments",
     activeTurns, activeTurnUsages: new Map(), approvedExecutionIdsBySession: new Map(), claimedExecutionSessions: new Map(),
@@ -178,8 +190,8 @@ test("abort waits for prompt admission before dispatching to the sidecar", async
   const prompt = handlers.get(IPC.invoke.agentPrompt)({ sessionId: "target", content: "hello" });
   await Promise.resolve();
   const abort = handlers.get(IPC.invoke.agentAbort)({ sessionId: "target" });
-  await Promise.resolve();
-  assert.equal(sidecarCalls.includes("agent.abort"), false, "abort must not bypass prompt admission");
+  await Promise.race([promptStarted.promise, prompt]);
+  assert.deepEqual(sidecarCalls.map((call) => call.method), ["agent.prompt"], "abort must not bypass prompt admission");
 
   releasePrompt();
   await prompt;
@@ -191,5 +203,6 @@ test("abort waits for prompt admission before dispatching to the sidecar", async
   });
   assert.equal(activeTurns.get("target"), "turn-1");
   assert.deepEqual(finishedTurns, [["target", "aborted", "TURN_ABORTED", { turnId: "turn-1" }]]);
-  assert.deepEqual(calls.slice(0, 2), ["settings.get", "session.get"]);
+  // Host admission and delivery both check the session before Main loads prompt settings.
+  assert.deepEqual(calls.slice(0, 4), ["session.get", "session.get", "settings.get", "session.get"]);
 });

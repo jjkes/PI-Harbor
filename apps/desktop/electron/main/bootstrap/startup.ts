@@ -18,7 +18,7 @@ import { installPluginRendererProtocol } from "../plugin-renderer-protocol";
 import { registerPluginSchemes } from "../plugin-schemes";
 import { applyNetworkProxyFromAppSettings } from "../network-proxy";
 import { readCloseBehavior } from "../window-preferences";
-import { createAgentHostBridge, type AgentHostBridge } from "../agent-host-bridge";
+import { createAgentHostBridge, type AgentHostBridge, type AgentHostBridgeOptions } from "../agent-host-bridge";
 import { createBackendRouter, type BackendRouter } from "../remote/backend-router";
 import { createRemoteHostsBoot, setActiveRemoteHostsBoot } from "./remote-hosts";
 import { createTerminalOpenConfirmation, terminalDialogLabels } from "../terminal-confirmation.js";
@@ -96,7 +96,9 @@ export type StartupDependencies = {
   dispatchApplicationMenuCommand: (command: AppMenuCommand) => void;
   dispatchNativeMenuAction: (action: NativeMenuAction) => void;
   prewarmPluginLauncher: () => void;
-  registerIpc: () => IpcInvoker;
+  registerIpc: () => { invoke: IpcInvoker } & Required<
+    Pick<AgentHostBridgeOptions, "deliverPrompt" | "policy" | "authorizeDelivery" | "relayScopeForPrincipal">
+  >;
   bootBackends: () => Promise<void>;
   planUiProbe: { install: () => void };
   applyApplicationMenuSettings: (settings?: {
@@ -276,7 +278,7 @@ export function registerApplicationStartup(deps: StartupDependencies): void {
       logger.app("runtime", "warn", "remote host boot failed", { data: String(error) });
     });
     state.agentHostBridge = createAgentHostBridge({
-      invoke: invokeIpc,
+      ...invokeIpc,
       channels: IPC.invoke,
       getHost,
       isSessionBusy,
@@ -287,7 +289,7 @@ export function registerApplicationStartup(deps: StartupDependencies): void {
       log: (level, message, data) => logger.app("runtime", level, message, { data }),
     });
     const control = createMcpControlController({
-      invoke: invokeIpc,
+      invoke: invokeIpc.invoke,
       channels: IPC.invoke,
       invokeSessionCollaboration: deps.invokeSessionCollaboration,
       onOperationComplete: async (operation, result, args, source) => {
@@ -315,7 +317,7 @@ export function registerApplicationStartup(deps: StartupDependencies): void {
     if (!bootError) planUiProbe.install();
     const scheduledRunner = createScheduledRunner({
       getHost,
-      execute: (id) => invokeIpc(IPC.invoke.scheduledExecute, [id, true]),
+      execute: (id) => invokeIpc.invoke(IPC.invoke.scheduledExecute, [id, true]),
       report: (error) => logger.app("runtime", "warn", "scheduled task dispatch failed", { data: String(error) }),
     });
     scheduledRunner.start();
@@ -372,7 +374,7 @@ export function registerApplicationStartup(deps: StartupDependencies): void {
       try {
         state.mcpControl = new McpControlServer({
           dataDir,
-          invoke: invokeIpc,
+          invoke: invokeIpc.invoke,
           channels: IPC.invoke,
           version: APP_VERSION,
           port: resolveMcpControlPort({

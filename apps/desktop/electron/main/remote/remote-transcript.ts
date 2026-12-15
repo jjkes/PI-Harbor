@@ -8,6 +8,7 @@
  * concern), so remote summaries default it to `"off"`; the renderer treats it
  * as advisory display state and never round-trips it back to the host.
  */
+import { isRelayHostKey, NATIVE_PI_SESSION_PREFIX, REMOTE_SESSION_PREFIX } from "@pi-harbor/shared";
 import type {
   RacpSession,
   RacpSessionSnapshot,
@@ -16,6 +17,13 @@ import type {
   UiMessage,
 } from "@pi-harbor/shared";
 import { parseRemoteSessionId } from "./backend-router.js";
+import { relayPermissions, type RelayHandshake } from "./relay-control.js";
+
+/** Account viewers can only attach to sessions owned by the peer itself. */
+export function isRelayLocalSessionId(id: string): boolean {
+  return typeof id === "string" && id.length > 0 && id.trim() === id
+    && !id.startsWith(NATIVE_PI_SESSION_PREFIX) && !id.startsWith(REMOTE_SESSION_PREFIX);
+}
 
 /** Build the flat summary a session list / header row renders. */
 export function racpSessionToSummary(
@@ -24,19 +32,23 @@ export function racpSessionToSummary(
   messageCount: number,
   canUseTerminal: boolean,
   hostLabel?: string,
+  handshake?: RelayHandshake,
 ): SessionSummary {
+  const hostKey = parseRemoteSessionId(remoteSessionId)?.hostKey;
+  const interactive = !isRelayHostKey(hostKey ?? "");
   return {
     id: remoteSessionId,
     source: "remote",
-    remoteHostKey: parseRemoteSessionId(remoteSessionId)?.hostKey,
-    remoteHostLabel: hostLabel ?? parseRemoteSessionId(remoteSessionId)?.hostKey,
+    remoteHostKey: hostKey,
+    remoteHostLabel: hostLabel ?? hostKey,
     remoteProjectId: session.projectId,
     remoteWorkspaceLabel: session.workspaceLabel,
     capabilities: {
-      canPrompt: true, canStop: true, canRefresh: true,
+      ...(interactive ? { canPrompt: true, canStop: true } : relayPermissions(handshake)),
+      canRefresh: true,
       canConfigureModel: false, canAttach: false, canSteer: false,
-      canEditMessages: false, canUseLocalTools: false, canUseTerminal,
-      canReadWorkspace: true,
+      canEditMessages: false, canUseLocalTools: false, canUseTerminal: interactive && canUseTerminal,
+      canReadWorkspace: interactive,
     },
     title: session.title,
     messageCount,
@@ -61,14 +73,19 @@ export function snapshotToSessionDetail(
   snapshot: RacpSessionSnapshot,
   canUseTerminal: boolean,
   hostLabel?: string,
+  handshake?: RelayHandshake,
 ): SessionDetail {
   const items = new Map(snapshot.items.map((item) => [item.id, item]));
   for (const item of snapshot.activeItems ?? []) items.set(item.id, item);
-  const messages = [...items.values()].map((item) => item.content as UiMessage);
+  const messages = [...items.values()].map((item) => ({
+    ...(item.content as UiMessage),
+    ...(item.origin ? { origin: item.origin } : {}),
+  }));
+  const summary = racpSessionToSummary(remoteSessionId, snapshot.session, messages.length, canUseTerminal, hostLabel, handshake);
   return {
-    ...racpSessionToSummary(remoteSessionId, snapshot.session, messages.length, canUseTerminal, hostLabel),
+    ...summary,
     messages,
-    hasMoreBefore: snapshot.hasMoreHistory,
+    hasMoreBefore: !isRelayHostKey(summary.remoteHostKey ?? "") && snapshot.hasMoreHistory,
     hasMoreAfter: false,
   };
 }

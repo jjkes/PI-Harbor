@@ -75,5 +75,7 @@ test("production Live WorkBridge reaches AgentHost admission, explicit queue, an
     operationId: terminal.operationId, kind: "result", delivery: "speak-when-idle", content: terminal.resultSummary,
   });
   assert.match(JSON.parse(resultWire).content[0].text, /The login flow correctly rejects expired credentials/u);
-  assert.equal(invocationLog.filter((item) => item.channel === IPC.invoke.agentPrompt).length, 2);
+  assert.equal(prompts.length, 2, "each admitted turn is delivered once through the private prompt port");
+  assert.deepEqual(persistedMessages.map((row) => row.id), prompts.map((prompt) => prompt.messageId));
+  assert.equal(invocationLog.filter((item) => item.channel === IPC.invoke.agentPrompt).length, 0, "delivery must not re-enter admission");
 });

@@ -43,9 +43,13 @@ function installQuitHandler(answers) {
   };
   const dispose = () => undefined;
   const warnings = [];
+  const disposed = [];
   registerShutdownHandlers({
     hasSingleInstanceLock: true, state,
-    getHost: () => null, getSidecar: () => null, getMcpControl: () => null,
+    getAgentHost: () => ({ dispose: () => disposed.push("agentHost") }),
+    getSidecar: () => ({ dispose: async () => disposed.push("sidecar") }),
+    getHost: () => ({ dispose: async () => disposed.push("host") }),
+    getMcpControl: () => null,
     activeTurns: new Map(),
     persistenceOutbox: { flush: async () => {} },
     inflightCheckpointer: { flushAll: async () => {}, dispose },
@@ -58,8 +62,22 @@ function installQuitHandler(answers) {
     confirmQuitDialog: async () => answers.shift(),
     disposePowerSaveBlockers: dispose,
   });
-  return { state, warnings };
+  return { state, warnings, disposed };
 }
+
+test("only a committed quit stops Agent Host retries before either backend closes", async (t) => {
+  resetConfirmedQuitForTests();
+  t.after(() => { app.removeAllListeners(); resetConfirmedQuitForTests(); });
+  const { state, disposed } = installQuitHandler([false, true]);
+  app.quit();
+  await settle();
+  assert.deepEqual(disposed, []);
+  app.quit();
+  await settle();
+  await state.shutdownPromise;
+  app.quit();
+  assert.deepEqual(disposed, ["agentHost", "sidecar", "host"]);
+});
 
 test("a cancelled quit keeps scheduled tasks dispatching; a confirmed quit stops them", async (t) => {
   resetConfirmedQuitForTests();

@@ -68,10 +68,11 @@ test("remote-host dialog form leaves space for focused input rings", () => {
   assert.match(formRule, /padding:\s*2px(?:\s+2px){0,3}\s*;/);
 });
 
-test("remote host cards open project creation instead of a session workbench", () => {
-  assert.match(page, /openProject\(\{ remoteHostKey: host\.hostKey \}\)/);
+test("relay cards expose the session reader instead of project creation or removal", () => {
+  assert.match(page, /host\.transport === "relay" \? \(\s*<Button[^]*?t\("nav\.sessions"\)[^]*?\) : \(\s*<Button[^]*?openProject\(\{ remoteHostKey: host\.hostKey \}\)/);
   assert.match(page, /remoteT\("newProject"\)/);
-  assert.doesNotMatch(page, /RemoteHostSessions|selectedHost|remoteT\("sessions"\)/);
+  assert.match(page, /host\.transport !== "relay" && \(\s*<Button[^]*?remove\(host\)/);
+  assert.match(page, /reader && <RemoteHostSessions/);
 });
 
 test("SSH key mode selects a local identity file instead of accepting a typed path", () => {

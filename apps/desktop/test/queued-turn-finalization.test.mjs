@@ -34,7 +34,7 @@ function deferred() {
 const SESSION = "s1";
 const FIRST_TURN = "initial";
 
-function fixture() {
+async function fixture() {
   const activeTurns = new Map([[SESSION, FIRST_TURN]]);
   const persistedQueue = new Map();
   const prompts = [];
@@ -54,8 +54,23 @@ function fixture() {
         return { session: { id: params.id, permissionMode: "ask" } };
       }
       if (method === "session.queuePush") {
-        persistedQueue.set(params.id, params);
-        return {};
+        const entry = { ...params, position: persistedQueue.size, createdAt: "2026-09-18T10:00:00.000Z" };
+        persistedQueue.set(params.id, entry);
+        return { entry };
+      }
+      if (method === "session.queueClaim") {
+        const row = persistedQueue.get(params.id);
+        if (!row || row.sessionId !== params.sessionId || row.deliveryToken) return { deliveryToken: null };
+        row.deliveryToken = `private-${params.id}`;
+        return { deliveryToken: row.deliveryToken };
+      }
+      if (method === "session.queueSettle") {
+        const row = persistedQueue.get(params.id);
+        if (!row?.deliveryToken || row.deliveryToken !== params.deliveryToken) return { settled: false };
+        if (params.outcome === "complete") persistedQueue.delete(params.id);
+        else if (params.outcome === "release") delete row.deliveryToken;
+        else assert.fail("Unexpected settlement outcome");
+        return { settled: true };
       }
       if (method === "session.queueRemove") {
         return { removed: persistedQueue.delete(params.id) };
@@ -66,7 +81,10 @@ function fixture() {
         return write.promise;
       }
       if (method === "session.queuePrioritize") {
-        return {};
+        const entry = persistedQueue.get(params.id);
+        assert.ok(entry);
+        entry.priority = 1;
+        return { entry };
       }
       if (method === "session.queueList") {
         return { entries: [...persistedQueue.values()] };
@@ -82,8 +100,10 @@ function fixture() {
     // announcement has not run yet must still hold the queue.
     isSessionBusy: coordination.isSessionBusy,
     log() {},
-    async invoke(channel, [request]) {
-      assert.equal(channel, IPC.invoke.agentPrompt);
+    async invoke(channel) {
+      assert.fail(`unexpected IPC during queue delivery: ${channel}`);
+    },
+    async deliverPrompt(request) {
       assert.equal(
         activeTurns.has(request.sessionId),
         false,
@@ -133,6 +153,7 @@ function fixture() {
     isQuitting: () => quitting,
   });
 
+  await bridge.agentHost.start();
   bridge.ingest({
     sessionId: SESSION,
     turnId: FIRST_TURN,
@@ -147,7 +168,7 @@ function fixture() {
   function finish(status = "completed", { deliverTerminal = true } = {}) {
     const turnId = activeTurns.get(SESSION);
     if (status === "aborted") {
-      bridge.markAborting(SESSION);
+      bridge.markAborting(SESSION, turnId);
       coordination.lockAbortReason(SESSION, turnId);
     }
     // A real abort can lose this event: `isStaleTerminalEvent` drops a terminal
@@ -192,7 +213,7 @@ function fixture() {
 
 for (const status of ["completed", "error", "aborted"]) {
   test(`queued prompts resume once, in FIFO order, after ${status} turn finalization`, async () => {
-    const f = fixture();
+    const f = await fixture();
     await f.bridge.queue.push({ sessionId: SESSION, content: "first follow-up" });
     await f.bridge.queue.push({ sessionId: SESSION, content: "second follow-up" });
     f.activeTurns.set("s2", "other-session");
@@ -248,7 +269,7 @@ for (const status of ["completed", "error", "aborted"]) {
 }
 
 test("a settled persistence failure does not leave the queue asleep", async () => {
-  const f = fixture();
+  const f = await fixture();
   await f.bridge.queue.push({ sessionId: SESSION, content: "follow-up" });
   const pending = f.finish();
   // The finalization claims the turn synchronously but starts its durable write
@@ -271,7 +292,7 @@ test("a settled persistence failure does not leave the queue asleep", async () =
 });
 
 test("turn finalization during app shutdown preserves queued work without starting it", async () => {
-  const f = fixture();
+  const f = await fixture();
   await f.bridge.queue.push({ sessionId: SESSION, content: "follow-up" });
   const pending = f.finish();
   f.setQuitting(true);
@@ -285,7 +306,7 @@ test("turn finalization during app shutdown preserves queued work without starti
 });
 
 test("a cancellation locked before the turn settles decides the announced reason", async () => {
-  const f = fixture();
+  const f = await fixture();
   // The lock is recorded while the cancel request is in flight; the terminal
   // event that arrives afterwards must not restate the abort as a completion.
   f.coordination.lockAbortReason(SESSION, FIRST_TURN);
@@ -305,7 +326,7 @@ test("a cancellation locked before the turn settles decides the announced reason
 });
 
 test("a terminal event naming a turn that no longer owns the session settles nothing", async () => {
-  const f = fixture();
+  const f = await fixture();
   const first = f.finish();
   await setImmediate();
   f.writes[0].resolve({ ok: true });
@@ -325,7 +346,7 @@ test("a terminal event naming a turn that no longer owns the session settles not
 });
 
 test("a turn whose session moved on releases its waiters and its cancellation lock", async () => {
-  const f = fixture();
+  const f = await fixture();
   const NEXT_TURN = "next";
   // The turn was cancelled while it ran, and a plan submission is waiting for it
   // to settle before it may dispatch.
@@ -361,7 +382,7 @@ test("a turn whose session moved on releases its waiters and its cancellation lo
 });
 
 test("a promoted queue resumes even when no terminal event reaches Agent Host", async () => {
-  const f = fixture();
+  const f = await fixture();
   await f.bridge.queue.push({ sessionId: SESSION, content: "promoted follow-up" });
   const [entry] = f.bridge.queue.list(SESSION);
   assert.ok(entry, "the queued row must be listed before it is promoted");
@@ -387,7 +408,7 @@ test("a promoted queue resumes even when no terminal event reaches Agent Host", 
 });
 
 test("a stalled turn that main finalized never blocks the queue after a restart of the session's work", async () => {
-  const f = fixture();
+  const f = await fixture();
   await f.bridge.queue.push({ sessionId: SESSION, content: "waiting follow-up" });
   const pending = f.finish("aborted", { deliverTerminal: false });
   await setImmediate();

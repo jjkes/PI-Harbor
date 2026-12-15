@@ -20,6 +20,7 @@
  */
 import {
   ErrorCodes,
+  isRelayHostKey,
   type RemoteHostBootstrapRequest,
   type RemoteHostSshMetadata,
 } from "@pi-harbor/shared";
@@ -264,6 +265,9 @@ export function createSshBootstrap(deps: SshBootstrapDeps): SshBootstrap {
       const label = String(request?.label ?? "").trim() || "remote host";
       const target = validateTarget(request);
       const hostKey = (request?.hostKey ?? "").trim() || synthesizeSshHostKey(target, label);
+      if (isRelayHostKey(hostKey)) {
+        throw fail("hostKey is reserved for account relay hosts", ErrorCodes.FORBIDDEN, { field: "hostKey" });
+      }
       if (hostKey.includes(":")) {
         throw fail("hostKey must not contain ':'", ErrorCodes.INVALID_ARGUMENT, { field: "hostKey" });
       }

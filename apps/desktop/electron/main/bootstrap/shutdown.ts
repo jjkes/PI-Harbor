@@ -1,4 +1,5 @@
 import { app, globalShortcut, type Tray } from "electron";
+import type { AgentHost } from "@pi-harbor/agent-host";
 import type { CloseBehavior } from "@pi-harbor/shared";
 import type { AgentSidecar } from "../agent-sidecar";
 import type { BrowserHost } from "../browser-host";
@@ -31,11 +32,15 @@ export type ShutdownState = {
   toggleWindowAccelerator: string | null;
 };
 
+/** Remote inbound work still queued or running on this Host at quit (T-DM-13). */
+export type PendingRemoteQueue = { queued: number; running: number };
+
 export type ShutdownDependencies = {
   hasSingleInstanceLock: boolean;
   state: ShutdownState;
   getHost: () => HostProcess | null;
   getSidecar: () => AgentSidecar | null;
+  getAgentHost: () => Pick<AgentHost, "dispose"> | null;
   getMcpControl: () => McpControlServer | null;
   activeTurns: Map<string, string>;
   persistenceOutbox: PersistenceOutbox;
@@ -52,10 +57,32 @@ export type ShutdownDependencies = {
   updater: Pick<AppUpdaterController, "dispose" | "isInstallingUpdate">;
   logger: Pick<Logger, "app">;
   confirmQuitDialog: () => Promise<boolean>;
+  /**
+   * Remote messages another device queued on this Host (detailed design §5.9).
+   * Absent when remote sharing state is not available to the quit handler.
+   */
+  getPendingRemoteQueue?: () => PendingRemoteQueue;
+  /**
+   * Asks whether to quit with remote messages still queued on this Host.
+   * Resolves `true` to continue the quit, `false` to keep the app running.
+   */
+  confirmRemoteQueueQuitDialog?: (pending: PendingRemoteQueue) => Promise<boolean>;
   disposePowerSaveBlockers: () => void;
   liveCallService?: Pick<LiveCallService, "endForLifecycle">;
   disposeSystemProxyRelay?: () => Promise<void>;
 };
+
+/**
+ * T-DM-13: a quit with remote messages still queued would drop them, so it
+ * asks first. A turn that is only running is left to the ordinary quit
+ * confirmation; queued entries are the ones this question is about.
+ */
+export function shouldConfirmRemoteQueueQuit(
+  pending: PendingRemoteQueue | null | undefined,
+): pending is PendingRemoteQueue {
+  return pending !== null && pending !== undefined &&
+    Number.isFinite(pending.queued) && pending.queued > 0;
+}
 
 /** Register the last-window and before-quit resource lifecycle handlers. */
 export function registerShutdownHandlers({
@@ -63,6 +90,7 @@ export function registerShutdownHandlers({
   state,
   getHost,
   getSidecar,
+  getAgentHost,
   getMcpControl,
   activeTurns,
   persistenceOutbox,
@@ -78,11 +106,17 @@ export function registerShutdownHandlers({
   updater,
   logger,
   confirmQuitDialog,
+  getPendingRemoteQueue,
+  confirmRemoteQueueQuitDialog,
   disposePowerSaveBlockers,
   liveCallService,
   disposeSystemProxyRelay,
 }: ShutdownDependencies): void {
   let quitConfirmationPending = false;
+  // Set once the remote-queue question was answered with "quit": the re-entered
+  // before-quit must not ask again. Cancelling leaves it false so the next quit
+  // asks from the start.
+  let remoteQueueQuitConfirmed = false;
   app.on("window-all-closed", () => {
     // The D216 tray is resident on every platform, so its presence says nothing
     // about whether the app should survive a closed window — the user's close
@@ -141,6 +175,47 @@ export function registerShutdownHandlers({
       return;
     }
 
+    // T-DM-13 (detailed design §5.9): quitting would drop messages another
+    // device still has queued on this Host, so ask before tearing down. It
+    // follows the ordinary confirmation above, and cancelling restores the
+    // same state as cancelling that one. Quitting is not withdrawing consent:
+    // nothing is revoked here and no `bye` is sent.
+    if (!isAutomatedMode && !isUpdateRestart && !remoteQueueQuitConfirmed) {
+      const pendingRemoteQueue = getPendingRemoteQueue?.();
+      if (shouldConfirmRemoteQueueQuit(pendingRemoteQueue)) {
+        if (!confirmRemoteQueueQuitDialog) {
+          logger.app("lifecycle", "warn", "remote queue pending at quit without a confirmation dialog", {
+            data: { queued: pendingRemoteQueue.queued, running: pendingRemoteQueue.running },
+          });
+        } else {
+          quitConfirmationPending = true;
+          void confirmRemoteQueueQuitDialog(pendingRemoteQueue).then(
+            (confirmed) => {
+              quitConfirmationPending = false;
+              if (confirmed) {
+                remoteQueueQuitConfirmed = true;
+                app.quit();
+              } else {
+                // Same restore as a cancelled quit confirmation: the next quit
+                // asks again instead of skipping straight to teardown.
+                remoteQueueQuitConfirmed = false;
+                state.quitConfirmed = false;
+              }
+            },
+            (error: unknown) => {
+              quitConfirmationPending = false;
+              remoteQueueQuitConfirmed = true;
+              logger.app("lifecycle", "warn", "remote queue quit confirmation failed; allowing shutdown", {
+                data: String(error),
+              });
+              app.quit();
+            },
+          );
+          return;
+        }
+      }
+    }
+
     state.quitting = true;
     // Persist the confirmed shutdown before any awaited cleanup so a forced
     // process termination still leaves an observable lifecycle boundary.
@@ -148,6 +223,8 @@ export function registerShutdownHandlers({
     // The quit can no longer be cancelled; services that must survive a
     // cancelled confirmation stop only from here (issue #2048).
     runConfirmedQuitTeardown(logger);
+    // Stop queued retries before settling turns or shutting down either backend.
+    getAgentHost()?.dispose();
     disposePowerSaveBlockers();
     state.tray?.destroy();
     state.tray = null;

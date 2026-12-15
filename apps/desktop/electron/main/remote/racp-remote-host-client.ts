@@ -73,6 +73,8 @@ export type RacpRemoteHostClientOptions = {
   /** Leave false for legacy remote-Agent histories and manual pairing. */
   requireWorkspace?: boolean;
   expectedHostId?: string;
+  /** Only the account transport negotiates scoped relay control. */
+  relayControl?: boolean;
   /** Deadline for a single request; the RACP default of 15s is used when omitted. */
   requestTimeoutMs?: number;
   /** Reconnect policy; the RACP client stays disconnected when omitted. */
@@ -170,6 +172,7 @@ export function createRacpRemoteHostClient(
   const racp = new RacpClient({
     transport: options.transport,
     client: options.clientInfo,
+    ...(options.relayControl === true ? { relayControl: true, relayDecisions: true } : {}),
     onStateChange: state => {
       if (closed && state !== "disconnected") return;
       // The socket is initialized before onReconnected runs. Do not advertise
@@ -229,6 +232,8 @@ export function createRacpRemoteHostClient(
     },
     state: () => visibleState,
     capabilities: () => ({ terminal: racp.initialized?.capabilities.terminal === true }),
+    relayHandshake: () => options.relayControl === true && !closed && visibleState === "connected" && racp.state === "connected"
+      ? racp.initialized ?? undefined : undefined,
     subscribeReconnect(listener) { reconnectListeners.add(listener); return () => { reconnectListeners.delete(listener); }; },
     subscribeState(listener) { stateListeners.add(listener); return () => { stateListeners.delete(listener); }; },
     subscribeSubscriptionClosed(listener) { closedListeners.add(listener); return () => { closedListeners.delete(listener); }; },

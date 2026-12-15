@@ -37,6 +37,7 @@ export async function createProductionWorkHarness(t, server, options = {}) {
   });
   const host = {
     async call(method, params) {
+      if (method === "projects.list") return { projects: [{ id: projectId, path: projectPath }] };
       if (method === "session.list") return { sessions: [{ ...sessionRecord(), source: "desktop" }] };
       if (method === "session.get") {
         if (terminalSeen) historyReadsAfterTerminal += 1;
@@ -46,14 +47,18 @@ export async function createProductionWorkHarness(t, server, options = {}) {
       if (method === "session.beginTurn") return { turnId: `durable-turn-${++durableTurnSequence}` };
       if (method === "session.appendMessage") { persistedMessages.push(params.message); return {}; }
       if (method === "session.queueList") return { entries: [] };
-      if (method === "session.queuePush") return {};
+      if (method === "session.queuePush") {
+        return { entry: { ...params, position: 1, createdAt: "2026-09-29T00:00:00.000Z" } };
+      }
+      if (method === "session.queueClaim") return { deliveryToken: `private-${params.id}` };
+      if (method === "session.queueSettle") return { settled: params.deliveryToken === `private-${params.id}` };
       if (method === "session.queueRemove") return { removed: true };
       if (method === "session.queuePrioritize") return {};
       if (method === "session.queueReorder") return { moved: true };
       throw new Error(`unexpected Host RPC: ${method}`);
     },
   };
-  registerAgentIpc({
+  const deliverPrompt = registerAgentIpc({
     registrar: { handle: (channel, handler) => registeredHandlers.set(channel, handler) },
     getHost: () => host,
     getSidecar: () => ({
@@ -90,14 +95,19 @@ export async function createProductionWorkHarness(t, server, options = {}) {
   });
   agentHostBridge = createAgentHostBridge({
     channels: IPC.invoke, getHost: () => host, isSessionBusy: () => false, log() {},
+    async deliverPrompt(request, source) {
+      prompts.push(request);
+      return deliverPrompt(request, source);
+    },
     async invoke(channel, args) {
       invocationLog.push({ channel, args });
-      if (channel === IPC.invoke.agentPrompt) prompts.push(args[0]);
+      assert.notEqual(channel, IPC.invoke.agentPrompt, "delivery must not re-enter renderer admission");
       const handler = registeredHandlers.get(channel);
       assert.equal(typeof handler, "function", "the registered Main handler must receive the request");
       return handler(...args);
     },
   });
+  await agentHostBridge.agentHost.start();
   const bridge = createLiveWorkBridge({
     getHost: () => host, getAgentHostBridge: () => agentHostBridge,
     vendorOAuth: { async resolveAuth() { throw new Error("OAuth is not used by this fixture"); } },

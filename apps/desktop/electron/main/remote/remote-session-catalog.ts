@@ -1,3 +1,4 @@
+import { ErrorCodes, isRelayHostKey } from "@pi-harbor/shared";
 import type {
   RacpProjectSummary, RacpSession, RemoteHostCreateSessionRequest, SessionSummary, RemoteHostBrowseProjectsResult,
 } from "@pi-harbor/shared";
@@ -5,12 +6,13 @@ import { makeRemoteSessionId } from "./backend-router.js";
 import type { RemoteHostConnection } from "./remote-host-connection.js";
 import type { RemoteRacpClient } from "./remote-backend.js";
 import { racpSessionToSummary } from "./remote-transcript.js";
+import { relayPermissions } from "./relay-control.js";
 
 export type RemoteCatalogHost = {
   hostKey: string;
   label: string;
   client: RemoteRacpClient;
-  connection: Pick<RemoteHostConnection, "ensureSession">;
+  connection: Pick<RemoteHostConnection, "ensureSession" | "refreshRelaySessions">;
 };
 
 function unavailable(): Error {
@@ -28,6 +30,14 @@ export function createRemoteSessionCatalog(options: {
     if (!host) throw unavailable();
     return host;
   };
+  const requireProjectHost = (hostKey: string) => {
+    if (isRelayHostKey(hostKey)) {
+      throw Object.assign(new Error("relay viewers cannot access projects or create sessions"), {
+        errorCode: ErrorCodes.CAPABILITY_UNAVAILABLE,
+      });
+    }
+    return requireHost(hostKey);
+  };
   const stillCurrent = (host: RemoteCatalogHost) => {
     if (options.getHost(host.hostKey)?.client !== host.client) throw unavailable();
   };
@@ -38,6 +48,7 @@ export function createRemoteSessionCatalog(options: {
       0,
       host.client.capabilities?.().terminal === true,
       host.label,
+      host.client.relayHandshake?.(),
     );
 
   async function sessions(hostKey: string): Promise<SessionSummary[]> {
@@ -45,9 +56,13 @@ export function createRemoteSessionCatalog(options: {
     if (existing) return existing;
     const host = requireHost(hostKey);
     const task = (async () => {
-      const result = await host.client.request<{ sessions: RacpSession[] }>("session/list");
+      // The relay has no host feed. Reconcile routes against the same list we display,
+      // including changes between connection.open() and the first catalog refresh.
+      const visible = isRelayHostKey(hostKey)
+        ? await host.connection.refreshRelaySessions()
+        : (await host.client.request<{ sessions: RacpSession[] }>("session/list")).sessions;
       stillCurrent(host);
-      const rows = result.sessions.map((session) => summary(host, session));
+      const rows = visible.map((session) => summary(host, session));
       cache.set(hostKey, rows);
       return rows;
     })();
@@ -60,35 +75,38 @@ export function createRemoteSessionCatalog(options: {
     sessions,
     summaries(): SessionSummary[] {
       return [...cache.entries()].flatMap(([hostKey, rows]) => {
-        const connected = Boolean(options.getHost(hostKey));
+        const host = options.getHost(hostKey);
+        const connected = Boolean(host);
+        const permissions = isRelayHostKey(hostKey) ? relayPermissions(host?.client.relayHandshake?.()) : {};
         return rows.map((row) => ({
           ...row,
-          capabilities: { ...row.capabilities!, canPrompt: connected, canStop: connected, canRefresh: connected },
+          capabilities: connected ? { ...row.capabilities!, ...permissions }
+            : { ...row.capabilities!, ...permissions, canPrompt: false, canStop: false, canRefresh: false },
           ...(connected ? {} : { readOnlyReason: "REMOTE_HOST_DISCONNECTED" }),
         }));
       });
     },
     forget(hostKey: string) { cache.delete(hostKey); pending.delete(hostKey); },
     async projects(hostKey: string): Promise<RacpProjectSummary[]> {
-      const host = requireHost(hostKey);
+      const host = requireProjectHost(hostKey);
       const result = await host.client.request<{ projects: RacpProjectSummary[] }>("project/list");
       stillCurrent(host);
       return result.projects;
     },
     async browseProjects(hostKey: string, path?: string): Promise<RemoteHostBrowseProjectsResult> {
-      const host = requireHost(hostKey);
+      const host = requireProjectHost(hostKey);
       const result = await host.client.request<unknown>("project/browse", path === undefined ? {} : { path });
       stillCurrent(host);
       return validateProjectBrowse(result);
     },
     async registerProject(hostKey: string, path: string) {
-      const host = requireHost(hostKey);
+      const host = requireProjectHost(hostKey);
       const result = await host.client.request<{ project: RacpProjectSummary & { path?: string } }>("project/register", { path });
       stillCurrent(host);
       return result.project;
     },
     async createSession(input: RemoteHostCreateSessionRequest): Promise<SessionSummary> {
-      const host = requireHost(input.hostKey);
+      const host = requireProjectHost(input.hostKey);
       const result = await host.client.request<{ session: RacpSession }>("session/create", {
         projectId: input.projectId,
         ...(input.title ? { title: input.title } : {}),

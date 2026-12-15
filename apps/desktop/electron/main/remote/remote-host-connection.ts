@@ -1,10 +1,12 @@
 /** Lifecycle owner for a host's router registrations and bounded event streams. */
-import { IPC, RACP_DEFAULT_LIMITS, type RacpCursor, type RacpEventEnvelope, type RacpSession, type RacpSessionSnapshot } from "@pi-harbor/shared";
+import { ErrorCodes, IPC, isRelayHostKey, RACP_DEFAULT_LIMITS, type AgentQueueInvalidatedEvent, type RacpCursor, type RacpEventEnvelope, type RacpSession, type RacpSessionSnapshot } from "@pi-harbor/shared";
+import type { RelayDecisionsChanged } from "@pi-harbor/shared";
 import type { BackendRouter } from "./backend-router.js";
 import { makeRemoteSessionId } from "./backend-router.js";
 import { createRemoteBackend, type RemoteRacpClient } from "./remote-backend.js";
 import { createRemoteEventBridge } from "./remote-event-bridge.js";
 import { createRemoteSubscriptions } from "./remote-subscriptions.js";
+import { isRelayLocalSessionId } from "./remote-transcript.js";
 
 export type RemoteHostClientState = "disconnected" | "connecting" | "connected" | "reconnecting" | "error";
 export type RemoteSubscriptionClosed = { subscriptionId: string; error: { code: string }; lastSafeCursor: RacpCursor };
@@ -33,11 +35,23 @@ export interface RemoteHostConnection {
   open(): Promise<void>;
   /** Register and watch a user-reachable session without waiting for its host event. */
   ensureSession(hostSessionId: string): Promise<void>;
+  /** Reconcile the relay directory without selecting sessions or rotating streams. */
+  refreshRelaySessions(): Promise<RacpSession[]>;
   close(): Promise<void>;
+}
+
+function isRelayTranscriptEvent(event: RacpEventEnvelope): boolean {
+  // A queue notification is not a transcript event, even if its payload embeds one.
+  if (event.scope !== "session" || event.kind === "turn.queued") return false;
+  if (!(event.kind.startsWith("item.") || event.kind.startsWith("turn.") || event.kind === "tool.progress")) return false;
+  // The bridge also forwards embedded agent events, not just the outer RACP kind.
+  const type = (event.payload as { event?: { type?: unknown } } | null)?.event?.type;
+  return type !== "tool_permission_request" && type !== "asktool_request" && type !== "planning_state";
 }
 
 export function createRemoteHostConnection(options: RemoteHostConnectionOptions): RemoteHostConnection {
   const { hostKey, client, router, emit } = options;
+  const readOnlyRelay = isRelayHostKey(hostKey);
   const log = options.log ?? (() => undefined);
   const limit = Math.max(1, Math.min(RACP_DEFAULT_LIMITS.maxSubscriptionsPerConnection - 1, options.maxSessionSubscriptions ?? 7));
   let generation = 0;
@@ -58,10 +72,10 @@ export function createRemoteHostConnection(options: RemoteHostConnectionOptions)
     let queue = Promise.resolve();
     const alive = () => token === generation && online;
     const check = (epoch = transportGeneration) => { if (!alive() || epoch !== transportGeneration) throw disconnected(); };
-    const enqueue = (work: () => Promise<void>) => {
+    const enqueue = <T>(work: () => Promise<T>) => {
       const epoch = transportGeneration;
       const result = queue.then(() => { check(epoch); return work(); });
-      queue = result.catch(() => undefined);
+      queue = result.then(() => undefined, () => undefined);
       return result;
     };
     const bridge = createRemoteEventBridge({ hostKey, emit, log, onLifecycle: event => {
@@ -82,18 +96,28 @@ export function createRemoteHostConnection(options: RemoteHostConnectionOptions)
           const epoch = transportGeneration;
           check(epoch);
           if (!ready) throw disconnected();
+          // Subscription operations belong to this connection, not to renderer IPC.
+          if (readOnlyRelay) {
+            const sessionId = (params as { sessionId?: unknown } | undefined)?.sessionId;
+            if (typeof sessionId !== "string" || !registered.has(sessionId) ||
+                !["session/attach", "turn/start", "turn/stop", "queue/resume", "approval/respond", "input/respond"].includes(method)) {
+              throw Object.assign(new Error("operation unavailable on this relay session"), { errorCode: ErrorCodes.CAPABILITY_UNAVAILABLE });
+            }
+          }
           const result = await client.request<T>(method, params);
           check(epoch);
+          if (readOnlyRelay && !registered.has((params as { sessionId: string }).sessionId)) throw disconnected();
           return result;
         },
-        capabilities: () => client.capabilities?.() ?? { terminal: false },
+        relayHandshake: () => alive() && ready ? client.relayHandshake?.() : undefined,
+        capabilities: () => readOnlyRelay ? { terminal: false } : client.capabilities?.() ?? { terminal: false },
       },
       ...(options.hostLabel ? { hostLabel: options.hostLabel } : {}),
       ...(options.newRequestId ? { newRequestId: options.newRequestId } : {}),
       confirmTerminalOpen: options.confirmTerminalOpen,
       onSnapshot(snapshot: RacpSessionSnapshot) {
         if (!alive() || !registered.has(snapshot.session.id)) return;
-        bridge.restoreSnapshot(snapshot);
+        if (!readOnlyRelay) bridge.restoreSnapshot(snapshot);
         background(ensure(snapshot.session.id));
       },
       onSessionDeleted(hostSessionId: string) {
@@ -104,7 +128,32 @@ export function createRemoteHostConnection(options: RemoteHostConnectionOptions)
         emit(IPC.event.sessionsChanged, { reason: "remote.session.deleted" });
       },
     });
-    const subscriptions = createRemoteSubscriptions({ client, alive, handle: event => bridge.handle(event),
+    const subscriptions = createRemoteSubscriptions({ client, alive,
+      // Filter after cursor accounting so ignored durable events are still acknowledged.
+      handle(event) {
+        if (readOnlyRelay && ["approval.requested", "approval.resolved", "input.requested", "input.resolved"].includes(event.kind)) {
+          const id = event.sessionId;
+          if (event.scope === "session" && id && registered.has(id) && watched.has(id) && ready && alive()) {
+            emit(IPC.event.relayDecisionsChanged, { hostKey, sessionId: makeRemoteSessionId(hostKey, id) } satisfies RelayDecisionsChanged);
+          }
+          return;
+        }
+        if (readOnlyRelay && ["turn.queued", "queue.held", "queue.resumed", "turn.canceled"].includes(event.kind)) {
+          // Invalidate only. Queue events must never carry peer content into the transcript or local queue.
+          const id = event.sessionId;
+          if (event.scope === "session" && id && registered.has(id) && watched.has(id) &&
+              ready && alive() && backend.handles(IPC.invoke.agentQueueList)) {
+            emit(IPC.event.agentQueueChanged, {
+              reason: "remote.queue.changed", hostKey, sessionId: makeRemoteSessionId(hostKey, id),
+            } satisfies AgentQueueInvalidatedEvent);
+          }
+          return;
+        }
+        if (readOnlyRelay && event.scope === "session" && event.kind === "session.changed") {
+          // A planning request can ride this event. Refresh metadata without forwarding its payload.
+          emit(IPC.event.sessionsChanged, { reason: "remote.session.changed", hostKey });
+        } else if (!readOnlyRelay || isRelayTranscriptEvent(event)) bridge.handle(event);
+      },
       recover: id => background(recover(id)), log: (message, error) => log("warn", message, error),
     });
     function background(promise: Promise<void>) {
@@ -112,8 +161,11 @@ export function createRemoteHostConnection(options: RemoteHostConnectionOptions)
     }
     function register(id: string) {
       check();
+      if (readOnlyRelay && !isRelayLocalSessionId(id)) {
+        throw Object.assign(new Error("relay viewers can only access local sessions"), { errorCode: ErrorCodes.CAPABILITY_UNAVAILABLE });
+      }
       if (!id) throw new Error("remote session id is empty");
-      listingChanges?.add(id);
+      if (!readOnlyRelay) listingChanges?.add(id);
       registered.add(id);
       if (ready) router.registerBackend(makeRemoteSessionId(hostKey, id), backend);
     }
@@ -136,7 +188,7 @@ export function createRemoteHostConnection(options: RemoteHostConnectionOptions)
         if (!registered.has(id)) return;
         const snapshot = result.snapshot;
         if (!snapshot || snapshot.session?.id !== id || !snapshot.cursor) throw new Error(`remote session/attach returned no valid snapshot for ${id}`);
-        bridge.restoreSnapshot(snapshot);
+        if (!readOnlyRelay) bridge.restoreSnapshot(snapshot);
         const complete = await subscriptions.subscribe(id, snapshot.cursor);
         check(epoch);
         if (!registered.has(id)) { await subscriptions.remove(id); return; }
@@ -156,7 +208,9 @@ export function createRemoteHostConnection(options: RemoteHostConnectionOptions)
       finally { if (listingChanges === changed) listingChanges = undefined; }
       check(epoch);
       if (!Array.isArray(result.sessions)) throw new Error("remote session/list returned no sessions");
-      const sessions = result.sessions.filter(s => !changed.has(s.id) || registered.has(s.id));
+      const sessions = result.sessions.filter(s => readOnlyRelay
+        ? isRelayLocalSessionId(s.id)
+        : !changed.has(s.id) || registered.has(s.id));
       const live = new Set(sessions.map(s => s.id));
       for (const id of before) {
         if (!live.has(id) && !changed.has(id)) { unregister(id); await subscriptions.remove(id); check(epoch); }
@@ -187,6 +241,7 @@ export function createRemoteHostConnection(options: RemoteHostConnectionOptions)
       });
     }
     async function host(after?: RacpCursor) {
+      if (readOnlyRelay) return list();
       const epoch = transportGeneration;
       await subscriptions.remove(); check(epoch);
       const complete = await subscriptions.subscribe(undefined, after); check(epoch);
@@ -250,7 +305,9 @@ export function createRemoteHostConnection(options: RemoteHostConnectionOptions)
       }
       const wasOnline = online;
       online = false; ready = false; transportGeneration++;
-      subscriptions.pause();
+      // Only the host feed needs a cursor across transports. Session streams reattach.
+      if (readOnlyRelay) void subscriptions.clear(true);
+      else subscriptions.pause();
       for (const id of registered) router.unregisterBackend(makeRemoteSessionId(hostKey, id));
       if (wasOnline) emit(IPC.event.sessionsChanged, { reason: "remote.disconnected", hostKey });
     }));
@@ -267,7 +324,7 @@ export function createRemoteHostConnection(options: RemoteHostConnectionOptions)
       ready = true;
       for (const id of registered) router.registerBackend(makeRemoteSessionId(hostKey, id), backend);
     });
-    return { opened, ensure, async close() {
+    return { opened, ensure, refreshRelaySessions: () => enqueue(list), async close() {
       for (const detach of detachers.splice(0)) detach();
       for (const id of registered) router.unregisterBackend(makeRemoteSessionId(hostKey, id));
       registered.clear(); watched.clear(); recovering.clear();
@@ -287,6 +344,9 @@ export function createRemoteHostConnection(options: RemoteHostConnectionOptions)
       catch (error) { if (current === run) { current = undefined; generation++; await run.close(); } throw error; }
     },
     ensureSession(id) { return current ? current.ensure(id) : Promise.reject(disconnected()); },
+    refreshRelaySessions() {
+      return current && readOnlyRelay ? current.refreshRelaySessions() : Promise.reject(disconnected());
+    },
     async close() {
       const run = current;
       current = undefined; generation++;

@@ -59,7 +59,10 @@ export function createRemoteHistory(options: {
       }
       return {
         ...racpSessionToSummary(remoteId, session, items.length, options.canUseTerminal, options.hostLabel),
-        messages: items.map((item) => item.content as UiMessage),
+        messages: items.map((item) => ({
+          ...(item.content as UiMessage),
+          ...(item.origin ? { origin: item.origin } : {}),
+        })),
         messageStart, hasMoreBefore: hasMore, hasMoreAfter: false,
       };
     },

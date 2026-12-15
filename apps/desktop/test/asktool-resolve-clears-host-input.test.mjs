@@ -45,6 +45,7 @@ test("resolveAskByRequestId settles the Host input so the card does not come bac
   const calls = [];
   const bridge = createAgentHostBridge({
     channels: IPC.invoke,
+    async deliverPrompt() { assert.fail("answering an input must not start a turn"); },
     getHost: () => null,
     log: () => undefined,
     async invoke(channel, args) {
@@ -82,6 +83,7 @@ test("resolveAskByRequestId returns null for unknown requests", async (t) => {
   let invoked = 0;
   const bridge = createAgentHostBridge({
     channels: IPC.invoke,
+    async deliverPrompt() { assert.fail("unknown inputs must not start a turn"); },
     getHost: () => null,
     log: () => undefined,
     async invoke() {
@@ -149,15 +151,8 @@ test("a Host-owned answer does not re-enter its own IPC handler", async (t) => {
       return { ok: true };
     },
   };
-  const bridge = createAgentHostBridge({
-    channels: IPC.invoke,
-    invoke,
-    getHost: () => null,
-    log: () => undefined,
-  });
-
   const noop = () => undefined;
-  registerAgentIpc({
+  const deliverPrompt = registerAgentIpc({
     registrar,
     getHost: () => null,
     getSidecar: () => sidecar,
@@ -186,16 +181,27 @@ test("a Host-owned answer does not re-enter its own IPC handler", async (t) => {
     composerCommandService: { buildComposerCommands: async () => [] },
     loadComposerTemplatesCached: async () => [],
   });
+  const bridge = createAgentHostBridge({
+    channels: IPC.invoke,
+    invoke,
+    deliverPrompt,
+    getHost: () => null,
+    log: noop,
+  });
 
   ingestAsk(bridge);
   assert.equal((await bridge.pendingInteractiveRequests("s1")).asks.length, 1);
 
-  const settled = await handlers.get(IPC.invoke.askToolResolve)({
-    sessionId: "s1",
-    requestId: "ask_1",
-    answers: [["a"]],
-  });
-
+  const events = [];
+  t.after(bridge.onSessionEvent("s1", (event) => events.push(event)));
+  const reply = { sessionId: "s1", requestId: "ask_1", answers: [["a"]] };
+  const first = handlers.get(IPC.invoke.askToolResolve)(reply);
+  await assert.rejects(handlers.get(IPC.invoke.askToolResolve)(reply));
+  const settled = await first;
+  await assert.rejects(handlers.get(IPC.invoke.askToolResolve)(reply));
+  assert.deepEqual(events.filter(event => event.kind === "input.resolved").map(event => event.payload), [
+    { inputId: "ask_1", status: "resolved", by: "desktop" },
+  ]);
   assert.deepEqual(settled, { ok: true });
   // The answer reaches the runtime exactly once, through the re-entrant frame's
   // fallback, and the Host stops reporting the input afterwards.

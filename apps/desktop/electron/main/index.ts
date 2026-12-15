@@ -83,6 +83,7 @@ import { createLauncher } from "./bootstrap/launcher";
 import { createWorkPanelRuntime } from "./bootstrap/work-panel";
 import { createCloseBehaviorRuntime } from "./bootstrap/close-behavior";
 import { registerShutdownHandlers } from "./bootstrap/shutdown";
+import { createRemoteQueueQuitDialog } from "./bootstrap/remote-queue-quit";
 import { stripWinLongPrefix } from "./path-utils";
 import {
   createDesktopWebAccess,
@@ -101,7 +102,7 @@ import type { AccountController } from "./account/controller";
 let webAccessController: WebAccessController | null = null;
 
 /** The account client (detailed design §5.4); created after `app` is ready. */
-let accountController: AccountController | null = null;
+let accountController: ReturnType<typeof createDesktopAccount> | null = null;
 
 // Native resize streams can pause briefly while the pointer crosses a display
 // scale boundary. Keep recovery out of that gesture and only run it after the
@@ -915,12 +916,16 @@ function registerIpc() {
   const webAccess =
     webAccessController ?? createDesktopWebAccess({ dataDir, logger, sendToRenderer });
   webAccessController = webAccess;
-  const account = accountController ?? createDesktopAccount({ logger, sendToRenderer });
+  const account = accountController ?? createDesktopAccount({ logger, sendToRenderer, getHost, getBridge: () => mainState.agentHostBridge });
   accountController = account;
-  const invoke = buildIpcHandlers(webAccess, account);
+  const { invokeIpc, deliverPrompt } = buildIpcHandlers(webAccess, account);
   startDesktopWebAccess(webAccess, logger);
   startDesktopAccount(account, logger);
-  return invoke;
+  return {
+    invoke: invokeIpc, deliverPrompt, policy: account.policy,
+    authorizeDelivery: account.authorizeDelivery, relayScopeForPrincipal: account.relayScopeForPrincipal,
+    resolveOrigin: account.resolveOrigin,
+  };
 }
 
 function buildIpcHandlers(webAccess: WebAccessController, account: AccountController) {
@@ -1142,6 +1147,7 @@ registerShutdownHandlers({
   state: shutdownState,
   getHost,
   getSidecar,
+  getAgentHost: () => mainState.agentHostBridge?.agentHost ?? null,
   getMcpControl: () => mainState.mcpControl,
   activeTurns,
   persistenceOutbox,
@@ -1157,6 +1163,22 @@ registerShutdownHandlers({
   updater,
   logger,
   confirmQuitDialog,
+  // T-DM-13 (design §5.9): the account state is Main's only source for remote
+  // messages queued on this Host. A missing controller reads as no queue.
+  getPendingRemoteQueue: () => {
+    const sharing = accountController?.getState().sharing;
+    return {
+      queued: sharing?.inboundQueued ?? 0,
+      running: sharing?.inboundRunning ?? 0,
+    };
+  },
+  confirmRemoteQueueQuitDialog: createRemoteQueueQuitDialog({
+    getLocale: () => mainState.updaterLocale,
+    getParentWindow: () => {
+      const window = mainState.mainWindow;
+      return window && !window.isDestroyed() ? window : undefined;
+    },
+  }),
   disposePowerSaveBlockers,
   liveCallService,
   disposeSystemProxyRelay,

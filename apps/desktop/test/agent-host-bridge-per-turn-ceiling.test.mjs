@@ -36,7 +36,11 @@ function fixture({ sessionPermissionMode }) {
         };
       }
       if (method === "session.queueList") return { entries: [] };
-      if (method === "session.queuePush") return {};
+      if (method === "session.queuePush") {
+        return { entry: { ...params, position: 1, createdAt: "2026-09-18T10:00:00.000Z" } };
+      }
+      if (method === "session.queueClaim") return { deliveryToken: `private-${params.id}` };
+      if (method === "session.queueSettle") return { settled: params.deliveryToken === `private-${params.id}` };
       if (method === "session.queueRemove") return { removed: true };
       if (method === "session.queuePrioritize") return {};
       if (method === "session.queueReorder") return { moved: true };
@@ -49,8 +53,9 @@ function fixture({ sessionPermissionMode }) {
     getHost: () => host,
     isSessionBusy: () => false,
     log: () => undefined,
-    async invoke(channel, [request]) {
-      prompts.push({ channel, request });
+    async invoke() { assert.fail("prompt delivery must not re-enter IPC"); },
+    async deliverPrompt(request) {
+      prompts.push(request);
       const turnId = `runtime-${prompts.length}`;
       return { accepted: true, turnId };
     },
@@ -74,10 +79,10 @@ test("a matching session/effective mode leaves the sidecar call without an overr
   const { bridge, prompts } = fixture({ sessionPermissionMode: "auto" });
   const outcome = await callStart(bridge, DESKTOP_PRINCIPAL);
   assert.ok(outcome && (outcome.accepted === true || outcome.turn), "startTurn should accept");
-  const promptCall = prompts.find((entry) => entry.channel === IPC.invoke.agentPrompt);
+  const [promptCall] = prompts;
   assert.ok(promptCall, "sidecar prompt must be invoked");
   assert.equal(
-    promptCall.request.permissionMode,
+    promptCall.permissionMode,
     undefined,
     "matching mode must not attach a per-turn override",
   );
@@ -96,10 +101,10 @@ test("a narrower per-turn ceiling forwards permissionMode without refusing the t
   };
   const outcome = await callStart(bridge, remoteController);
   assert.ok(outcome && (outcome.accepted === true || outcome.turn), "narrower turn should accept");
-  const promptCall = prompts.find((entry) => entry.channel === IPC.invoke.agentPrompt);
+  const [promptCall] = prompts;
   assert.ok(promptCall, "sidecar prompt must be invoked");
   assert.equal(
-    promptCall.request.permissionMode,
+    promptCall.permissionMode,
     "ask",
     "a narrower effective mode must attach as a per-turn override",
   );

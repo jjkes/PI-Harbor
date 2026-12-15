@@ -9,7 +9,7 @@
  * speaks RACP-WS to the remote `pi-host`; the renderer is unaware of the
  * transport (spec §3.4). Unsupported remote channels fail closed in the router.
  */
-import { ErrorCodes, IPC } from "@pi-harbor/shared";
+import { ErrorCodes, IPC, isRelayDecisionChannel, isRelayHostKey } from "@pi-harbor/shared";
 import type {
   AgentCompactResponse,
   AgentPromptRequest,
@@ -22,6 +22,7 @@ import type {
   PlanResolveRequest,
   QueuedTurnSummary,
   RacpApprovalResult,
+  RacpQueueResumeResult,
   RacpRequestContext,
   RacpSession,
   RacpSessionSnapshot,
@@ -37,7 +38,9 @@ import {
   parseRemoteSessionId,
   sessionIdForCall,
 } from "./backend-router.js";
-import { racpSessionToSummary, snapshotToSessionDetail } from "./remote-transcript.js";
+import { isRelayLocalSessionId, racpSessionToSummary, snapshotToSessionDetail } from "./remote-transcript.js";
+import { relayHandles, relayStartInput, type RelayHandshake } from "./relay-control.js";
+import { createRelayDecisions } from "./relay-decisions.js";
 import { createRemoteHistory, type RemoteHistoryReadOptions } from "./remote-history.js";
 import {
   buildHandoffContent,
@@ -49,6 +52,7 @@ export type RemoteRacpClient = {
   request<T>(method: string, params?: unknown, timeoutMs?: number): Promise<T>;
   /** Host capabilities advertised by the live RACP handshake. */
   capabilities?: () => { terminal?: boolean };
+  relayHandshake?: () => RelayHandshake | undefined;
 };
 
 export type RemoteBackendOptions = {
@@ -124,7 +128,10 @@ const HANDLED_CHANNELS: ReadonlySet<string> = new Set([
 export function createRemoteBackend(options: RemoteBackendOptions): RemoteBackend {
   const { hostKey, client, confirmTerminalOpen } = options;
   const newRequestId = options.newRequestId ?? (() => globalThis.crypto.randomUUID());
-  const canUseTerminal = client.capabilities?.().terminal === true;
+  const relay = isRelayHostKey(hostKey);
+  const handles = (channel: string) => relay
+    ? relayHandles(channel, client.relayHandshake?.()) : HANDLED_CHANNELS.has(channel);
+  const canUseTerminal = !relay && client.capabilities?.().terminal === true;
   const history = createRemoteHistory({ client, hostLabel: options.hostLabel, onSnapshot: options.onSnapshot, canUseTerminal });
   const context = (idempotencyKey?: string): RacpRequestContext => ({
     requestId: newRequestId(),
@@ -178,6 +185,12 @@ export function createRemoteBackend(options: RemoteBackendOptions): RemoteBacken
         errorCode: ErrorCodes.INTERNAL,
       });
     }
+    if (relay) {
+      const { input, idempotencyKey } = relayStartInput(req, newRequestId);
+      return client.request("turn/start", {
+        sessionId: hostSessionId, admission, input, idempotencyKey, context: context(idempotencyKey),
+      });
+    }
     const idempotencyKey = "idempotencyKey" in req ? req.idempotencyKey : undefined;
     return client.request("turn/start", {
       sessionId: hostSessionId,
@@ -192,7 +205,31 @@ export function createRemoteBackend(options: RemoteBackendOptions): RemoteBacken
     });
   };
 
+  const attach = async (sessionId: string) => {
+    const result = await client.request<AttachResultLike>("session/attach", { sessionId, includeSnapshot: true });
+    if (relay && (result.snapshot?.session?.id !== sessionId || (result.session && result.session.id !== sessionId))) {
+      throw Object.assign(new Error("invalid relay session snapshot"), { errorCode: ErrorCodes.INTERNAL });
+    }
+    return result;
+  };
+  const decisions = relay ? createRelayDecisions(client, attach, newRequestId) : undefined;
+
   const invoke = async (channel: string, args: readonly unknown[]): Promise<unknown> => {
+    if (relay) {
+      const id = sessionIdForCall(args);
+      const target = parseRemoteSessionId(id ?? "");
+      const input = args[0] as { sessionId?: unknown } | undefined;
+      const mutation = channel === IPC.invoke.agentPrompt || channel === IPC.invoke.agentQueuePush ||
+        channel === IPC.invoke.agentQueueResume || channel === IPC.invoke.agentStop;
+      if (!handles(channel) || target?.hostKey !== hostKey || !isRelayLocalSessionId(target.hostSessionId) ||
+          (mutation && input?.sessionId !== id)) {
+        throw capabilityUnavailable("operation unavailable on this relay session");
+      }
+      if (decisions && isRelayDecisionChannel(channel)) {
+        if (!id || input?.sessionId !== id) throw capabilityUnavailable("expected a relay session");
+        return decisions(channel, args, target.hostSessionId, id);
+      }
+    }
     switch (channel) {
       case IPC.invoke.agentPrompt: {
         const { accepted, turn } = await startTurn(args[0] as AgentPromptRequest, "reject_if_busy");
@@ -253,11 +290,8 @@ export function createRemoteBackend(options: RemoteBackendOptions): RemoteBacken
       }
       case IPC.invoke.agentQueueList: {
         const remoteSessionId = remoteIdFor(args);
-        const attach = await client.request<AttachResultLike>("session/attach", {
-          sessionId: parseRemoteSessionId(remoteSessionId)!.hostSessionId,
-          includeSnapshot: true,
-        });
-        const entries: QueuedTurnSummary[] = (attach.snapshot?.queuedTurns ?? []).map(
+        const { snapshot } = await attach(hostIdFor(args));
+        const entries: QueuedTurnSummary[] = (snapshot?.queuedTurns ?? []).map(
           (turn, index) => ({
             id: turn.id,
             sessionId: remoteSessionId,
@@ -268,10 +302,26 @@ export function createRemoteBackend(options: RemoteBackendOptions): RemoteBacken
             createdAt: turn.startedAt ?? new Date().toISOString(),
           }),
         );
-        return { entries };
+        return { entries, ...(relay && typeof snapshot?.queueHeld === "boolean" ? { queueHeld: snapshot.queueHeld } : {}) };
+      }
+      case IPC.invoke.agentQueueResume: {
+        if (!relay) throw capabilityUnavailable("queue resume unavailable on this host");
+        const result = await client.request<RacpQueueResumeResult>("queue/resume", { sessionId: hostIdFor(args) });
+        if (typeof result?.released !== "boolean" || !Number.isSafeInteger(result.queued) || result.queued < 0) {
+          throw Object.assign(new Error("invalid queue/resume response"), { errorCode: "PROTOCOL_MISMATCH" });
+        }
+        return { released: result.released, queued: result.queued };
       }
       case IPC.invoke.agentStop: {
         const req = args[0] as { sessionId: string; turnId?: string };
+        if (relay) {
+          const turnId = req.turnId;
+          if (typeof turnId !== "string" || !turnId || turnId.trim() !== turnId) {
+            throw Object.assign(new Error("relay stop requires an explicit turn id"), { errorCode: ErrorCodes.INVALID_ARGUMENT });
+          }
+          await client.request("turn/stop", { sessionId: hostIdFor(args), turnId });
+          return { requested: true } satisfies AgentStopResponse;
+        }
         const turnId = await resolveTurnId(hostIdFor(args), req.turnId);
         if (!turnId) return { requested: false } satisfies AgentStopResponse;
         await client.request("turn/stop", { turnId });
@@ -290,9 +340,9 @@ export function createRemoteBackend(options: RemoteBackendOptions): RemoteBacken
       }
       case IPC.invoke.agentGetStatus: {
         const remoteSessionId = remoteIdFor(args);
-        const { session } = await client.request<{ session: RacpSession }>("session/get", {
-          sessionId: parseRemoteSessionId(remoteSessionId)!.hostSessionId,
-        });
+        const sessionId = hostIdFor(args);
+        const session = relay ? (await attach(sessionId)).snapshot!.session
+          : (await client.request<{ session: RacpSession }>("session/get", { sessionId })).session;
         const status: AgentStatus = {
           sessionId: remoteSessionId,
           isRunning: session.status === "running",
@@ -309,6 +359,12 @@ export function createRemoteBackend(options: RemoteBackendOptions): RemoteBacken
       case IPC.invoke.sessionGet: {
         const remoteSessionId = remoteIdFor(args);
         const input = typeof args[0] === "object" ? args[0] as RemoteHistoryReadOptions : {};
+        if (relay) {
+          if (input.messageBefore !== undefined) throw capabilityUnavailable("relay history paging is unavailable");
+          const { snapshot } = await attach(hostIdFor(args));
+          options.onSnapshot?.(snapshot!);
+          return { session: snapshotToSessionDetail(remoteSessionId, snapshot!, false, options.hostLabel, client.relayHandshake?.()) };
+        }
         return { session: await history.read(remoteSessionId, hostIdFor(args), input) };
       }
       case IPC.invoke.fsList:
@@ -532,7 +588,7 @@ export function createRemoteBackend(options: RemoteBackendOptions): RemoteBacken
   };
 
   return {
-    handles: (channel: string) => HANDLED_CHANNELS.has(channel),
+    handles,
     invoke,
   };
 }

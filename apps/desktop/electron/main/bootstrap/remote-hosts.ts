@@ -1,7 +1,7 @@
 /** Paired Host lifecycle. Persistence stays in the encrypted registry; session
  * projection and transport recovery live in their own domain modules. */
 import {
-  IPC,
+  IPC, isRelayHostKey,
   type RacpEventEnvelope, type RacpItemSummary, type RacpProjectSummary, type RacpSession,
   type RemoteHostBootstrapRequest, type RemoteHostBootstrapResult,
   type RemoteHostCreateSessionRequest, type RemoteHostSummary, type RemoteHostBrowseProjectsResult,
@@ -23,6 +23,7 @@ import { createRemoteHostConnection, type RemoteHostConnection } from "../remote
 import { createRemoteHostRegistry, type EncryptionPort, type RemoteHostRecord, type RemoteHostRegistry } from "../remote/remote-host-registry.js";
 import { sshMetadataOf, sshHostRecord, transportOf } from "../remote/remote-host-metadata.js";
 import { createRemoteSessionCatalog } from "../remote/remote-session-catalog.js";
+import { createRelayHostSource, type RelayHostAccount } from "../remote/relay-host-source.js";
 import { syncRemoteProviders } from "../remote/remote-provider-transfer.js";
 import { workspaceExecutionError } from "../remote/remote-workspace-outcome.js";
 export { sshMetadataOf, sshHostRecord, transportOf } from "../remote/remote-host-metadata.js";
@@ -53,6 +54,7 @@ export type RemoteLiveSessionSummary = Pick<RacpSession, "id" | "title" | "mode"
 };
 export interface RemoteHostsBoot {
   open(): Promise<number>;
+  syncRelayHosts(account: RelayHostAccount | null): void;
   listSessions(): Promise<RemoteLiveSessionSummary[]>;
   readHistory(sessionId: string, limit: number): Promise<RacpItemSummary[]>;
   subscribeSession(sessionId: string, listener: (envelope: RacpEventEnvelope) => void): (() => void) | null;
@@ -89,6 +91,12 @@ function unavailable(): Error {
   return Object.assign(new Error("remote host is unavailable"), { errorCode: "AGENT_UNAVAILABLE" });
 }
 
+function requirePairedKey(key: string): void {
+  if (isRelayHostKey(key)) {
+    throw Object.assign(new Error("Account hosts are managed through account settings"), { errorCode: "FORBIDDEN" });
+  }
+}
+
 function requiresUserAction(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
   const fields = error as { errorCode?: string; code?: string };
@@ -122,6 +130,7 @@ function assertWorkspaceCapabilities(adapter: RacpRemoteHostClient): void {
 
 export function createRemoteHostsBoot(options: BootRemoteHostsOptions): RemoteHostsBoot {
   const log = options.log ?? (() => undefined);
+  const relay = createRelayHostSource({ router: options.router, emit: options.emit, clientInfo: options.clientInfo, log });
   const registry = createRemoteHostRegistry({ dataDir: options.dataDir, encryption: options.encryption, log });
   const tunnels = options.tunnels ?? createSshTunnelManager({ log });
   const opened = new Map<string, OpenHost>();
@@ -231,6 +240,7 @@ export function createRemoteHostsBoot(options: BootRemoteHostsOptions): RemoteHo
   }
   async function openHostOnce(record: RemoteHostRecord): Promise<OpenHost> {
     assertOpen();
+    requirePairedKey(record.hostKey);
     const ssh = sshMetadataOf(record);
     if (record.metadata?.transport === "ssh" && !ssh) {
       throw Object.assign(new Error("invalid SSH host metadata"), { errorCode: "INVALID_ARGUMENT" });
@@ -344,6 +354,7 @@ export function createRemoteHostsBoot(options: BootRemoteHostsOptions): RemoteHo
   }
   async function addRecord(record: RemoteHostRecord): Promise<RemoteHostSummary> {
     assertOpen();
+    requirePairedKey(record.hostKey);
     await registry.upsert(record);
     await closeLive(record.hostKey);
     try { await openHost(record); }
@@ -358,6 +369,7 @@ export function createRemoteHostsBoot(options: BootRemoteHostsOptions): RemoteHo
     const pending = readiness.get(key);
     if (pending) return pending;
     const task = serial(key, async () => {
+      requirePairedKey(key);
       const record = (await registry.list()).find((item) => item.hostKey === key);
       assertOpen();
       if (!record) throw unavailable();
@@ -375,6 +387,7 @@ export function createRemoteHostsBoot(options: BootRemoteHostsOptions): RemoteHo
 
   return {
     registry,
+    syncRelayHosts: relay.sync,
     ensureReady,
     open() {
       if (opening) return opening;
@@ -406,7 +419,7 @@ export function createRemoteHostsBoot(options: BootRemoteHostsOptions): RemoteHo
       const hosts = new Set([...opened.values(), ...openingHosts]);
       opened.clear();
       closing = (async () => {
-        const cleanup = [...hosts].map(closeHost);
+        const cleanup = [relay.close(), ...[...hosts].map(closeHost)];
         // Forward creation is itself an operation we must cancel, not await
         // before disposal. The same fence prevents all late registrations.
         const disposal = tunnels.dispose();
@@ -415,9 +428,12 @@ export function createRemoteHostsBoot(options: BootRemoteHostsOptions): RemoteHo
       })();
       return closing;
     },
-    async list() { return (await registry.list()).map(summaryOf); },
-    sessionSummaries: () => catalog.summaries(),
-    sessions: catalog.sessions,
+    async list() {
+      const paired = (await registry.list()).filter(record => !isRelayHostKey(record.hostKey));
+      return [...paired.map(summaryOf), ...relay.list()];
+    },
+    sessionSummaries: () => [...catalog.summaries(), ...relay.summaries()],
+    sessions: key => isRelayHostKey(key) ? relay.sessions(key) : catalog.sessions(key),
     projects: catalog.projects,
     async browseProjects(hostKey, path) {
       await ensureReady(hostKey);
@@ -505,7 +521,7 @@ export function createRemoteHostsBoot(options: BootRemoteHostsOptions): RemoteHo
       });
     },
     addHost: (record) => serial(record.hostKey, () => addRecord(record)),
-    reconnectHost: (key) => serial(key, async () => {
+    reconnectHost: (key) => isRelayHostKey(key) ? relay.reconnect(key) : serial(key, async () => {
       const record = (await registry.list()).find((item) => item.hostKey === key);
       if (!record) throw unavailable();
       await closeLive(key);
@@ -544,6 +560,7 @@ export function createRemoteHostsBoot(options: BootRemoteHostsOptions): RemoteHo
       }
     },
     removeHost: (key) => serial(key, async () => {
+      requirePairedKey(key);
       await closeLive(key);
       await tunnels.close(key);
       await registry.remove(key);

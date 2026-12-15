@@ -194,10 +194,14 @@ test("session move and prompt setup share a per-session critical section", () =>
   assert.match(moveHandler, /acquireSessionOperation\(sessionId\)/);
   assert.match(moveHandler, /finally \{[\s\S]*?releaseSessionOperation\(\)/);
   const promptHandler = main.match(
-    /handle\(IPC\.invoke\.agentPrompt,[\s\S]*?\n  \}\);\n\n  handle\(IPC\.invoke\.agentCompact/,
+    /handle\(IPC\.invoke\.agentPrompt,[\s\S]*?\n  \}\);/,
   )?.[0] ?? "";
-  assert.match(promptHandler, /acquireSessionOperation\(req\.sessionId\)/);
-  assert.match(promptHandler, /finally \{[\s\S]*?releaseSessionOperation\(\)/);
+  assert.match(promptHandler, /agentHostBridge\.startPrompt\(/);
+  const promptDelivery = main.match(
+    /const deliverPrompt: DeliverPrompt = async \(req, source\) => \{[\s\S]*?\n  \};/,
+  )?.[0] ?? "";
+  assert.match(promptDelivery, /acquireSessionOperation\(req\.sessionId\)/);
+  assert.match(promptDelivery, /finally \{[\s\S]*?releaseSessionOperation\(\)/);
   const planDispatch = main.match(
     /async function dispatchApprovedPlan\([\s\S]*?\n\}\n\nasync function drainApprovedPlanExecutions/,
   )?.[0] ?? "";

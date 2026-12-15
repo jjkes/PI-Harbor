@@ -18,6 +18,7 @@
 import {
   ErrorCodes,
   IPC,
+  isRelayHostKey,
   type RemoteHostBootstrapRequest,
   type RemoteHostBootstrapResult,
   type RemoteHostPairRequest,
@@ -66,6 +67,15 @@ function invalid(message: string, field?: string): Error {
   });
 }
 
+function assertNonRelayHostKey(hostKey: string): void {
+  if (isRelayHostKey(hostKey)) {
+    throw Object.assign(new Error("hostKey is reserved for account relay hosts"), {
+      errorCode: ErrorCodes.FORBIDDEN,
+      field: "hostKey",
+    });
+  }
+}
+
 /**
  * Derive a routing key from a URL and a label when the renderer did not
  * supply one. The URL's hostname keeps the key readable in logs; the label's
@@ -96,6 +106,16 @@ export function registerRemoteHostIpc(options: RegisterRemoteHostIpcOptions): vo
   const log = options.log ?? (() => undefined);
   registerRemoteSessionIpc(registrar, () => requireBoot(getRemoteHostsBoot()));
 
+  // Renderer routing requires a registered handler, but decisions must never run locally.
+  const rejectLocalDecision = async (): Promise<never> => {
+    throw Object.assign(new Error("relay decisions require a connected relay session"), {
+      errorCode: ErrorCodes.CAPABILITY_UNAVAILABLE,
+    });
+  };
+  registrar.handle(IPC.invoke.relayPendingDecisions, rejectLocalDecision);
+  registrar.handle(IPC.invoke.relayRespondApproval, rejectLocalDecision);
+  registrar.handle(IPC.invoke.relayRespondInput, rejectLocalDecision);
+
   registrar.handle(
     IPC.invoke.remoteHostList,
     async (): Promise<{ hosts: RemoteHostSummary[] }> => {
@@ -115,6 +135,7 @@ export function registerRemoteHostIpc(options: RegisterRemoteHostIpcOptions): vo
         throw invalid("url and pairingToken are required");
       }
       const hostKey = trim(request?.hostKey) || synthesizeHostKey(url, label);
+      assertNonRelayHostKey(hostKey);
       if (hostKey.includes(":")) {
         throw invalid("hostKey must not contain ':'", "hostKey");
       }
@@ -142,6 +163,7 @@ export function registerRemoteHostIpc(options: RegisterRemoteHostIpcOptions): vo
       const boot = requireBoot(getRemoteHostsBoot());
       const host = trim(request?.host);
       if (!host) throw invalid("host is required", "host");
+      assertNonRelayHostKey(trim(request?.hostKey));
       const label = trim(request?.label) || host;
       // The descriptor's own validation (empty and leading-dash fields, port
       // range) lives with the bootstrap, which is the only place that knows
@@ -158,6 +180,7 @@ export function registerRemoteHostIpc(options: RegisterRemoteHostIpcOptions): vo
       if (!hostKey) {
         throw invalid("hostKey is required", "hostKey");
       }
+      assertNonRelayHostKey(hostKey);
       await boot.removeHost(hostKey);
       return { ok: true };
     },

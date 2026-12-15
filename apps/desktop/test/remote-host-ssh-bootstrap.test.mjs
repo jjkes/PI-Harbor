@@ -104,6 +104,22 @@ async function catchError(run) {
   throw new Error("expected the call to reject");
 }
 
+test("bootstrap refuses relay keys before building a transport or pairing", async () => {
+  const { bootstrap, built, pairings, progress } = harness();
+  await assert.rejects(bootstrap.bootstrap(request({ hostKey: " relay-device " })), {
+    errorCode: "FORBIDDEN",
+  });
+  assert.deepEqual(built, []);
+  assert.deepEqual(progress, []);
+  assert.deepEqual(pairings, []);
+});
+
+test("a relay-like SSH hostname still produces an ordinary SSH key", async () => {
+  const { bootstrap } = harness();
+  const outcome = await bootstrap.bootstrap(request({ host: "relay-box", hostKey: "  " }));
+  assert.equal(outcome.hostKey, "ssh-relay-box-prod-box");
+});
+
 test("bootstrap probes, installs, forwards, and pairs in order", async () => {
   const { bootstrap, built, fetched, pairings, progress, transport } = harness();
   const outcome = await bootstrap.bootstrap(request());

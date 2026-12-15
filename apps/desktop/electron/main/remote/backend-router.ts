@@ -19,7 +19,7 @@ export const ROUTE_LOCAL = Symbol("pi-harbor.route-local");
 
 // The id grammar lives in `@pi-harbor/shared`: the renderer's context fast path
 // needs it too, and one parser keeps both sides from drifting apart.
-import { IPC, isRemoteSessionId, parseRemoteSessionId } from "@pi-harbor/shared";
+import { IPC, isRelayDecisionChannel, isRelayHostKey, isRemoteSessionId, parseRemoteSessionId } from "@pi-harbor/shared";
 export { isRemoteSessionId, makeRemoteSessionId, parseRemoteSessionId } from "@pi-harbor/shared";
 
 /**
@@ -128,6 +128,11 @@ function remoteSessionIdForCall(
   args: readonly unknown[],
 ): string | null {
   const first = args[0];
+  if (isRelayDecisionChannel(channel)) {
+    const id = (first as { sessionId?: unknown } | null)?.sessionId;
+    const target = typeof id === "string" && parseRemoteSessionId(id);
+    return target && isRelayHostKey(target.hostKey) ? id as string : null;
+  }
   if (channel === IPC.invoke.planDebateHandoff && first && typeof first === "object") {
     const id = (first as { sourceSessionId?: unknown }).sourceSessionId;
     if (typeof id === "string" && isRemoteSessionId(id)) return id;
@@ -160,6 +165,9 @@ export function createBackendRouter(options: BackendRouterOptions = {}): Backend
     resolveBackend,
     async route(channel, args) {
       const sessionId = remoteSessionIdForCall(channel, args);
+      if (!sessionId && isRelayDecisionChannel(channel)) {
+        throw Object.assign(new Error("expected a relay session"), { errorCode: "CAPABILITY_UNAVAILABLE" });
+      }
       if (!sessionId) return ROUTE_LOCAL;
       if (!parseRemoteSessionId(sessionId)) {
         throw Object.assign(new Error("malformed remote session id"), { errorCode: "INVALID_ARGUMENT" });

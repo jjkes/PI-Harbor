@@ -1,9 +1,12 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
   AgentHost,
   RacpError,
+  RuntimePortError,
   type ApprovalPort,
   type Principal,
   type QueueEntryView,
+  type QueuedTurnRecord,
   type RuntimePort,
   type SubscriptionSink,
   type TurnStartRequest,
@@ -13,10 +16,14 @@ import {
   createHostQueueStore,
   createHostSessionPort,
   listPendingToolRequests,
+  toSessionSummary,
+  type HostSessionRecord,
 } from "@pi-harbor/host-runtime";
 import type {
   AgentEventEnvelope,
+  AgentPromptRequest,
   AgentQueueChangedEvent,
+  AgentQueueDismissReviewedRequest,
   AgentQueuePushRequest,
   AskToolResolution,
   PendingInteractiveRequests,
@@ -24,10 +31,19 @@ import type {
   RacpApprovalResult,
   RacpEventEnvelope,
   RacpPermissionMode,
+  RacpPolicy,
+  RacpTurnOrigin,
 } from "@pi-harbor/shared";
-import { IPC, isGlobalPermissionMode } from "@pi-harbor/shared";
+import { ErrorCodes, IPC, RELAY_SUBJECT_PREFIX, isGlobalPermissionMode, parseAccountDeviceSubject } from "@pi-harbor/shared";
+
+// Internal invocations preserve object identity. Renderer IPC cannot clone a Symbol.
+export const ACCOUNT_DEVICE_DELIVERY = Symbol("account-device-delivery");
 
 type IpcInvoke = (channel: string, args: readonly unknown[]) => Promise<unknown>;
+export type DeliverPrompt = (
+  request: AgentPromptRequest,
+  source?: typeof ACCOUNT_DEVICE_DELIVERY,
+) => Promise<{ accepted: boolean; turnId: string }>;
 
 /**
  * Rank the three permission modes on a permissive scale so a "narrower"
@@ -45,6 +61,17 @@ function isWidening(session: RacpPermissionMode, effective: RacpPermissionMode):
   return PERMISSION_MODE_RANK[effective] > PERMISSION_MODE_RANK[session];
 }
 
+/** Recheck the session at each delivery boundary; never loosen an earlier cap. */
+export function accountDeviceCeiling(
+  session: unknown,
+  effective: RacpPermissionMode | undefined,
+  ceiling = effective,
+): RacpPermissionMode {
+  if (!isGlobalPermissionMode(session) || !isGlobalPermissionMode(effective) || !isGlobalPermissionMode(ceiling)) return "ask";
+  const cap = isWidening(effective, ceiling) ? effective : ceiling;
+  return isWidening(session, cap) ? session : cap;
+}
+
 type HostLike = {
   call<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T>;
 };
@@ -54,11 +81,17 @@ const MAX_PENDING_INTERACTIVE = 8;
 
 export type AgentHostBridgeOptions = {
   invoke: IpcInvoke;
+  deliverPrompt: DeliverPrompt;
+  policy?: { get(): Readonly<RacpPolicy> };
   channels: typeof IPC.invoke;
   getHost: () => HostLike | null;
   /** Runtime-side busy state the event stream cannot see (active turn map,
    * manual compaction). */
   isSessionBusy?: (sessionId: string) => boolean;
+  authorizeDelivery?: (record: QueuedTurnRecord) => "deliver" | "defer" | "cancel";
+  relayScopeForPrincipal?: (subject: string) => string | undefined;
+  /** Signed-ledger device that started a turn (detailed design §4.12); absent without an account. */
+  resolveOrigin?: (subject: string) => RacpTurnOrigin | undefined;
   /** Renderer fan-out for queue changes (`agent/event/queueChanged`). */
   onQueueChange?: (event: AgentQueueChangedEvent) => void;
   log: (level: "info" | "warn", message: string, data?: Record<string, unknown>) => void;
@@ -72,28 +105,32 @@ export const DESKTOP_PRINCIPAL: Principal = {
 };
 
 /**
- * Electron Main's adapter around the headless Agent Host module (rollout R1,
- * D374/D375). The module wraps the existing registered IPC handlers through
- * `invokeIpc` rather than the renderer, `host.proxy`, or host-core RPC, so the
- * local permission and persistence behavior is reused unchanged. Later steps
- * move handler logic into the module; the wire contract does not change.
+ * Prompt delivery goes directly to Main's private port: invoking the public
+ * prompt handler here would re-enter admission while holding its session lock.
+ * Other operations reuse the existing registered IPC handlers.
  */
 export function createAgentHostBridge(options: AgentHostBridgeOptions) {
-  const abortingSessions = new Set<string>();
-  const resolvingViaModule = new Set<string>();
+  const abortingTurns = new Map<string, string>();
+  // Only the exact object passed to Main's private dispatcher may bypass the
+  // public card handler. A concurrent renderer click has a different object.
+  const hostDecisions = new WeakSet<object>();
+  const answered = new Set<string>();
+  const askKey = (resolution: AskToolResolution) => JSON.stringify([resolution.sessionId, resolution.requestId]);
+  // Edit and notification metadata belong to this immediate send only, not
+  // the shared turn contract or a queued send racing it in the same session.
+  const immediate = new AsyncLocalStorage<{ request?: AgentPromptRequest }>();
 
-  /**
-   * Ask answers already travelling through the Host input path, keyed by
-   * `sessionId:requestId`. The Host's runtime port answers through this same
-   * registered IPC handler, so resolving an open input re-enters
-   * `resolveAskByRequestId` while the outer frame still holds the pending
-   * input (it is deleted only after `respondInput` returns). Without this
-   * guard the re-entrant frame matches that same input again and the two
-   * frames recurse until the stack overflows, leaving the question pending
-   * forever. The re-entrant frame returns `null`, so its caller takes the
-   * direct sidecar resolve instead.
-   */
-  const resolvingInputs = new Set<string>();
+  async function invokeDecision(channel: string, resolution: object): Promise<void> {
+    hostDecisions.add(resolution);
+    try {
+      const result = await options.invoke(channel, [resolution]);
+      if (!result || typeof result !== "object" || !("ok" in result) || result.ok !== true) {
+        throw new RacpError("CONFLICT", "the decision was not acknowledged");
+      }
+    } finally {
+      hostDecisions.delete(resolution);
+    }
+  }
 
   const requireHost = (): HostLike => {
     const host = options.getHost();
@@ -103,21 +140,16 @@ export function createAgentHostBridge(options: AgentHostBridgeOptions) {
 
   const runtime: RuntimePort = {
     async prompt(request: TurnStartRequest) {
+      const context = request.principal === DESKTOP_PRINCIPAL ? immediate.getStore() : undefined;
+      const local = context?.request?.sessionId === request.sessionId ? context.request : undefined;
+      if (context && local) delete context.request;
       try {
         const summary = await sessions.get(request.sessionId);
-        // A per-turn ceiling that would WIDEN the session's stored mode is a
-        // real escalation attempt — e.g. a remote viewer whose principal is
-        // subject to `remoteMaxPermissionMode: "ask"` should never be able to
-        // run a turn at `auto`. Refuse before the sidecar sees the request.
-        //
-        // A NARROWER ceiling (or the same mode) is safe to accept: it can only
-        // reduce what the turn is allowed to do. The runtime still uses the
-        // session's stored mode when it enforces tool decisions, so a narrower
-        // request is not yet honoured turn-locally — that is the R1 leftover
-        // waiting on host-core to accept a `permissionMode` override on
-        // `session.beginTurn`. We plumb the parameter end-to-end anyway so the
-        // enforcement gate can flip on without another wire change.
+        const accountDevice = parseAccountDeviceSubject(request.principal.subject) !== null;
+        // Direct/SSH callers keep the existing refusal on widening. Account
+        // delivery instead clamps to any stricter session mode seen after admission.
         if (
+          !accountDevice &&
           summary &&
           summary.permissionMode !== request.effectivePermissionMode &&
           isWidening(summary.permissionMode, request.effectivePermissionMode)
@@ -133,28 +165,61 @@ export function createAgentHostBridge(options: AgentHostBridgeOptions) {
             },
           );
         }
-        const permissionModeOverride =
-          summary && summary.permissionMode !== request.effectivePermissionMode
+        const permissionModeOverride = accountDevice
+          ? accountDeviceCeiling(summary?.permissionMode, request.effectivePermissionMode, request.permissionCeiling)
+          : summary && summary.permissionMode !== request.effectivePermissionMode
             ? request.effectivePermissionMode
             : undefined;
-        const result = (await options.invoke(options.channels.agentPrompt, [
+        const result = await options.deliverPrompt(
           {
             sessionId: request.sessionId,
             content: request.content,
+            ...(local ? {
+              viewingSessionId: local.viewingSessionId,
+              // Preserve explicitly empty fields for the ledger's validation;
+              // the shared turn port normalizes falsy optional inputs away.
+              sessionMessageId: local.sessionMessageId,
+              messageId: local.messageId,
+              attachments: local.attachments,
+              truncateBefore: local.truncateBefore,
+              truncateFromMessageId: local.truncateFromMessageId,
+            } : {}),
             ...(request.sessionMessageId ? { sessionMessageId: request.sessionMessageId } : {}),
             ...(request.userMessageId ? { messageId: request.userMessageId } : {}),
             ...(request.voiceOrigin ? { voiceOrigin: request.voiceOrigin } : {}),
             ...(request.attachments ? { attachments: request.attachments } : {}),
             ...(permissionModeOverride ? { permissionMode: permissionModeOverride } : {}),
           },
-        ])) as { accepted?: boolean; turnId: string };
+          accountDevice ? ACCOUNT_DEVICE_DELIVERY : undefined,
+        );
+        const origin = options.resolveOrigin?.(request.principal.subject);
+        if (origin) {
+          // Persist with the turn so history keeps showing the origin after a
+          // reload or Host restart. A failed write never fails the prompt.
+          try {
+            await requireHost().call("session.setTurnOrigin", { turnId: result.turnId, origin });
+          } catch (error) {
+            options.log("warn", "turn origin could not be persisted", {
+              sessionId: request.sessionId,
+              turnId: result.turnId,
+              error: errorMessage(error),
+            });
+          }
+        }
         return { turnId: result.turnId };
       } catch (error) {
-        if (request.sessionMessageId) {
+        const code = runtimeErrorCode(error);
+        if (code === ErrorCodes.AGENT_BUSY) {
+          // The original JSON-RPC code can be numeric. Preserve it on the cause
+          // and leave the queued collaboration message pending for a retry.
+          const message = error instanceof Error ? error.message : "Session is busy";
+          throw new RuntimePortError(code, message, { cause: error });
+        }
+        if (!local && request.sessionMessageId) {
           try {
             await requireHost().call("session.collaboration.fail", {
               messageId: request.sessionMessageId,
-              error: error instanceof Error ? error.message : String(error),
+              error: errorMessage(error),
             });
           } catch (persistenceError) {
             options.log("warn", "collaboration dispatch failure persistence failed", {
@@ -164,7 +229,9 @@ export function createAgentHostBridge(options: AgentHostBridgeOptions) {
             });
           }
         }
-        throw error;
+        // Main reports failures as `errorCode` (optionally under `data`); the
+        // port contract is `RuntimePortError.code`, and Agent Host reads only it.
+        throw code ? new RuntimePortError(code, errorMessage(error), { cause: error }) : error;
       }
     },
     /**
@@ -185,6 +252,7 @@ export function createAgentHostBridge(options: AgentHostBridgeOptions) {
             ...(request.voiceOrigin ? { voiceOrigin: request.voiceOrigin } : {}),
             ...(request.attachments ? { attachments: request.attachments } : {}),
           },
+          ...(parseAccountDeviceSubject(request.principal.subject) ? [ACCOUNT_DEVICE_DELIVERY] : []),
         ])) as { accepted?: boolean } | undefined;
         return { accepted: result?.accepted !== false };
       } catch (error) {
@@ -196,23 +264,32 @@ export function createAgentHostBridge(options: AgentHostBridgeOptions) {
         return { accepted: false };
       }
     },
-    async stop(sessionId: string) {
-      const result = (await options.invoke(options.channels.agentStop, [{ sessionId }])) as
+    async stop(sessionId: string, turnId?: string) {
+      if (!turnId?.trim()) return { requested: false };
+      const result = (await options.invoke(options.channels.agentStop, [{ sessionId, turnId }])) as
         | { requested?: boolean }
         | undefined;
-      return { requested: result?.requested ?? true };
+      return { requested: result?.requested === true };
     },
     async abort(sessionId: string, turnId?: string) {
-      abortingSessions.add(sessionId);
-      try {
-        await options.invoke(options.channels.agentAbort, [{ sessionId, ...(turnId ? { turnId } : {}) }]);
-      } catch (error) {
-        abortingSessions.delete(sessionId);
-        throw error;
-      }
+      if (!turnId) throw new RacpError("TURN_NOT_FOUND", "abort requires a turn target");
+      // Main marks the turn only after acquiring the operation lock and matching its ID.
+      await options.invoke(options.channels.agentAbort, [{ sessionId, turnId }]);
     },
     async respondInput(resolution: AskToolResolution) {
-      await options.invoke(options.channels.askToolResolve, [resolution]);
+      const key = askKey(resolution);
+      if (answered.has(key)) throw new RacpError("CONFLICT", "the question was already answered");
+      answered.add(key);
+      try {
+        await invokeDecision(options.channels.askToolResolve, resolution);
+      } catch (error) {
+        answered.delete(key);
+        throw error;
+      }
+      if (answered.size > 1000) {
+        const oldest = answered.values().next().value;
+        if (oldest !== undefined) answered.delete(oldest);
+      }
     },
     isBusy(sessionId: string) {
       return options.isSessionBusy?.(sessionId) ?? false;
@@ -221,39 +298,34 @@ export function createAgentHostBridge(options: AgentHostBridgeOptions) {
 
   const approvals: ApprovalPort = {
     async resolveTool(requestId, decision) {
-      resolvingViaModule.add(requestId);
-      try {
-        await options.invoke(options.channels.toolResolvePermission, [{ requestId, decision }]);
-      } finally {
-        resolvingViaModule.delete(requestId);
-      }
+      await invokeDecision(options.channels.toolResolvePermission, { requestId, decision });
     },
     async resolveContract(input) {
       // The plans.resolve handler needs the submitting turn and tool call,
       // which only the host's pending proposal row carries.
       const host = requireHost();
-      const pending = await host.call<{ plans?: Array<{ id: string; turnId?: string; toolCallId?: string }> }>(
+      const pending = await host.call<{ plans?: Array<import("@pi-harbor/shared").PlanProposal> }>(
         "plans.pending",
         { sessionId: input.sessionId },
       );
       const proposal = (pending.plans ?? []).find((candidate) => candidate.id === input.proposalId);
       if (!proposal) throw new RacpError("NOT_FOUND", `proposal ${input.proposalId} is not pending`);
-      resolvingViaModule.add(input.proposalId);
-      try {
-        await options.invoke(options.channels.plansResolve, [
-          {
-            proposalId: input.proposalId,
-            sessionId: input.sessionId,
-            turnId: proposal.turnId ?? "",
-            toolCallId: proposal.toolCallId ?? "",
-            action: input.action,
-            ...(input.version !== undefined ? { version: input.version } : {}),
-            ...(input.permissionMode ? { targetPermissionMode: input.permissionMode } : {}),
-          },
-        ]);
-      } finally {
-        resolvingViaModule.delete(input.proposalId);
+      if (input.requireRelayTurn && (input.requireRelayTurn() !== proposal.turnId ||
+          input.sessionId !== proposal.sessionId || !proposal.toolCallId?.trim() ||
+          !Number.isSafeInteger(proposal.version) || proposal.version <= 0 ||
+          (input.version !== undefined && input.version !== proposal.version))) {
+        throw new RacpError("APPROVAL_STALE", "the proposal target changed");
       }
+      const version = input.requireRelayTurn ? proposal.version : input.version;
+      await invokeDecision(options.channels.plansResolve, {
+        proposalId: input.proposalId,
+        sessionId: input.sessionId,
+        turnId: proposal.turnId ?? "",
+        toolCallId: proposal.toolCallId ?? "",
+        action: input.action,
+        ...(version !== undefined ? { version } : {}),
+        ...(input.permissionMode ? { targetPermissionMode: input.permissionMode } : {}),
+      });
     },
     listPendingTools: (sessionId) => listPendingToolRequests(options.getHost, sessionId),
   };
@@ -265,13 +337,24 @@ export function createAgentHostBridge(options: AgentHostBridgeOptions) {
 
   const agentHost = new AgentHost({
     runtime,
+    policy: options.policy,
     sessions,
     approvals,
     queueStore,
+    // Even a malformed restored relay identity must never fall through as local.
+    relayScopeForPrincipal: options.relayScopeForPrincipal,
+    authorizeDelivery: options.authorizeDelivery ?? ((record) =>
+      record.principalSubject.startsWith(RELAY_SUBJECT_PREFIX) ? "defer" : "deliver"),
+    resolveOrigin: options.resolveOrigin,
     onQueueChange: (sessionId, entries) => {
-      options.onQueueChange?.({ sessionId, entries: entries.map(toQueueSummary) });
+      options.onQueueChange?.({ sessionId, entries: entries.map(summarizeQueueEntry) });
     },
   });
+
+  function summarizeQueueEntry(entry: QueueEntryView): QueuedTurnSummary {
+    const review = agentHost.queueReview(entry.turn.sessionId, entry.turn.id);
+    return { ...toQueueSummary(entry), ...(review ? { review } : {}) };
+  }
 
   /** The desktop's queue operations, all under the owner principal. */
   const queue = {
@@ -293,7 +376,7 @@ export function createAgentHostBridge(options: AgentHostBridgeOptions) {
       );
       const entry = agentHost.queueEntries(request.sessionId).find((candidate) => candidate.turn.id === result.turn.id);
       return entry
-        ? toQueueSummary(entry)
+        ? summarizeQueueEntry(entry)
         : {
             id: result.turn.id,
             sessionId: request.sessionId,
@@ -307,7 +390,16 @@ export function createAgentHostBridge(options: AgentHostBridgeOptions) {
           };
     },
     list(sessionId: string): QueuedTurnSummary[] {
-      return agentHost.queueEntries(sessionId).map(toQueueSummary);
+      return agentHost.queueEntries(sessionId).map(summarizeQueueEntry);
+    },
+    isHeld(sessionId: string): boolean {
+      return agentHost.queue.isHeld(sessionId);
+    },
+    async resume(sessionId: string) {
+      return forIpc(() => agentHost.resumeQueue(DESKTOP_PRINCIPAL, sessionId));
+    },
+    async dismissReviewed({ sessionId, turnId, kind }: AgentQueueDismissReviewedRequest): Promise<void> {
+      await forIpc(() => agentHost.dismissReviewedTurn(DESKTOP_PRINCIPAL, sessionId, turnId, kind));
     },
     async remove(turnId: string): Promise<void> {
       const turn = agentHost.getTurn(turnId);
@@ -336,6 +428,34 @@ export function createAgentHostBridge(options: AgentHostBridgeOptions) {
 
   return {
     agentHost,
+    authorizeRelayControl(subject: string): boolean {
+      return Boolean(options.relayScopeForPrincipal?.(subject));
+    },
+    async startPrompt(request: AgentPromptRequest) {
+      const result = await forIpc(() => immediate.run({ request }, () =>
+        agentHost.startTurn(DESKTOP_PRINCIPAL, {
+          sessionId: request.sessionId,
+          admission: "reject_if_busy",
+          input: {
+            text: request.content,
+            sessionMessageId: request.sessionMessageId,
+            userMessageId: request.messageId,
+            voiceOrigin: request.voiceOrigin,
+            attachments: request.attachments,
+          },
+          context: { requestId: `desktop-prompt-${Date.now().toString(36)}` },
+        }),
+      ));
+      return { accepted: result.accepted, turnId: result.turn.id };
+    },
+    sessions: {
+      ...sessions,
+      // The renderer's session list also includes native and remote backends.
+      async list() {
+        const result = await requireHost().call<{ sessions: HostSessionRecord[] }>("session.list");
+        return result.sessions.map(toSessionSummary);
+      },
+    },
     observeWorkTarget(sessionId: string): string | null {
       return agentHost.observeWorkTarget(sessionId).activeTurnId;
     },
@@ -382,35 +502,23 @@ export function createAgentHostBridge(options: AgentHostBridgeOptions) {
         context: { requestId: `live-voice:${input.sessionId}` },
       }));
     },
-    /**
-     * Resolve a Composer ask card through the Host-owned input path, matched
-     * by the runtime request id the card carries. Returns `null` when this
-     * Host holds no matching open input — including the re-entrant call the
-     * Host's own runtime port makes while this frame is still in flight — so
-     * the caller falls back to the direct sidecar resolve; otherwise the
-     * pending input is deleted before the sidecar settles, so a later
-     * `pendingInteractiveRequests` read (for example after switching windows
-     * back to the session) no longer resurrects the already answered card.
-     */
+    isHostDecision(resolution: object): boolean {
+      return hostDecisions.has(resolution);
+    },
+    /** Unknown asks retain the sidecar fallback. Known, answered asks must never fall through. */
     async resolveAskByRequestId(resolution: AskToolResolution): Promise<{ ok: boolean } | null> {
       const sessionId = String(resolution?.sessionId ?? "").trim();
       const requestId = String(resolution?.requestId ?? "").trim();
       if (!sessionId || !requestId) return null;
-      const key = `${sessionId}:${requestId}`;
-      if (resolvingInputs.has(key)) return null;
+      if (answered.has(askKey(resolution))) throw new RacpError("CONFLICT", "the question was already answered");
       const entry = agentHost.pendingInputRequests(sessionId)
         .find((candidate) => candidate.original.requestId === requestId);
       if (!entry) return null;
-      resolvingInputs.add(key);
-      try {
-        await forIpc(() => agentHost.respondInput(DESKTOP_PRINCIPAL, {
-          inputId: entry.input.id,
-          answers: resolution.answers,
-          context: { requestId },
-        }));
-      } finally {
-        resolvingInputs.delete(key);
-      }
+      await forIpc(() => agentHost.respondInput(DESKTOP_PRINCIPAL, {
+        inputId: entry.input.id,
+        answers: resolution.answers,
+        context: { requestId },
+      }));
       return { ok: true };
     },
     lookupWorkAdmission(request: {
@@ -445,11 +553,9 @@ export function createAgentHostBridge(options: AgentHostBridgeOptions) {
     },
     /** Feed one normalized runtime event; `agent_end` after an abort is `turn.interrupted`. */
     ingest(envelope: AgentEventEnvelope): void {
-      const interrupted =
-        envelope.event.type === "agent_end" && abortingSessions.has(envelope.sessionId);
-      if (envelope.event.type === "agent_end" || envelope.event.type === "error") {
-        abortingSessions.delete(envelope.sessionId);
-      }
+      const aborting = !!envelope.turnId && abortingTurns.get(envelope.sessionId) === envelope.turnId;
+      const interrupted = envelope.event.type === "agent_end" && aborting;
+      if (aborting && (interrupted || envelope.event.type === "error")) abortingTurns.delete(envelope.sessionId);
       try {
         agentHost.ingest(envelope, { interrupted });
       } catch (error) {
@@ -465,7 +571,6 @@ export function createAgentHostBridge(options: AgentHostBridgeOptions) {
       approvalId: string,
       outcome: { decision?: RacpApprovalResult["decision"]; permissionMode?: string },
     ): void {
-      if (resolvingViaModule.has(approvalId)) return;
       const permissionMode = isGlobalPermissionMode(outcome.permissionMode)
         ? (outcome.permissionMode as RacpPermissionMode)
         : undefined;
@@ -490,7 +595,7 @@ export function createAgentHostBridge(options: AgentHostBridgeOptions) {
       status: "completed" | "failed" | "interrupted" | "canceled",
       error?: { code: string; message: string; retriable: boolean; traceId: string },
     ): void {
-      abortingSessions.delete(sessionId);
+      if (abortingTurns.get(sessionId) === turnId) abortingTurns.delete(sessionId);
       try {
         agentHost.endTurn(sessionId, turnId, status, error ? { error } : {});
       } catch (error_) {
@@ -537,13 +642,27 @@ export function createAgentHostBridge(options: AgentHostBridgeOptions) {
         subscriptionId = null;
       };
     },
-    markAborting(sessionId: string): void {
-      abortingSessions.add(sessionId);
+    markAborting(sessionId: string, turnId: string): void {
+      abortingTurns.set(sessionId, turnId);
     },
   };
 }
 
 export type AgentHostBridge = ReturnType<typeof createAgentHostBridge>;
+
+/**
+ * Main reports failures as `errorCode`, either on the error or under `data`
+ * (its JSON-RPC envelope). The runtime port speaks `RuntimePortError.code`.
+ */
+function runtimeErrorCode(error: unknown): string | undefined {
+  const rpc = error as { errorCode?: unknown; data?: { errorCode?: unknown } } | null;
+  const code = rpc?.data?.errorCode ?? rpc?.errorCode;
+  return typeof code === "string" && code ? code : undefined;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
 
 /** Surface a module error through the IPC error contract (`errorCode`). */
 async function forIpc<T>(operation: () => Promise<T>): Promise<T> {
@@ -555,6 +674,10 @@ async function forIpc<T>(operation: () => Promise<T>): Promise<T> {
         errorCode: error.code,
         details: error.details,
       });
+    }
+    // The port contract is `code`; the renderer's IPC contract is `errorCode`.
+    if (error instanceof RuntimePortError) {
+      throw Object.assign(new Error(error.message, { cause: error }), { errorCode: error.code });
     }
     throw error;
   }

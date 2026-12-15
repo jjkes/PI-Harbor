@@ -8,7 +8,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 register(pathToFileURL(join(here, "helpers/ts-import-hooks.mjs")));
 
 const { IPC } = await import("@pi-harbor/shared");
-const { createBackendRouter, makeRemoteSessionId } = await import(
+const { createBackendRouter, makeRemoteApprovalRequestId, makeRemoteSessionId } = await import(
   "../electron/main/remote/backend-router.ts"
 );
 const { createRemoteHostConnection } = await import(
@@ -29,7 +29,11 @@ function fakeClient({ sessions = [], requestFailures = {} } = {}) {
       if (requestFailures[method]) throw requestFailures[method];
       if (method === "session/list") return { sessions };
       if (method === "events/subscribe") return { subscriptionId: `sub-${params.sessionId ?? "host"}`, starting: { epoch: "epoch-1", sequence: 1 }, replayComplete: true };
-      if (method === "session/attach") return { snapshot: { session: makeSession(params.sessionId), pendingApprovals: [], pendingInputs: [], cursor: { epoch: "epoch-1", sequence: 0 }, revision: 1, generatedAt: "2026-09-18T10:00:00.000Z" } };
+      if (method === "session/attach") return { snapshot: {
+        session: makeSession(params.sessionId), items: [], hasMoreHistory: false,
+        pendingApprovals: [], pendingInputs: [], cursor: { epoch: "epoch-1", sequence: 0 },
+        revision: 1, generatedAt: "2026-09-18T10:00:00.000Z",
+      } };
       return { ok: true };
     },
     subscribe: (fn) => {
@@ -76,7 +80,7 @@ function makeEnvelope(overrides = {}) {
   };
 }
 
-function setup({ sessions = [], requestFailures = {} } = {}) {
+function setup({ sessions = [], requestFailures = {}, ...options } = {}) {
   const events = [];
   const router = createBackendRouter();
   const client = fakeClient({ sessions, requestFailures });
@@ -86,6 +90,7 @@ function setup({ sessions = [], requestFailures = {} } = {}) {
     router,
     emit: (channel, payload) => events.push({ channel, payload }),
     newRequestId: () => "req-const",
+    ...options,
   });
   return { conn, router, client, events };
 }
@@ -220,4 +225,132 @@ test("session/list failure rejects open and detaches its listeners", async () =>
     null,
   );
   assert.equal(client.hasListener(), false);
+});
+
+test("a relay viewer reads live sessions without host subscriptions, interactions or writes", async () => {
+  const { conn, client, events, router } = setup({
+    hostKey: "relay-hostA", sessions: [makeSession("s1")],
+    confirmTerminalOpen: async () => assert.fail("a viewer must not prompt to open a terminal"),
+  });
+  client.capabilities = () => ({ terminal: true });
+  const remoteId = makeRemoteSessionId(conn.hostKey, "s1");
+  await conn.open();
+  assert.deepEqual(client.calls.map(({ method }) => method), ["session/list", "session/attach", "events/subscribe"]);
+  assert.deepEqual(client.calls[2].params, {
+    scope: "session", sessionId: "s1", after: { epoch: "epoch-1", sequence: 0 },
+  });
+  const result = await router.route(IPC.invoke.sessionGet, [{ id: remoteId }]);
+  assert.equal(result.value.session.id, remoteId);
+  const before = client.calls.length;
+  for (const [channel, input] of [
+    [IPC.invoke.sessionDelete, remoteId],
+    [IPC.invoke.agentPrompt, { sessionId: remoteId, content: "hello" }],
+    [IPC.invoke.terminalOpen, { sessionId: remoteId }],
+    [IPC.invoke.askToolResolve, { sessionId: remoteId, requestId: makeRemoteApprovalRequestId(remoteId, "q"), answers: [] }],
+  ]) {
+    await assert.rejects(router.route(channel, [input]), { errorCode: "CAPABILITY_UNAVAILABLE" });
+  }
+  assert.equal(client.calls.length, before);
+  client.push(makeEnvelope({ scope: "host", kind: "session.created", payload: { session: makeSession("foreign") } }));
+  client.push(makeEnvelope({ kind: "approval.requested", sessionId: "s1", sequence: 1, payload: { id: "a", kind: "tool" } }));
+  client.push(makeEnvelope({ kind: "input.requested", sessionId: "s1", sequence: 2, payload: { id: "q", questions: [] } }));
+  client.push(makeEnvelope({ kind: "terminal.output", sessionId: "s1", payload: { terminalId: "term", data: "output" } }));
+  client.push(makeEnvelope({ kind: "item.started", sessionId: "s1", sequence: 3, payload: { event: { type: "message_start" } } }));
+  client.push(makeEnvelope({ kind: "item.delta", sessionId: "s1", eventId: "nested", payload: { event: { type: "asktool_request" } } }));
+  for (const [index, kind] of ["turn.queued", "queue.held", "queue.resumed"].entries()) {
+    client.push(makeEnvelope({ kind, sessionId: "s1", sequence: index + 4,
+      payload: { event: { type: "message_start", review: "legacy", privateField: "not for the renderer" } },
+    }));
+  }
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(events.map(({ channel }) => channel), [IPC.event.relayDecisionsChanged, IPC.event.relayDecisionsChanged, IPC.event.agentMessage]);
+  for (const event of events.slice(0, 2)) assert.deepEqual(event.payload, { hostKey: conn.hostKey, sessionId: remoteId });
+  assert.equal(events[2].payload.sessionId, remoteId);
+  assert.equal(client.calls.some(({ method }) => method === "queue/resume"), false);
+  assert.deepEqual(client.calls.at(-1), { method: "events/ack", params: { subscriptionId: "sub-s1", sequence: 6 } });
+  await conn.close();
+  assert.deepEqual(client.calls.at(-1), { method: "events/unsubscribe", params: { subscriptionId: "sub-s1" } });
+  assert.equal(router.resolveBackend(IPC.invoke.sessionGet, [remoteId]), null);
+  assert.equal(client.hasListener(), false);
+});
+
+test("a relay viewer can open newly listed sessions and reconnects only to live session streams", async () => {
+  const sessions = [makeSession("first")];
+  const { conn, client, router } = setup({ hostKey: "relay-hostA", sessions, maxSessionSubscriptions: 1 });
+  let state, reconnect;
+  client.subscribeState = fn => { state = fn; return () => { state = undefined; }; };
+  client.subscribeReconnect = fn => { reconnect = fn; return () => { reconnect = undefined; }; };
+  const resolve = id => router.resolveBackend(IPC.invoke.sessionGet, [makeRemoteSessionId(conn.hostKey, id)]);
+  await conn.open();
+  sessions.push(makeSession("added"));
+  await conn.ensureSession("added");
+  assert.ok(resolve("added"));
+  assert.deepEqual(client.calls.find(call => call.method === "events/unsubscribe")?.params, { subscriptionId: "sub-first" });
+  state("disconnected");
+  assert.equal(resolve("added"), null);
+  assert.equal(resolve("first"), null);
+  await assert.rejects(conn.ensureSession("added"), { errorCode: "HOST_DISCONNECTED" });
+  sessions.shift();
+  const before = client.calls.length;
+  await reconnect();
+  state("connected");
+  assert.ok(resolve("added"));
+  assert.equal(resolve("first"), null);
+  assert.deepEqual(client.calls.slice(before).map(({ method }) => method), ["session/list", "session/attach", "events/subscribe"]);
+  assert.ok(client.calls.filter(call => call.method === "events/subscribe").every(call => call.params.scope === "session"));
+  await conn.close();
+  assert.equal(state, undefined);
+  assert.equal(reconnect, undefined);
+  assert.equal(resolve("added"), null);
+});
+
+test("relay queue changes invalidate only a current authorized session without forwarding peer data", async () => {
+  const sessions = [makeSession("one")];
+  const { conn, client, events } = setup({ hostKey: "relay-hostA", sessions });
+  let canQueue = true;
+  client.relayHandshake = () => ({ principal: { roles: ["controller"] }, capabilities: { relayText: true, turnQueue: canQueue } });
+  await conn.open();
+  const payload = { sessionId: "foreign", hostKey: "other", event: { type: "message_start", privateField: "secret" } };
+  const push = (kind, sequence, options = {}) => client.push(makeEnvelope({
+    eventId: `q${sequence}`, kind, sequence, sessionId: "one", payload, ...options,
+  }));
+  push("turn.queued", 1, { scope: "host" });
+  push("queue.held", 1, { sessionId: "foreign" });
+  const notice = { channel: IPC.event.agentQueueChanged, payload: {
+    reason: "remote.queue.changed", hostKey: conn.hostKey, sessionId: makeRemoteSessionId(conn.hostKey, "one"),
+  } };
+  for (const [index, kind] of ["turn.queued", "queue.held", "queue.resumed", "turn.canceled"].entries()) {
+    push(kind, index + 1);
+    assert.deepEqual(events.splice(0), [notice], kind);
+  }
+  canQueue = false;
+  push("turn.canceled", 5);
+  push("turn.queued", 6);
+  canQueue = true;
+  sessions.length = 0;
+  await conn.refreshRelaySessions();
+  push("queue.resumed", 7);
+  await conn.close();
+  assert.equal(client.hasListener(), false);
+  assert.deepEqual(events, []);
+  assert.equal(client.calls.some(({ method }) => method === "queue/resume"), false);
+});
+
+test("relay connections reject nested sessions and only signal session-scoped directory changes", async () => {
+  const nested = ["native-pi:foreign", "remote:peer:other"];
+  const { conn, router, client, events } = setup({
+    hostKey: "relay-hostA", sessions: [makeSession("local"), ...nested.map(id => makeSession(id))],
+  });
+  await conn.open();
+  for (const id of nested) {
+    await assert.rejects(conn.ensureSession(id), { errorCode: "CAPABILITY_UNAVAILABLE" });
+    assert.equal(router.resolveBackend(IPC.invoke.sessionGet, [makeRemoteSessionId(conn.hostKey, id)]), null);
+  }
+  assert.deepEqual(client.calls.filter(call => call.method === "session/attach").map(call => call.params.sessionId), ["local"]);
+  const payload = { event: { state: "awaiting_approval", proposalId: "untrusted" } };
+  client.push(makeEnvelope({ kind: "session.changed", scope: "host", payload }));
+  client.push(makeEnvelope({ kind: "session.changed", sessionId: "foreign", payload }));
+  client.push(makeEnvelope({ kind: "session.changed", sessionId: "local", sequence: 1, payload }));
+  assert.deepEqual(events, [{ channel: IPC.event.sessionsChanged, payload: { reason: "remote.session.changed", hostKey: conn.hostKey } }]);
+  await conn.close();
 });

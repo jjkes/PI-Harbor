@@ -473,7 +473,7 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
       return currentSidecar.call<{ handled: boolean }>("extensions.command.run", input);
     },
   });
-  registerAgentIpc({
+  const deliverPrompt = registerAgentIpc({
     registrar,
     getHost,
     getSidecar,
@@ -667,7 +667,7 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
   });
 
 
-  return async (channel: string, args: readonly unknown[] = []) => {
+  const invokeIpc = async (channel: string, args: readonly unknown[] = []) => {
     const handler = ipcHandlers.get(channel);
     if (!handler) {
       throw Object.assign(new Error(`IPC channel is not available to external agents: ${channel}`), {
@@ -676,4 +676,5 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
     }
     return handler(...args);
   };
+  return { invokeIpc, deliverPrompt };
 }

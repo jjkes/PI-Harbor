@@ -1,5 +1,6 @@
 import { expandMcpInvocation } from "../composer-mcp";
 import { IPC, ErrorCodes, compactionRecordId, findSkillMentions, isGlobalPermissionMode, isRpcTimeoutError, normalizePlanExecutionModel, type AgentEventEnvelope, type AgentPromptRequest, type AgentSteerRequest, type UiMessage, type AgentQueuePushRequest, type AgentStopRequest, type AgentStopSubagentsRequest, type AskToolResolution, type GlobalPermissionMode, type MessageUsage, type PendingInteractiveRequests, type PlanDebateStartRequest, type PlanDebateEndRequest, type PlanDebateEndResult, type PlanDebateDeleteRequest, type PlanDebateDeleteResult, type PlanExecutionFinishStatus, type PlanResolutionResult, type PlanResolveRequest, type SessionSummary, type VoiceOrigin } from "@pi-harbor/shared";
+import { REMOTE_SESSION_PREFIX, type AgentQueueDismissReviewedRequest, type AgentQueueListResult } from "@pi-harbor/shared";
 import type { FinishTurn } from "../runtime/plans";
 import { expandSlashInvocation, visionFromModelConfig, type ComposerTemplate } from "@pi-harbor/agent-runtime";
 import { resolveSessionReferences } from "../session-references";
@@ -11,7 +12,7 @@ import {
 } from "../prompt-attachments";
 import { executionFromResponse, resolveSessionMessageInput } from "@pi-harbor/host-runtime";
 import type { AgentExtensionBridge } from "../agent-extensions";
-import type { AgentHostBridge } from "../agent-host-bridge";
+import { ACCOUNT_DEVICE_DELIVERY, accountDeviceCeiling, type AgentHostBridge, type DeliverPrompt } from "../agent-host-bridge";
 import type { AgentSidecar } from "../agent-sidecar";
 import type { HostProcess } from "../host-process";
 import type { Logger } from "../logger";
@@ -59,6 +60,16 @@ export type AgentIpcDependencies = {
 function rejectNativeAgentOperation(sessionId: string): void {
   if (sessionId.startsWith("native-pi:")) {
     throw Object.assign(new Error("Operation is unsupported for native Pi sessions"), { errorCode: "NATIVE_PI_UNSUPPORTED" });
+  }
+}
+
+function requireLocalQueueSession(sessionId: string): void {
+  if (typeof sessionId !== "string" || !sessionId || sessionId.trim() !== sessionId) {
+    throw Object.assign(new Error("Invalid queue session"), { errorCode: ErrorCodes.INVALID_ARGUMENT });
+  }
+  rejectNativeAgentOperation(sessionId);
+  if (sessionId.startsWith(REMOTE_SESSION_PREFIX)) {
+    throw Object.assign(new Error("Remote queue cannot use the local Host"), { errorCode: "FORBIDDEN" });
   }
 }
 
@@ -111,7 +122,7 @@ export function registerAgentIpc({
   optionalWorkspaceRoot,
   composerCommandService,
   loadComposerTemplatesCached,
-}: AgentIpcDependencies): void {
+}: AgentIpcDependencies): DeliverPrompt {
   let host: HostProcess | null = null;
   let sidecar: AgentSidecar | null = null;
   let agentHostBridge: AgentHostBridge | null = null;
@@ -123,7 +134,7 @@ export function registerAgentIpc({
       return fn(...args);
     });
   };
-  handle(IPC.invoke.agentSteer, async (req: AgentSteerRequest) => {
+  handle(IPC.invoke.agentSteer, async (req: AgentSteerRequest, source?: unknown) => {
     if (!host || !sidecar) throw new Error("backend unavailable");
     if (
       !req?.sessionId || typeof req.content !== "string" || !req.expectedTurnId ||
@@ -145,7 +156,7 @@ export function registerAgentIpc({
       "agent.steeringContext", { sessionId: req.sessionId, expectedTurnId: req.expectedTurnId },
     );
     const localProjectPath = context.remoteWorkspace ? undefined : context.projectPath;
-    const mcpExpansion = /^\/mcp:\S/.test(req.content)
+    const mcpExpansion = source !== ACCOUNT_DEVICE_DELIVERY && /^\/mcp:\S/.test(req.content)
       ? expandMcpInvocation(
           req.content,
           await composerCommandService.buildComposerCommands(localProjectPath ?? null, {
@@ -189,6 +200,7 @@ export function registerAgentIpc({
     });
   });
 
+  const admitting = new Map<string, ReturnType<AgentHostBridge["startPrompt"]>>();
   handle(IPC.invoke.agentPrompt, async (req: AgentPromptRequest) => {
     if (!sidecar) throw new Error("sidecar unavailable");
     const voiceOrigin = parseVoiceOrigin(req.voiceOrigin);
@@ -212,6 +224,25 @@ export function registerAgentIpc({
         userMessageId: req.messageId,
       });
     }
+    if (!host) throw new Error("host unavailable");
+    if (!agentHostBridge) throw new Error("agent host unavailable");
+    const pending = agentHostBridge.startPrompt({ ...req, voiceOrigin });
+    admitting.set(req.sessionId, pending);
+    try {
+      return await pending;
+    } finally {
+      if (admitting.get(req.sessionId) === pending) admitting.delete(req.sessionId);
+    }
+  });
+
+  // Main-only port. Queue drains can run before the first renderer invocation.
+  const deliverPrompt: DeliverPrompt = async (req, source) => {
+    const host = getHost();
+    const sidecar = getSidecar();
+    const accountDevice = source === ACCOUNT_DEVICE_DELIVERY;
+    rejectNativeAgentOperation(req.sessionId);
+    if (!sidecar) throw new Error("sidecar unavailable");
+    const voiceOrigin = parseVoiceOrigin(req.voiceOrigin);
     if (!host) throw new Error("host unavailable");
     const releaseSessionOperation = await acquireSessionOperation(req.sessionId);
     try {
@@ -240,7 +271,7 @@ export function registerAgentIpc({
     }
     // Validate explicit MCP selection before a turn or history replacement.
     // Use the session's project, never the currently focused renderer project.
-    const mcpExpansion = !sessionMessage && /^\/mcp:\S/.test(req.content)
+    const mcpExpansion = !accountDevice && !sessionMessage && /^\/mcp:\S/.test(req.content)
       ? expandMcpInvocation(
           req.content,
           await composerCommandService.buildComposerCommands(
@@ -337,15 +368,16 @@ export function registerAgentIpc({
     sidecar.setProjectInstructionRoot(req.sessionId, launch.workspaceRoot ?? launch.projectPath);
 
     // Open a durable turn row, then persist the user message under it.
+    // Recheck inside the session lock in case it tightened since admission.
+    const permissionCeiling = accountDevice
+      ? accountDeviceCeiling(session.permissionMode, req.permissionMode)
+      : req.permissionMode;
     const turn = await host.call<{ turnId?: string }>("session.beginTurn", {
       sessionId: req.sessionId,
       providerId: launch.providerId,
       modelId: launch.modelId,
       ...(sessionMessage ? { sessionMessageId: sessionMessage.origin.messageId } : {}),
-      // A remote turn pins the mode the remote layer computed; host-core
-      // takes the strictest of this ceiling and the session mode. Local
-      // prompts omit it and keep the session-follows behavior.
-      ...(req.permissionMode ? { permissionCeiling: req.permissionMode } : {}),
+      ...(permissionCeiling ? { permissionCeiling } : {}),
     });
     const durableTurnId = String(turn?.turnId ?? "").trim();
     if (!durableTurnId) {
@@ -365,7 +397,7 @@ export function registerAgentIpc({
     let promptContent = mcpExpansion?.expanded ?? sessionMessage?.content ?? req.content;
     let slashCommand: string | undefined = mcpExpansion?.command;
     let skillMentions: UiMessage["skillMentions"];
-    if (!sessionMessage && !mcpExpansion && /(^|\s)\/\S/.test(req.content)) {
+    if (!accountDevice && !sessionMessage && !mcpExpansion && /(^|\s)\/\S/.test(req.content)) {
       try {
         const root = await optionalWorkspaceRoot();
         const commandEnd = req.content.search(/\s/);
@@ -444,7 +476,7 @@ export function registerAgentIpc({
     // A `pi-harbor://session/<id>` link in the draft becomes a bounded excerpt
     // that travels with this message from now on (issue #1324). A skipped link
     // stays plain text; nothing else about the prompt changes.
-    const sessionReferences = await resolveSessionReferences({
+    const sessionReferences = accountDevice ? [] : await resolveSessionReferences({
       host,
       logger,
       sessionId: req.sessionId,
@@ -575,11 +607,7 @@ export function registerAgentIpc({
             })),
           ],
           userMessageId: userMessage.id,
-          // Per-turn permission ceiling override (R1 leftover; spec §7.3). The
-          // sidecar records it on the turn context; enforcement of a NARROWER
-          // ceiling still routes through the session's stored mode until
-          // host-core `session.beginTurn` accepts the scoped param.
-          ...(req.permissionMode ? { permissionMode: req.permissionMode } : {}),
+          ...(permissionCeiling ? { permissionMode: permissionCeiling } : {}),
         },
       );
     } catch (e) {
@@ -598,7 +626,7 @@ export function registerAgentIpc({
     } finally {
       releaseSessionOperation();
     }
-  });
+  };
 
   handle(IPC.invoke.agentCompact, async (req: { sessionId: string }) => {
     rejectNativeAgentOperation(req.sessionId);
@@ -652,17 +680,21 @@ export function registerAgentIpc({
 
   handle(IPC.invoke.agentAbort, async (req: { sessionId: string; turnId?: string }) => {
     if (!sidecar) throw new Error("sidecar unavailable");
-    // Prompt admission holds this same session operation until the sidecar has
-    // accepted the turn. Waiting here closes the startup window where the
-    // renderer already shows Stop but activeTurns/runtime are not ready yet.
-    // Without the wait, agent.abort can return successfully while finding no
-    // runtime, and the prompt then starts after the user's first click.
+    // Admission now precedes the operation lock. Do not take that lock while
+    // waiting, since delivery itself needs it. A rejected prompt must not let
+    // an untargeted abort cancel a competing turn that won admission instead.
+    const pending = admitting.get(req.sessionId);
+    if (pending && !req.turnId && !activeTurns.has(req.sessionId)) {
+      const [result] = await Promise.allSettled([pending]);
+      if (result.status === "rejected") return { ok: false, aborted: false };
+      req = { ...req, turnId: result.value.turnId };
+    }
     const releaseSessionOperation = await acquireSessionOperation(req.sessionId);
     try {
     const abortedTurnId = activeTurns.get(req.sessionId);
     if (req.turnId && abortedTurnId !== req.turnId) return { ok: false, aborted: false };
     logger.app("session", "info", "prompt aborted", { sessionId: req.sessionId });
-    agentHostBridge?.markAborting(req.sessionId);
+    if (abortedTurnId) agentHostBridge?.markAborting(req.sessionId, abortedTurnId);
     // Lock the abort reason before the first await: the cancel RPC can take a
     // while, and a terminal event arriving in that window must not settle the
     // turn as completed.
@@ -773,14 +805,29 @@ export function registerAgentIpc({
   // The Host-owned turn queue (D375 / D386). The renderer mirrors it; the
   // headless module admits, orders, and drains it.
   handle(IPC.invoke.agentQueuePush, async (req: AgentQueuePushRequest) => {
-    rejectNativeAgentOperation(req.sessionId);
+    requireLocalQueueSession(req?.sessionId);
     if (!agentHostBridge) throw new Error("agent host unavailable");
     return agentHostBridge.queue.push(req);
   });
-  handle(IPC.invoke.agentQueueList, async (req: { sessionId: string }) => {
-    rejectNativeAgentOperation(req.sessionId);
+  handle(IPC.invoke.agentQueueList, async (req: { sessionId: string }): Promise<AgentQueueListResult> => {
+    requireLocalQueueSession(req?.sessionId);
     if (!agentHostBridge) throw new Error("agent host unavailable");
-    return { entries: agentHostBridge.queue.list(req.sessionId) };
+    const { queue } = agentHostBridge;
+    return { entries: queue.list(req.sessionId), queueHeld: queue.isHeld(req.sessionId) };
+  });
+  handle(IPC.invoke.agentQueueResume, async (req: { sessionId: string }) => {
+    requireLocalQueueSession(req?.sessionId);
+    if (!agentHostBridge) throw new Error("agent host unavailable");
+    return agentHostBridge.queue.resume(req.sessionId);
+  });
+  handle(IPC.invoke.agentQueueDismissReviewed, async (req: AgentQueueDismissReviewedRequest) => {
+    requireLocalQueueSession(req?.sessionId);
+    if (typeof req.turnId !== "string" || !req.turnId.trim() || (req.kind !== "unresolved" && req.kind !== "legacy")) {
+      throw Object.assign(new Error("Invalid queue review request"), { errorCode: ErrorCodes.INVALID_ARGUMENT });
+    }
+    if (!agentHostBridge) throw new Error("agent host unavailable");
+    await agentHostBridge.queue.dismissReviewed(req);
+    return { ok: true };
   });
   handle(IPC.invoke.agentQueueRemove, async (req: { turnId: string }) => {
     if (!agentHostBridge) throw new Error("agent host unavailable");
@@ -804,6 +851,25 @@ export function registerAgentIpc({
     },
   );
 
+  // All card paths converge here, including the Host's internal dispatch.
+  // Claim before sending the RPC, not when its asynchronous result arrives.
+  const resolvingApprovals = new Set<string>();
+  async function resolveOnce<T extends { ok: boolean }>(
+    bridge: AgentHostBridge | null, id: string, resolve: () => Promise<T>,
+  ): Promise<T> {
+    if (resolvingApprovals.has(id) || bridge?.agentHost?.approvals.result(id)?.status === "resolved") {
+      throw Object.assign(new Error("approval is already claimed"), { errorCode: "CONFLICT" });
+    }
+    resolvingApprovals.add(id);
+    try {
+      const result = await resolve();
+      if (result?.ok !== true) throw new Error("approval was not acknowledged");
+      return result;
+    } finally {
+      resolvingApprovals.delete(id);
+    }
+  }
+
   handle(IPC.invoke.toolResolvePermission, async (resolution: {
     requestId: string;
     decision: string;
@@ -812,8 +878,12 @@ export function registerAgentIpc({
     logger.app("permission", "info", "permission resolved", {
       data: { requestId: resolution.requestId, decision: resolution.decision },
     });
-    const resolved = await host.call("permissions.resolve", resolution);
-    agentHostBridge?.settleApproval(resolution.requestId, {
+    const bridge = agentHostBridge;
+    const backend = host;
+    const internal = bridge?.isHostDecision?.(resolution);
+    const resolved = await resolveOnce(bridge, resolution.requestId, () =>
+      backend.call<{ ok: boolean }>("permissions.resolve", resolution));
+    if (!internal) bridge?.settleApproval(resolution.requestId, {
       ...(resolution.decision === "allow-once" ||
       resolution.decision === "allow-session" ||
       resolution.decision === "deny"
@@ -828,22 +898,14 @@ export function registerAgentIpc({
     const sessionId = String(resolution?.sessionId ?? "").trim();
     const requestId = String(resolution?.requestId ?? "").trim();
     if (!sessionId || !requestId) throw new Error("asktool resolution identity required");
-    // Prefer the Host-owned input path when it still holds this ask: it
-    // deletes the pending input before settling the sidecar, so switching
-    // windows back to the session cannot resurrect the answered card via
-    // `pendingInteractiveRequests`. Unknown requests keep the direct
-    // sidecar resolve for compatibility.
-    const settled = await agentHostBridge?.resolveAskByRequestId({
-      ...resolution,
-      sessionId,
-      requestId,
-    });
-    if (settled) return settled;
-    return sidecar.call("asktool.resolve", {
-      ...resolution,
-      sessionId,
-      requestId,
-    });
+    const runtime = sidecar;
+    const normalized = { ...resolution, sessionId, requestId };
+    // Only a private Host callback or an unknown legacy ask goes straight to the sidecar.
+    if (agentHostBridge && !agentHostBridge.isHostDecision?.(resolution)) {
+      const settled = await agentHostBridge.resolveAskByRequestId(normalized);
+      if (settled) return settled;
+    }
+    return runtime.call("asktool.resolve", normalized);
   });
 
   /**
@@ -873,6 +935,9 @@ export function registerAgentIpc({
 
   handle(IPC.invoke.plansResolve, async (resolution: PlanResolveRequest) => {
     if (!host) throw new Error("host unavailable");
+    const backend = host;
+    const bridge = agentHostBridge;
+    const internal = bridge?.isHostDecision?.(resolution);
     const proposalId = String(resolution?.proposalId ?? "").trim();
     if (!proposalId) throw new Error("proposalId required");
     const sessionId = String(resolution?.sessionId ?? "").trim();
@@ -929,7 +994,7 @@ export function registerAgentIpc({
       resolution.version > 0
         ? resolution.version
         : undefined;
-    const result = await host.call<PlanResolutionResult>("plans.resolve", {
+    const result = await resolveOnce(bridge, proposalId, () => backend.call<PlanResolutionResult>("plans.resolve", {
       proposalId,
       sessionId,
       turnId,
@@ -938,8 +1003,8 @@ export function registerAgentIpc({
       ...(version !== undefined ? { version } : {}),
       ...(targetPermissionMode ? { targetPermissionMode } : {}),
       ...(targetModel ? { targetModel } : {}),
-    });
-    agentHostBridge?.settleApproval(proposalId, {
+    }));
+    if (!internal) bridge?.settleApproval(proposalId, {
       decision: action,
       ...(targetPermissionMode ? { permissionMode: targetPermissionMode } : {}),
     });
@@ -954,4 +1019,5 @@ export function registerAgentIpc({
     return result;
   });
 
+  return deliverPrompt;
 }
