@@ -4,6 +4,7 @@ export * from "./primitives.js";
 export * from "./ledger.js";
 export * from "./pairing.js";
 export * from "./control-code.js";
+export * from "./directed-pairing.js";
 export * from "./wrap.js";
 export * from "./signing.js";
 

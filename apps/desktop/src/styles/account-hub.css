@@ -1,0 +1,383 @@
+/*
+  Account & devices hub (desktop) — the account-hub-* surfaces.
+
+  Spec: docs/superpowers/specs/2026-12-15-account-relay-device-pairing-design.md
+  §2 (desktop menu and device list) and §4 (sign-in and account recovery).
+
+  Scope: every rule is anchored on an account-hub-* hook, so no other
+  destination moves. Colour, type, radius and motion come from tokens.css
+  only, so light/dark and the Appearance type scale follow for free.
+  Defaults that a shared component class or a Tailwind utility must be able
+  to override are written with :where().
+*/
+
+/* ── Subview tabs ─────────────────────────────────────────────────────── */
+
+.account-hub-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  width: fit-content;
+  max-width: 100%;
+  padding: 3px;
+  border-radius: var(--radius-sm);
+  background: var(--ds-tile);
+}
+
+.account-hub-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  min-height: var(--ds-settings-picker-height);
+  padding: 3px 10px;
+  border: 0;
+  border-radius: var(--radius-2xs);
+  background: transparent;
+  color: var(--ds-text-secondary);
+  font-size: var(--text-sm-plus);
+  font-weight: var(--font-weight-medium);
+  line-height: var(--leading-compact);
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  transition:
+    background var(--motion-duration-fast) var(--motion-ease-out),
+    color var(--motion-duration-fast) var(--motion-ease-out);
+}
+
+.account-hub-tab:hover:not(:disabled):not([aria-selected="true"]):not(.active) {
+  background: var(--ds-bg-hover);
+  color: var(--ds-text-primary);
+}
+
+/* The selected subview is the raised layer of the three tonal steps. */
+.account-hub-tab[aria-selected="true"],
+.account-hub-tab.active {
+  background: var(--ds-raised);
+  box-shadow: var(--ds-raised-shadow);
+  color: var(--ds-text-primary);
+}
+
+.account-hub-tab:disabled,
+.account-hub-tab[aria-disabled="true"] {
+  background: transparent;
+  box-shadow: none;
+  color: var(--ds-text-faint);
+  cursor: not-allowed;
+}
+
+/* ── Toolbar: device summary left, primary action right ───────────────── */
+
+.account-hub-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  min-width: 0;
+}
+
+.account-hub-toolbar > :first-child {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.account-hub-toolbar .account-hub-actions {
+  flex: 0 0 auto;
+}
+
+/* ── Sign-in: one column, never wider than 400px ──────────────────────── */
+
+.account-hub-login {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: 100%;
+  max-width: 400px;
+  min-width: 0;
+  margin-inline: auto;
+}
+
+/* One heading, quiet ink. */
+.account-hub-login :where(h1, h2, h3) {
+  margin: 0;
+  color: var(--ds-text-primary);
+  font-size: var(--text-lg);
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--leading-heading);
+  letter-spacing: var(--tracking-tight);
+}
+
+/* The single filled action spans the column and matches the field metric. */
+.account-hub-login .btn-primary,
+.account-hub-login button[type="submit"] {
+  width: 100%;
+  min-height: var(--ds-field-height);
+}
+
+/* Recovery and activation stay reachable without a failed attempt. */
+.account-hub-login .account-hub-actions {
+  justify-content: space-between;
+}
+
+/* ── Forms ────────────────────────────────────────────────────────────── */
+
+/* Layout-neutral on purpose: the same hook sits on a settings row, a dialog
+   form and the sign-in column, each of which owns its own spacing. */
+.account-hub-form {
+  min-width: 0;
+}
+
+/* Long hints, labels and relay addresses wrap instead of pushing the pane. */
+.account-hub-form :where(p, span, label) {
+  overflow-wrap: anywhere;
+}
+
+/* Validate on submit: the first invalid field carries the error ring, and
+   the message beside it uses the error ink. */
+.account-hub-form .field-input[aria-invalid="true"],
+.account-hub-login .field-input[aria-invalid="true"] {
+  box-shadow: 0 0 0 1px var(--ds-error) inset;
+}
+
+.account-hub-form .field-input[aria-invalid="true"]:focus,
+.account-hub-login .field-input[aria-invalid="true"]:focus {
+  box-shadow:
+    0 0 0 1px var(--ds-error) inset,
+    0 0 0 2px color-mix(in oklab, var(--ds-error) 28%, transparent);
+}
+
+.account-hub-form [role="alert"],
+.account-hub-login [role="alert"],
+.account-hub-row [role="alert"] {
+  color: var(--ds-error);
+}
+
+/* ── Codes ────────────────────────────────────────────────────────────── */
+
+/* A code is payload, not prose: mono, tabular, and breakable inside a group
+   so a narrow pane never scrolls sideways. */
+.account-hub-code {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: var(--tracking-wide);
+  overflow-wrap: anywhere;
+}
+
+/* The issued-code read-out (a non-input node) sits on the inset plate. */
+.account-hub-code:not(input):not(textarea) {
+  display: inline-block;
+  max-width: 100%;
+  padding: 3px 8px;
+  border-radius: var(--radius-2xs);
+  background: var(--ds-field-inset-bg);
+  color: var(--ds-text-primary);
+  font-size: var(--text-md);
+  line-height: var(--leading-compact);
+}
+
+/* ── Device rows ──────────────────────────────────────────────────────── */
+
+/* Matches the settings-row metric, so a row with or without the shared
+   `.settings-row` class reads as the same tile. */
+.account-hub-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 24px;
+  min-width: 0;
+  padding: 14px 16px;
+  border-radius: var(--radius-md-plus);
+  background: var(--ds-tile);
+}
+
+/* Name, direction and status stay ahead of the actions; long device names
+   and fingerprints wrap rather than truncate. */
+.account-hub-row > :first-child {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.account-hub-row .settings-row-title,
+.account-hub-row .settings-row-detail {
+  overflow-wrap: anywhere;
+}
+
+/* A control inside the row has keyboard focus. */
+.account-hub-row:focus-within {
+  background: var(--ds-tile-hover);
+}
+
+/* ── Row actions ──────────────────────────────────────────────────────── */
+
+.account-hub-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* The shared control column caps at 240px, which squeezes a device row that
+   carries two or three actions; let the group use the row and wrap. */
+.settings-row-control.account-hub-actions {
+  flex: 0 1 auto;
+  max-width: 100%;
+}
+
+/* A button never shrinks under its label; an over-long label wraps inside
+   the button instead of overflowing the row. */
+.account-hub-actions > :where(.btn, button, a) {
+  flex: 0 0 auto;
+  max-width: 100%;
+}
+
+.account-hub-actions .btn:disabled,
+.account-hub-actions :where(button, a)[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.account-hub-actions :where(.btn, button)[aria-busy="true"] {
+  cursor: progress;
+}
+
+/* ── Keyboard focus ───────────────────────────────────────────────────── */
+
+/* Text fields keep the shared ring (and the error ring above). Every other
+   control in the hub shows the accent ring on keyboard focus. */
+.account-hub-tab:focus-visible,
+.account-hub-toolbar :where(a, button, [tabindex]):focus-visible,
+.account-hub-row :where(a, button, [tabindex]):focus-visible,
+.account-hub-actions :where(a, button, [tabindex]):focus-visible {
+  outline: 2px solid var(--ds-focus);
+  outline-offset: 2px;
+}
+
+/* ── Footer account menu ──────────────────────────────────────────────── */
+
+/* Container-only defaults, written with :where() so an existing menu class
+   on the same node keeps its own surface, items, focus and dismissal. */
+:where(.account-hub-menu) {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: max-content;
+  min-width: 220px;
+  max-width: min(320px, calc(100vw - 32px));
+  max-height: min(70vh, 480px);
+  padding: 6px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-radius: var(--radius-md);
+  background: var(--ds-bg-elevated-opaque);
+  box-shadow: var(--ds-shadow-model-menu);
+}
+
+:where(.account-hub-menu) :where([role="menuitem"], button, a) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* The popup belongs to the footer button it opens from, so it is positioned
+   against it instead of pushing the footer row apart. */
+.account-hub-menu-anchor {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.account-hub-menu-button {
+  position: relative;
+}
+
+/* The signed-in initial replaces the icon in the same footprint. */
+.account-hub-menu-initial {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--text-xs);
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--leading-none);
+  text-transform: uppercase;
+}
+
+/* Actionable requests, never online devices: a small badge on the button. */
+.account-hub-menu-count {
+  position: absolute;
+  top: -4px;
+  inset-inline-end: -4px;
+  min-width: 16px;
+  padding: 0 4px;
+  border-radius: var(--radius-full);
+  background: var(--ds-accent);
+  color: var(--ds-bg-elevated-opaque);
+  font-size: var(--text-xs);
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--text-lg);
+  text-align: center;
+}
+
+.account-hub-menu {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  inset-inline-start: 0;
+  z-index: 40;
+}
+
+.account-hub-menu .account-hub-row {
+  width: 100%;
+  text-align: start;
+}
+
+.account-hub-menu .account-hub-menu-header {
+  color: var(--ds-text-secondary);
+  font-size: var(--text-xs);
+}
+
+/* ── Narrow windows ───────────────────────────────────────────────────── */
+
+@media (max-width: 720px) {
+  /* Actions stack under the device name; name, direction and the primary
+     action stay visible before secondary metadata. */
+  .account-hub-row {
+    align-items: flex-start;
+  }
+
+  .account-hub-row > :first-child {
+    flex-basis: 100%;
+  }
+
+  .account-hub-actions,
+  .settings-row-control.account-hub-actions,
+  .account-hub-toolbar .account-hub-actions {
+    flex: 1 1 100%;
+    max-width: 100%;
+    justify-content: flex-start;
+  }
+
+  .account-hub-toolbar {
+    align-items: stretch;
+  }
+
+  /* Subview labels wrap instead of scrolling. */
+  .account-hub-tabs {
+    width: 100%;
+  }
+
+  .account-hub-tab {
+    flex: 1 1 auto;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .account-hub-tab,
+  .account-hub-actions :where(.btn, button) {
+    transition: none;
+  }
+}

@@ -80,6 +80,7 @@ test("a relay viewer lists only local Host sessions and cannot control the deskt
   await assert.rejects(client.request("turn/start", { sessionId: "local", input: { text: "run" }, context: { requestId: "r" } }), { code: "FORBIDDEN" });
   await assert.rejects(client.request("workspace/read", { sessionId: "local", path: "notes" }), { code: "FORBIDDEN" });
   await assert.rejects(client.request("project/list"), { code: "FORBIDDEN" });
+  await assert.rejects(client.request("model/list", {}), { code: "FORBIDDEN" });
   assert.ok(calls.every((method) => method === "session.list"));
 });
 
@@ -118,6 +119,86 @@ test("a live local grant enables relay queue control and is checked again after 
   assert.deepEqual(await client.request("queue/resume", { sessionId: "local" }), { released: false, queued: 0 });
   granted = false;
   await assert.rejects(client.request("queue/resume", { sessionId: "local" }), { code: "FORBIDDEN" });
+});
+
+test("an authorized controller reads a display-safe model catalog and switches an idle session's model", async (t) => {
+  let session: Record<string, unknown> = {
+    id: "local", title: "Local", mode: "agent", permissionMode: "ask",
+    providerId: "p1", modelId: "m1", thinkingLevel: "off",
+  };
+  let busy = false;
+  const configureCalls: unknown[] = [];
+  const bridge = createAgentHostBridge({
+    log, channels: IPC.invoke,
+    relayScopeForPrincipal: subject => subject === "relay:account:phone" ? "a".repeat(64) : undefined,
+    isSessionBusy: () => busy,
+    policy: { get: () => ({ remoteMaxPermissionMode: "accept-edits", applyCeilingToPairedDevices: false, approvalLifetimeMs: 120_000 }) },
+    invoke: async () => assert.fail("must not enter renderer IPC"),
+    deliverPrompt: async () => assert.fail("no prompt was submitted"),
+    getHost: () => ({
+      async call<T>(method: string, params?: Record<string, unknown>): Promise<T> {
+        if (method === "session.queueList") return { entries: [] } as T;
+        if (method === "session.list") return { sessions: [session] } as T;
+        if (method === "session.get") return { session } as T;
+        if (method === "providers.list") return { providers: [{
+          id: "p1", name: "Provider One", enabled: true, baseUrl: "https://private.example", hasSecret: true,
+          models: [
+            { id: "m1", alias: "One", thinkingLevels: ["off", "high"], defaultThinkingLevel: "high", contextWindow: 1_000_000 },
+            { id: "m2", thinkingLevels: ["off", "low"], contextWindow: 0 },
+          ],
+        }] } as T;
+        if (method === "session.configure") {
+          configureCalls.push(params);
+          session = { ...session, providerId: params?.providerId, modelId: params?.modelId, thinkingLevel: params?.thinkingLevel, ...(params?.permissionMode ? { permissionMode: params.permissionMode } : {}) };
+          return { session } as T;
+        }
+        throw new Error(`unexpected host call: ${method}`);
+      },
+    }),
+  });
+  await bridge.agentHost.start();
+  const host = createDesktopRacpHost(() => bridge, log);
+  t.after(() => host.dispose());
+  const { client } = route(host);
+  const init = await client.connect();
+  assert.equal(init.capabilities.relayModels, true);
+  assert.equal(init.capabilities.relayPermissionMode, true);
+  const catalog = await client.request<{ providers: unknown[] }>("model/list", {});
+  assert.deepEqual(catalog.providers, [{
+    id: "p1", name: "Provider One",
+    models: [
+      { modelId: "m1", label: "One", reasoning: true, defaultThinkingLevel: "high", thinkingLevels: ["off", "high"], contextWindow: 1_000_000 },
+      { modelId: "m2", reasoning: true, thinkingLevels: ["off", "low"] },
+    ],
+  }]);
+  assert.ok(!JSON.stringify(catalog).includes("private.example"));
+  const changed = await client.request<{ session: RacpSession }>("session/configureModel", {
+    sessionId: "local", providerId: "p1", modelId: "m2", thinkingLevel: "low",
+  });
+  assert.equal(changed.session.modelId, "m2");
+  assert.equal(changed.session.thinkingLevel, "low");
+  assert.deepEqual(configureCalls, [{ id: "local", mode: "agent", providerId: "p1", modelId: "m2", thinkingLevel: "low" }]);
+  await assert.rejects(client.request("session/configureModel", {
+    sessionId: "local", providerId: "p1", modelId: "missing",
+  }), { code: "INVALID_ARGUMENT" });
+  await assert.rejects(client.request("session/configureModel", {
+    sessionId: "local", providerId: "p1", modelId: "m1", permissionMode: "auto",
+  }), { code: "INVALID_ARGUMENT" });
+  busy = true;
+  await assert.rejects(client.request("session/configureModel", {
+    sessionId: "local", providerId: "p1", modelId: "m2", thinkingLevel: "low",
+  }), { code: "CONFLICT" });
+  const permission = await client.request<{ session: RacpSession }>("session/configurePermission", {
+    sessionId: "local", permissionMode: "accept-edits",
+  });
+  assert.equal(permission.session.permissionMode, "accept-edits");
+  assert.deepEqual(configureCalls.at(-1), { id: "local", mode: "agent", permissionMode: "accept-edits" });
+  await assert.rejects(client.request("session/configurePermission", {
+    sessionId: "local", permissionMode: "auto",
+  }), { code: "FORBIDDEN" });
+  await assert.rejects(client.request("session/configurePermission", {
+    sessionId: "local", permissionMode: "ask", mode: "plan",
+  }), { code: "INVALID_ARGUMENT" });
 });
 
 test("concurrent routes share the desktop hub; replacing the bridge and disposing release its subscriptions", async (t) => {

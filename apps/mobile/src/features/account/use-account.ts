@@ -1,4 +1,4 @@
-import { accountErrorKey } from "@pi-harbor/i18n";
+import { accountErrorKey, type AppLanguageSetting } from "@pi-harbor/i18n";
 import { type AccountSnapshot, type DefaultAccountService, RELAY_CLIENT_ERROR_CODES } from "@pi-harbor/relay-client/account";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppState, Platform } from "react-native";
@@ -13,17 +13,34 @@ import { relayHostLinkFactory } from "../hosts/relay-link";
 import { startAccountSession } from "./account-session";
 import { type AccountGate, type AccountView, accountView, type StartupFailure } from "./account-view-model";
 import { ControlCodes, type ControlCodeView } from "./control-codes";
+import {
+  type DirectedAction,
+  DirectedPairing,
+  type DirectedView,
+  idleDirectedView,
+} from "./directed-pairing";
 import { withFollowed } from "../notifications/followed";
 import type { NotificationPreferences } from "../notifications/preferences";
-import { defaultSettings, type MobileSettings, settingsStore, type ThemePreference } from "./settings";
+import {
+  clearAccountScopedSettings,
+  defaultSettings,
+  type MobileSettings,
+  settingsStore,
+  type ThemePreference,
+} from "./settings";
 
 /*
- * The account controller of the phone (android app design §3.4, §4, §7.1).
+ * The account controller of the phone (android app design §3.4, §4, §7.1;
+ * pairing design 2026-12-15 §3, §5).
  *
  * It owns exactly one `DefaultAccountService` for the life of the app: builds the
  * mobile ports around it, preserves the sealed account if startup fails, and
- * exposes a pure `AccountView` plus the actions the screens call. Control codes
- * and their refresh timers live only while the app is active.
+ * exposes a pure `AccountView` plus the actions the screens call.
+ *
+ * Nothing here issues a code on its own. The manual six-digit fallback and the
+ * directed request inbox are both explicit, foreground-only and dropped the
+ * moment the identity changes; the local settings document is never touched by
+ * a sign-out, an account change or a failed startup.
  */
 
 /** The label a fresh device identity gets; the user can rename it on Desktop (§4.1). */
@@ -35,6 +52,15 @@ function defaultDeviceLabel(): string {
 
 export type SignInInput = { readonly email: string; readonly password: string };
 
+export type ResetPasswordInput = {
+  readonly email: string;
+  readonly resetCode: string;
+  readonly newPassword: string;
+};
+
+/** What the relay advertises; `null` until it answered, so an unknown relay is not “supported”. */
+export type AccountCapabilities = Awaited<ReturnType<DefaultAccountService["accountCapabilities"]>>;
+
 export type AccountController = {
   readonly view: AccountView;
   readonly createHostLink: ReturnType<typeof relayHostLinkFactory>;
@@ -45,17 +71,37 @@ export type AccountController = {
   readonly failureKey: string | null;
   /** A one-shot explanation shown on the sign-in screen. */
   readonly noticeKey: string | null;
+  /** The email a verified password reset left behind, so sign-in starts filled (§4). */
+  readonly signInEmail: string | null;
+  readonly capabilities: AccountCapabilities | null;
+  /**
+   * False when the sealed settings slot cannot be used at all (§3, D01): local
+   * preferences then change in memory only and the screens say “not saved”.
+   * A single failed write keeps its own error and is not this flag.
+   */
+  readonly storageUsable: boolean;
   readonly controlCode: ControlCodeView;
+  readonly directed: DirectedView;
   signIn(input: SignInInput): Promise<void>;
   generateControlCode(): void;
-  leaveSettings(): void;
+  leaveCodeSurface(): void;
   signOut(): Promise<void>;
   setSharing(enabled: boolean): Promise<void>;
   setTheme(theme: ThemePreference): Promise<void>;
+  setLanguage(language: AppLanguageSetting): Promise<void>;
   /** A-12 (§6.1, §6.2, §6.5): persists the notification switches in the settings slot. */
   setNotificationPreferences(preferences: NotificationPreferences): Promise<void>;
   /** §6.1: the conversation title bar's bell, persisted in the settings slot. */
   setFollowedSession(hostId: string, sessionId: string, followed: boolean): Promise<void>;
+  /** §5: re-read the request inbox; also what a pull-to-refresh does. */
+  refreshDirected(): Promise<void>;
+  /** §5: this phone asks one named computer for access. It is always the controller. */
+  startDirectedPairing(peerDeviceId: string): Promise<void>;
+  respondDirectedPairing(id: string, action: DirectedAction): Promise<void>;
+  /** §5: re-read this phone's own control authorization; best effort only. */
+  refreshTrust?(): Promise<void>;
+  /** §4: a strict reset; it never signs this phone in by itself. */
+  resetPassword(input: ResetPasswordInput): Promise<void>;
 };
 
 export type UseAccountOptions = {
@@ -82,7 +128,12 @@ export function useAccount(options: UseAccountOptions = {}): AccountController {
   const [settings, setSettings] = useState<MobileSettings>(defaultSettings);
   const [snapshot, setSnapshot] = useState<AccountSnapshot | null>(null);
   const [controlCode, setControlCode] = useState<ControlCodeView>({ kind: "idle" });
+  const [directed, setDirected] = useState<DirectedView>(idleDirectedView);
+  const [capabilities, setCapabilities] = useState<AccountCapabilities | null>(null);
+  const [signInEmail, setSignInEmail] = useState<string | null>(null);
+  const [storageUsable, setStorageUsable] = useState(true);
   const codesRef = useRef<ControlCodes | null>(null);
+  const directedRef = useRef<DirectedPairing | null>(null);
   const [started, setStarted] = useState(false);
   const [owner, setOwner] = useState<{ documents: DocumentSlotPort; service: DefaultAccountService } | null>(null);
   const [failure, setFailure] = useState<StartupFailure | null>(null);
@@ -92,6 +143,18 @@ export function useAccount(options: UseAccountOptions = {}): AccountController {
   const pending = useRef(false);
 
   const serviceRef = useRef<DefaultAccountService | null>(null);
+  const capabilitiesAccount = useRef<string | null>(null);
+  // `null` is a real answer (a signed-out phone still probes), so “probed”
+  // needs its own mark and a failed probe is allowed to be retried.
+  const capabilitiesProbed = useRef(false);
+  // The last answer the probe produced, so an inbox built after the probe
+  // answered still receives it (§5).
+  const capabilitiesValue = useRef<AccountCapabilities | null>(null);
+  const storageUsableRef = useRef(true);
+  // The account the local, account-scoped settings currently belong to. It is
+  // kept across a sign-out, so the same account coming back keeps its
+  // preferences and a different account drops them (§3/D11).
+  const settingsAccount = useRef<string | null>(null);
   // The service reads the switch through this closure, so a changed setting is
   // visible to `presence.set` without rebuilding the client (§4.4).
   const sharingRef = useRef(false);
@@ -101,6 +164,29 @@ export function useAccount(options: UseAccountOptions = {}): AccountController {
   const savedSettings = useRef<MobileSettings>(defaultSettings);
   const writes = useRef<Promise<unknown>>(Promise.resolve());
 
+  // Capabilities are advertised per relay and per account; a relay that does
+  // not answer leaves them unknown, which the screens read as “not supported”.
+  // A signed-out cold start probes as well (`null` is an account, not “not
+  // asked”), and a failed probe stays retryable instead of pinning “unknown”.
+  const loadCapabilities = useCallback(async (service: DefaultAccountService, accountId: string | null): Promise<void> => {
+    if (capabilitiesProbed.current && accountId === capabilitiesAccount.current) return;
+    capabilitiesProbed.current = true;
+    capabilitiesAccount.current = accountId;
+    try {
+      const next = await service.accountCapabilities();
+      if (service === serviceRef.current && accountId === capabilitiesAccount.current) {
+        capabilitiesValue.current = next;
+        setCapabilities(next);
+      }
+    } catch {
+      if (service === serviceRef.current && accountId === capabilitiesAccount.current) {
+        capabilitiesValue.current = null;
+        setCapabilities(null);
+        capabilitiesProbed.current = false;
+      }
+    }
+  }, []);
+
   // Mount: load settings, build the service, subscribe, then start it once.
   useEffect(() => {
     let disposed = false;
@@ -109,6 +195,13 @@ export function useAccount(options: UseAccountOptions = {}): AccountController {
     setFailure(null);
     setSnapshot(null);
     setOwner(null);
+    setCapabilities(null);
+    capabilitiesValue.current = null;
+    setDirected(idleDirectedView);
+    capabilitiesAccount.current = null;
+    capabilitiesProbed.current = false;
+    storageUsableRef.current = true;
+    setStorageUsable(true);
     pending.current = false;
     setBusy(false);
     setFailureKey(null);
@@ -116,9 +209,18 @@ export function useAccount(options: UseAccountOptions = {}): AccountController {
 
     async function boot(): Promise<void> {
       const store = settingsStore(documents);
-      const loaded = await store.load();
-      // Older settings can contain an enabled switch without explicit consent.
-      const stored = loaded.sharingConfirmed ? loaded : { ...loaded, sharingEnabled: false };
+      let stored = defaultSettings;
+      try {
+        const loaded = await store.load();
+        // Older settings can contain an enabled switch without explicit consent.
+        stored = loaded.sharingConfirmed ? loaded : { ...loaded, sharingEnabled: false };
+      } catch {
+        // §3/D01: the sealed slot cannot be opened at all. Local preferences stay
+        // usable in memory with a visible “not saved” notice; there is no
+        // plaintext fallback and no stored identity is erased.
+        storageUsableRef.current = false;
+        setStorageUsable(false);
+      }
       if (disposed) return;
       setSettings(stored);
       savedSettings.current = stored;
@@ -139,6 +241,12 @@ export function useAccount(options: UseAccountOptions = {}): AccountController {
       }
       if (!startup.ok) {
         setFailure(startup.reason);
+        // Without a keystore nothing can be sealed, so the settings slot is
+        // unusable as well (§3).
+        if (startup.reason === "keystore_unavailable") {
+          storageUsableRef.current = false;
+          setStorageUsable(false);
+        }
         return;
       }
 
@@ -148,6 +256,8 @@ export function useAccount(options: UseAccountOptions = {}): AccountController {
         if (disposed) return;
         setSnapshot(next);
         codesRef.current?.update(next);
+        directedRef.current?.update(next);
+        void loadCapabilities(service, next.accountId);
       });
 
       try {
@@ -166,11 +276,26 @@ export function useAccount(options: UseAccountOptions = {}): AccountController {
       }
       if (disposed) return;
       const codes = new ControlCodes(service, setControlCode);
+      const inbox = new DirectedPairing(service, setDirected, {
+        // §5: a polled grant is a hint; the phone re-reads its own trust on it.
+        // The promise is handed to the inbox, which owns the bounded retry, so
+        // a transient failure is no longer swallowed here.
+        refreshTrust: () => service.refreshControlAuthorization(),
+      });
       codesRef.current = codes;
+      directedRef.current = inbox;
+      // §5: the probe can answer before this inbox exists, and the effect
+      // below cannot reach a ref it never saw. A new inbox always starts with
+      // the capability the relay last reported, so a signed-in cold start
+      // keeps polling and an idle phone still finds a new invitation.
+      inbox.setSupported(capabilitiesValue.current?.directedPairing === true);
       codes.setActive(AppState.currentState === "active");
+      inbox.setActive(AppState.currentState === "active");
       const current = service.getSnapshot();
       setSnapshot(current);
       codes.update(current);
+      inbox.update(current);
+      void loadCapabilities(service, current.accountId);
       setOwner({ documents, service });
       setStarted(true);
     }
@@ -182,28 +307,47 @@ export function useAccount(options: UseAccountOptions = {}): AccountController {
       unsubscribe?.();
       codesRef.current?.update(null);
       codesRef.current = null;
+      directedRef.current?.dispose();
+      directedRef.current = null;
       const service = serviceRef.current;
       serviceRef.current = null;
       // Disposing drops the link and the in-memory keys; the stored session stays.
       void service?.dispose();
     };
-  }, [documents]);
+  }, [documents, loadCapabilities]);
 
   useEffect(() => {
     const subscription = AppState.addEventListener("change", (next) => {
       codesRef.current?.setActive(next === "active");
+      directedRef.current?.setActive(next === "active");
     });
     return () => subscription.remove();
   }, []);
+
+  // §5: an unknown or unsupported relay is never polled on a timer; the
+  // explicit refresh from the screen still answers.
+  useEffect(() => {
+    directedRef.current?.setSupported(capabilities?.directedPairing === true);
+  }, [capabilities]);
 
   const persistSettings = useCallback(
     (update: (current: MobileSettings) => MobileSettings): Promise<void> => {
       const write = writes.current.then(async () => {
         const service = serviceRef.current;
-        const saved = await settingsStore(documents).save(update(savedSettings.current));
+        const next = update(savedSettings.current);
+        const changed = sharingRef.current !== next.sharingEnabled;
+        if (!storageUsableRef.current) {
+          // §3/D01: secure storage is unavailable, so the change applies in
+          // memory only and the screens say “not saved”. Never a plaintext write.
+          savedSettings.current = next;
+          sharingRef.current = next.sharingEnabled;
+          setSettings(next);
+          if (changed && service === serviceRef.current) service?.refreshSharing();
+          return;
+        }
+        const saved = await settingsStore(documents).save(next);
         savedSettings.current = saved;
         if (service !== serviceRef.current) return;
-        const changed = sharingRef.current !== saved.sharingEnabled;
         sharingRef.current = saved.sharingEnabled;
         setSettings(saved);
         if (changed) service?.refreshSharing();
@@ -215,8 +359,25 @@ export function useAccount(options: UseAccountOptions = {}): AccountController {
     [documents],
   );
 
+  // §3/D11: an account change drops the previous account's followed sessions
+  // and sharing consent, so nothing of the old identity survives a sign-out or
+  // a switch. Language, appearance and notification presentation stay.
+  const accountId = snapshot?.accountId ?? null;
+  useEffect(() => {
+    const owner = settingsAccount.current;
+    // Signing out keeps the owner: the preferences stay on disk for the
+    // account they belong to, and signing back into that account is a
+    // restore, not a switch.
+    if (accountId === null || accountId === owner) return;
+    settingsAccount.current = accountId;
+    // The first account this process sees owns what startup loaded; only a
+    // different account drops the previous one's consent and followed sessions.
+    if (owner === null) return;
+    void persistSettings(clearAccountScopedSettings);
+  }, [accountId, persistSettings]);
+
   const run = useCallback(
-    async (action: () => Promise<void>): Promise<void> => {
+    async (action: () => Promise<void>, rethrow = false): Promise<void> => {
       const service = serviceRef.current;
       if (service === null || pending.current) return;
       pending.current = true;
@@ -227,6 +388,9 @@ export function useAccount(options: UseAccountOptions = {}): AccountController {
         await action();
       } catch (error) {
         if (service === serviceRef.current) setFailureKey(errorKeyOf(error));
+        // §4: the recovery sheet has to tell a verified reset from a failed
+        // one, so that caller gets the error back; the notice stays recorded.
+        if (rethrow) throw error;
       } finally {
         if (service === serviceRef.current) {
           pending.current = false;
@@ -252,18 +416,24 @@ export function useAccount(options: UseAccountOptions = {}): AccountController {
     void codesRef.current?.generate();
   }, []);
 
-  const leaveSettings = useCallback(() => codesRef.current?.leaveSettings(), []);
+  const leaveCodeSurface = useCallback(() => codesRef.current?.leaveSurface(), []);
 
   const signOut = useCallback(async (): Promise<void> => {
     await run(async () => {
       const service = serviceRef.current;
       if (service === null) return;
+      // §3/§6: the previous identity's rows, codes and requests go at once; the
+      // sealed settings document (theme, language, notification switches) stays.
       codesRef.current?.update(null);
+      directedRef.current?.update(null);
       try {
         await service.signOut();
         if (service === serviceRef.current) setNoticeKey("mobile.signedOut");
       } catch (error) {
-        if (service === serviceRef.current) codesRef.current?.update(service.getSnapshot());
+        if (service === serviceRef.current) {
+          codesRef.current?.update(service.getSnapshot());
+          directedRef.current?.update(service.getSnapshot());
+        }
         throw error;
       }
     });
@@ -288,6 +458,13 @@ export function useAccount(options: UseAccountOptions = {}): AccountController {
     [persistSettings],
   );
 
+  const setLanguage = useCallback(
+    async (language: AppLanguageSetting): Promise<void> => {
+      await persistSettings((current) => ({ ...current, language }));
+    },
+    [persistSettings],
+  );
+
   const setNotificationPreferences = useCallback(
     async (notifications: NotificationPreferences): Promise<void> => {
       await persistSettings((current) => ({ ...current, notifications }));
@@ -303,6 +480,47 @@ export function useAccount(options: UseAccountOptions = {}): AccountController {
       }));
     },
     [persistSettings],
+  );
+
+  const refreshDirected = useCallback(async (): Promise<void> => {
+    await directedRef.current?.refresh({ explicit: true });
+  }, []);
+
+  /** §5: a grant is a hint; re-read this phone's own authorization before a reconnect. */
+  const refreshTrust = useCallback(async (): Promise<void> => {
+    try {
+      await serviceRef.current?.refreshControlAuthorization();
+    } catch {
+      // Best effort: the real connection state stays visible either way.
+    }
+  }, []);
+
+  const startDirectedPairing = useCallback(async (peerDeviceId: string): Promise<void> => {
+    await directedRef.current?.start(peerDeviceId);
+  }, []);
+
+  const respondDirectedPairing = useCallback(async (id: string, action: DirectedAction): Promise<void> => {
+    await directedRef.current?.respond(id, action);
+  }, []);
+
+  const resetPassword = useCallback(
+    async (input: ResetPasswordInput): Promise<void> => {
+      await run(async () => {
+        const service = serviceRef.current;
+        if (service === null) return;
+        await service.resetPassword({
+          email: input.email.trim(),
+          resetCode: input.resetCode.trim(),
+          newPassword: input.newPassword,
+        });
+        if (service !== serviceRef.current) return;
+        // §4: a verified reset returns to sign-in with the email filled; it
+        // never claims that this phone is signed in or trusted.
+        setSignInEmail(input.email.trim());
+        setNoticeKey("mobile.recovery.done");
+      }, true);
+    },
+    [run],
   );
 
   const view = useMemo(
@@ -328,15 +546,25 @@ export function useAccount(options: UseAccountOptions = {}): AccountController {
     busy,
     failureKey,
     noticeKey,
+    signInEmail,
+    capabilities,
+    storageUsable,
     controlCode,
+    directed,
     signIn,
     generateControlCode,
-    leaveSettings,
+    leaveCodeSurface,
     signOut,
     setSharing,
     setTheme,
+    setLanguage,
     setNotificationPreferences,
     setFollowedSession,
+    refreshDirected,
+    startDirectedPairing,
+    respondDirectedPairing,
+    refreshTrust,
+    resetPassword,
   };
 }
 

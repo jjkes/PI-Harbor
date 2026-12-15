@@ -7,6 +7,7 @@ import type { RelayConfig } from "../config.js";
 import type { RelayDb } from "../db/relay-db.js";
 import type { TrustCache } from "../ledger/trust-state.js";
 import type { ControlCodeMailbox } from "../pairing/control-codes.js";
+import type { DirectedPairingMailbox } from "../pairing/directed-pairings.js";
 import type { PairingMailbox } from "../pairing/mailbox.js";
 import { authRequired, forbidden } from "./errors.js";
 import type { RouteParams } from "./router.js";
@@ -49,6 +50,11 @@ export interface RelayServices {
    */
   readonly pairings: PairingMailbox;
   readonly controlCodes: ControlCodeMailbox;
+  /**
+   * The directed pairing inbox (account and devices design 2026-12-15 §§5-6):
+   * short-lived, account-scoped, and readable only by the two devices it names.
+   */
+  readonly directedPairings: DirectedPairingMailbox;
   /**
    * The folded trust chain, per account (detailed design §2.6 step 6). Every
    * append is checked against it before it is written, and the recovery key in

@@ -2,6 +2,7 @@ import { LINK_DATA_HEADER_BYTES, LINK_NOISE_MAX_BYTES, LINK_ROUTE_CREDIT_BYTES }
 import { Type } from "typebox";
 import * as Value from "typebox/value";
 import type { LinkTimerPort, TimerHandle } from "../account/link.js";
+import { decodeUtf8 } from "../protocol/encoding.js";
 
 const TAG_BYTES = 16;
 const FRAGMENT_BYTES = LINK_NOISE_MAX_BYTES - TAG_BYTES - 1;
@@ -46,16 +47,7 @@ interface RecordChannelOptions {
 }
 
 export function decode(bytes: Uint8Array): string {
-  if (typeof TextDecoder !== "undefined") {
-    const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-    if (decoder.fatal && decoder.ignoreBOM) return decoder.decode(bytes);
-  }
-  // Hermes may lack a fatal TextDecoder. URI decoding also rejects malformed UTF-8.
-  const chunks: string[] = [];
-  for (let offset = 0; offset < bytes.length; offset += 4096) {
-    chunks.push(String.fromCharCode(...bytes.subarray(offset, offset + 4096)));
-  }
-  return decodeURIComponent(chunks.join("").replace(/[%\x80-\xff]/g, (c) => `%${c.charCodeAt(0).toString(16)}`));
+  return decodeUtf8(bytes);
 }
 
 /** One established route. The link owns the outer header, but both windows count it. */

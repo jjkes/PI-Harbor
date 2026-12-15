@@ -18,6 +18,11 @@ import {
   AccountChangePasswordRequestSchema,
   AccountCompleteGenesisRequestSchema,
   AccountControlCodeCreatedSchema,
+  AccountDirectedAuthorizeRequestSchema,
+  AccountDirectedRespondRequestSchema,
+  AccountDirectedStartRequestSchema,
+  AccountResetPasswordRequestSchema,
+  AccountRevokeControllerRequestSchema,
   AccountDismissAlertRequestSchema,
   AccountPairingAcceptRequestSchema,
   AccountPairingCancelRequestSchema,
@@ -119,6 +124,61 @@ export function registerAccountIpc({
     registrar.assertMainWindowSender(event);
     const input = parse(AccountAuthorizeControlCodeRequestSchema, raw, "authorizeControlCode");
     return runControl(() => controller.authorizeControlCode(input), logger);
+  });
+
+  // Directed pairing, strict reset, controller revocation and capabilities
+  // (design 2026-12-15 §4-§6). Every one takes the same main-window check and
+  // the same schema validation as the channels above; the answers are already
+  // narrowed by Main, so no ledger record or trust ever crosses the bridge.
+  registrar.handleWithEvent(IPC.invoke.accountListDirectedRequests, async (event) => {
+    registrar.assertMainWindowSender(event);
+    return run(() => controller.listDirectedRequests(), logger);
+  });
+
+  registrar.handleWithEvent(IPC.invoke.accountStartDirectedPairing, async (event, raw: unknown) => {
+    registrar.assertMainWindowSender(event);
+    const input = parse(AccountDirectedStartRequestSchema, raw, "startDirectedPairing");
+    // `runControl`: the answer may carry a code, and no failure may echo one.
+    return runControl(() => controller.startDirectedPairing(input), logger);
+  });
+
+  registrar.handleWithEvent(IPC.invoke.accountRespondDirectedPairing, async (event, raw: unknown) => {
+    registrar.assertMainWindowSender(event);
+    const input = parse(AccountDirectedRespondRequestSchema, raw, "respondDirectedPairing");
+    return runControl(() => controller.respondDirectedPairing(input), logger);
+  });
+
+  registrar.handleWithEvent(IPC.invoke.accountAuthorizeDirectedPairing, async (event, raw: unknown) => {
+    registrar.assertMainWindowSender(event);
+    const input = parse(AccountDirectedAuthorizeRequestSchema, raw, "authorizeDirectedPairing");
+    return runControl(async () => {
+      await controller.authorizeDirectedPairing(input);
+      return null;
+    }, logger);
+  });
+
+  registrar.handleWithEvent(IPC.invoke.accountResetPassword, async (event, raw: unknown) => {
+    registrar.assertMainWindowSender(event);
+    const input = parse(AccountResetPasswordRequestSchema, raw, "resetPassword");
+    // A reset code and a new password must never reach a log or an error.
+    return runControl(async () => {
+      await controller.resetPassword(input);
+      return null;
+    }, logger);
+  });
+
+  registrar.handleWithEvent(IPC.invoke.accountRevokeController, async (event, raw: unknown) => {
+    registrar.assertMainWindowSender(event);
+    const input = parse(AccountRevokeControllerRequestSchema, raw, "revokeController");
+    return run(async () => {
+      await controller.revokeController(input.deviceId);
+      return null;
+    }, logger);
+  });
+
+  registrar.handleWithEvent(IPC.invoke.accountCapabilities, async (event) => {
+    registrar.assertMainWindowSender(event);
+    return run(() => controller.accountCapabilities(), logger);
   });
 
   // Pairing: a code is never logged and never echoed back (§5.4). `pairingCreate`

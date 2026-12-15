@@ -645,10 +645,13 @@ export class DeviceLink {
     const signedOut = presence.signedOut ?? false;
     // Presence first, then the ledger (§3.10): the relay fans presence out to
     // the other devices, and our own view of the chain catches up behind it.
+    // The flag is always stated: the relay keeps the last reported value when
+    // a frame omits it, so a fresh sign-in must clear a previous sign-out or
+    // the relay keeps treating this device as signed out.
     this.send({
       type: "presence.set",
       sharing: presence.sharing,
-      ...(signedOut ? { signedOut: true } : {}),
+      signedOut,
     });
     void this.pull();
   }

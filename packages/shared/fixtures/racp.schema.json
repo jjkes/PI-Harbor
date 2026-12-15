@@ -303,6 +303,21 @@
           "type": "string"
         }
       },
+      "providerId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128
+      },
+      "modelId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 256
+      },
+      "thinkingLevel": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 16
+      },
       "revision": {
         "type": "integer",
         "minimum": 0
@@ -314,6 +329,112 @@
         "type": "string"
       }
     }
+  },
+  "ModelListResult": {
+    "type": "object",
+    "required": [
+      "providers"
+    ],
+    "properties": {
+      "providers": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "id",
+            "name",
+            "models"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "name": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "models": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "modelId",
+                  "thinkingLevels"
+                ],
+                "properties": {
+                  "modelId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  },
+                  "label": {
+                    "type": "string",
+                    "maxLength": 256
+                  },
+                  "reasoning": {
+                    "type": "boolean"
+                  },
+                  "defaultThinkingLevel": {
+                    "type": "string",
+                    "maxLength": 16
+                  },
+                  "thinkingLevels": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 16
+                    },
+                    "maxItems": 8
+                  },
+                  "contextWindow": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 10000000
+                  }
+                },
+                "additionalProperties": false
+              },
+              "maxItems": 200
+            }
+          },
+          "additionalProperties": false
+        },
+        "maxItems": 64
+      }
+    },
+    "additionalProperties": false
+  },
+  "SessionConfigureModelParams": {
+    "type": "object",
+    "required": [
+      "sessionId",
+      "providerId",
+      "modelId"
+    ],
+    "properties": {
+      "sessionId": {
+        "type": "string",
+        "minLength": 1
+      },
+      "providerId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128
+      },
+      "modelId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 256
+      },
+      "thinkingLevel": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 16
+      }
+    },
+    "additionalProperties": false
   },
   "Turn": {
     "type": "object",
@@ -840,6 +961,21 @@
             "items": {
               "type": "string"
             }
+          },
+          "providerId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "modelId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "thinkingLevel": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16
           },
           "revision": {
             "type": "integer",
@@ -2453,6 +2589,12 @@
           },
           "terminal": {
             "type": "boolean"
+          },
+          "relayModels": {
+            "type": "boolean"
+          },
+          "relayPermissionMode": {
+            "type": "boolean"
           }
         }
       },
@@ -2620,6 +2762,12 @@
             "type": "boolean"
           },
           "notifications": {
+            "type": "boolean"
+          },
+          "relayModels": {
+            "type": "boolean"
+          },
+          "relayPermissionMode": {
             "type": "boolean"
           },
           "bindings": {

@@ -15,8 +15,12 @@ const phone = vi.hoisted(() => ({
   focus: () => () => {},
   verify: vi.fn<() => Promise<boolean>>(),
   cancel: vi.fn(),
-  buttons: new Map<string, () => Promise<void>>(),
+  buttons: new Map<string, () => Promise<void> | void>(),
   fields: new Map<string, (text: string) => void>(),
+  pan: null as null | {
+    onMoveShouldSetPanResponder?: (event: unknown, gesture: { dx: number; dy: number }) => boolean;
+    onPanResponderRelease?: (event: unknown, gesture: { dx: number; dy: number }) => void;
+  },
 }));
 vi.mock("react", async (original) => ({
   ...(await original<typeof import("react")>()),
@@ -36,22 +40,30 @@ vi.mock("react-native-svg", () => ({
 }));
 vi.mock("react-native", () => ({
   NativeModules: { DecisionAuth: { verify: phone.verify, cancel: phone.cancel } },
-  StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
+  PanResponder: { create: (config: typeof phone.pan) => { phone.pan = config; return { panHandlers: {} }; } },
+  StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1, absoluteFill: {} },
   View: ({ children }: { children: ReactNode }) => children,
   ScrollView: ({ children }: { children: ReactNode }) => children,
+  Modal: ({ children }: { children: ReactNode }) => children,
+  Image: () => null,
   ActivityIndicator: () => null,
   Text: ({ children }: { children: ReactNode }) => <span>{children}</span>,
+  Alert: { alert: vi.fn() },
+  Linking: { openURL: vi.fn(async () => {}) },
   FlatList: ({ ListHeaderComponent, data, renderItem }: {
     ListHeaderComponent: ReactNode; data: { id: string }[]; renderItem: (row: { item: unknown }) => ReactNode;
   }) => <>{ListHeaderComponent}{data.map(item => <div key={item.id}>{renderItem({ item })}</div>)}</>,
-  Pressable(props: { accessibilityLabel: string; disabled: boolean; onPress: () => Promise<void>; children: ReactNode }) {
-    if (!props.disabled) phone.buttons.set(props.accessibilityLabel, props.onPress);
+  Pressable(props: { accessibilityLabel?: string; disabled?: boolean; onPress?: () => Promise<void> | void; children: ReactNode }) {
+    if (!props.disabled && props.accessibilityLabel && props.onPress) phone.buttons.set(props.accessibilityLabel, props.onPress);
     return props.children;
   },
   TextInput(props: { accessibilityLabel: string; editable: boolean; onChangeText: (text: string) => void }) {
     if (props.editable) phone.fields.set(props.accessibilityLabel, props.onChangeText);
     return null;
   },
+}));
+vi.mock("react-native-safe-area-context", () => ({
+  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }));
 
 const t = createTranslator("en");
@@ -75,20 +87,26 @@ afterEach(async () => {
   leave?.();
   await close?.();
   phone.states.length = 0;
+  phone.pan = null;
   phone.verify.mockReset();
   vi.useRealTimers();
 });
 
-async function open(capabilities: object = full, granted = roles) {
+async function open(
+  capabilities: object = full,
+  granted = roles,
+  options: { session?: Record<string, unknown>; replies?: Record<string, unknown> } = {},
+) {
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
   const replies: Record<string, unknown> = {
     "connection/initialize": { server: { hostId: "host" }, capabilities, principal: { roles: granted } },
-    "session/attach": { snapshot: { session: { id: "s", title: "Session", activeTurnId: "turn" },
+    "session/attach": { snapshot: { session: { id: "s", title: "Session", activeTurnId: "turn", ...(options.session ?? {}) },
       items: [], activeItems: [], pendingApprovals: [approval], pendingInputs: [input], cursor: { epoch: "e", sequence: 0 } } },
     "events/subscribe": { subscriptionId: "sub", replayComplete: true },
     "approval/respond": { approvalId: "a", status: "resolved", alreadyResolved: false },
     "input/respond": { inputId: "i", status: "resolved" },
+    ...(options.replies ?? {}),
   };
   let receive: (frame: string) => void;
   let disconnect: () => void;
@@ -134,10 +152,16 @@ async function open(capabilities: object = full, granted = roles) {
   };
 }
 
-function button(label: string) {
+function button(label: string): () => Promise<void> | void {
   const press = phone.buttons.get(label);
   if (!press) throw new Error(`Missing button: ${label}`);
   return press;
+}
+
+function buttonStarting(prefix: string): () => Promise<void> | void {
+  const label = [...phone.buttons.keys()].find((key) => key.startsWith(prefix));
+  if (!label) throw new Error(`Missing button starting with: ${prefix}`);
+  return button(label);
 }
 
 function verificationGate() {
@@ -292,4 +316,207 @@ it("keeps a failed multiline draft for explicit retry and disables send after ac
   expect(sends()[1]?.params.input).toMatchObject({ text });
   expect(f.render()).not.toContain(t("chat.relayFailed"));
   expect(phone.buttons.has(label)).toBe(false);
+});
+
+it("opens a cascading model picker: provider first, then only its models, and folds back to the menu", async () => {
+  const f = await open({ ...full, relayModels: true }, roles, {
+    session: { providerId: "p1", modelId: "m1", thinkingLevel: "off", activeTurnId: undefined },
+    replies: {
+      "model/list": { providers: [
+        { id: "p1", name: "Provider One", models: [
+          { modelId: "m1", label: "Model One", reasoning: true, defaultThinkingLevel: "low", thinkingLevels: ["off", "low", "high"] },
+          { modelId: "m2", label: "Model Two", thinkingLevels: ["off"] },
+        ] },
+        { id: "p2", name: "Provider Two", models: [
+          { modelId: "m3", label: "Model Three", thinkingLevels: ["off"] },
+        ] },
+      ] },
+      "session/configureModel": { session: {
+        id: "s", title: "Session", providerId: "p2", modelId: "m3", thinkingLevel: "off",
+      } },
+    },
+  });
+  expect(f.render()).not.toContain("Model One");
+  await button(t("mobile.chat.settingsTitle"))();
+  const menu = f.render();
+  expect(menu).toContain(t("mobile.chat.settingsTitle"));
+  expect(menu).toContain("Model One");
+  expect(menu).not.toContain("Provider One");
+  expect(menu).not.toContain("Model Two");
+  await buttonStarting(`${t("chat.model")}: `)();
+  const picker = f.render();
+  expect(picker).toContain("Provider One");
+  expect(picker).toContain("Provider Two");
+  expect(picker).toContain("Model One");
+  expect(picker).toContain("Model Two");
+  expect(picker).not.toContain("Model Three");
+  expect(picker).toContain(t("chat.reasoningLevel"));
+  await button(t("mobile.sessions.back"))();
+  const folded = f.render();
+  expect(folded).toContain(t("mobile.chat.settingsTitle"));
+  expect(folded).not.toContain("Provider Two");
+  expect(folded).not.toContain("Model Two");
+  await buttonStarting(`${t("chat.model")}: `)();
+  f.render();
+  await button("Provider Two")();
+  const providerTwo = f.render();
+  expect(providerTwo).toContain("Model Three");
+  expect(providerTwo).not.toContain("Model Two");
+  await button("Model Three")();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.calls.filter((call) => call.method === "session/configureModel")).toEqual([{
+    method: "session/configureModel",
+    params: { sessionId: "s", providerId: "p2", modelId: "m3", thinkingLevel: "off" },
+  }]);
+  expect(f.render()).toContain("Model Three");
+  await button(t("common.close"))();
+  expect(f.render()).not.toContain(t("mobile.chat.settingsTitle"));
+});
+
+it("opens the settings menu with a left swipe", async () => {
+  const f = await open(full, roles, { session: { activeTurnId: undefined } });
+  expect(f.render()).not.toContain(t("mobile.chat.settingsTitle"));
+  const pan = phone.pan;
+  expect(pan?.onMoveShouldSetPanResponder?.({}, { dx: -60, dy: 2 })).toBe(true);
+  expect(pan?.onMoveShouldSetPanResponder?.({}, { dx: 60, dy: 2 })).toBe(false);
+  pan?.onPanResponderRelease?.({}, { dx: -60, dy: 2 });
+  const body = f.render();
+  expect(body).toContain(t("mobile.chat.settingsTitle"));
+  expect(body).toContain(t("chat.model"));
+});
+
+it("keeps a running process and its thinking hidden until the process and thinking row are opened", async () => {
+  const f = await open(full, ["viewer"]);
+  f.emit("item.started", { itemType: "message", itemId: "m1", event: { type: "message_start", message: {
+    id: "m1", role: "assistant", content: "", thinking: "hidden reasoning",
+    createdAt: "2026-01-01T00:00:00Z",
+  } } });
+  await vi.advanceTimersByTimeAsync(50);
+  const body = f.render();
+  expect(body).not.toContain(t("chat.thinking"));
+  expect(body).not.toContain("hidden reasoning");
+  expect(phone.buttons.has(t("chat.thinkingShow"))).toBe(false);
+  await buttonStarting(t("chat.processRunning"))();
+  const opened = f.render();
+  expect(opened).toContain(t("chat.thinking"));
+  expect(opened).not.toContain("hidden reasoning");
+  expect(phone.buttons.has(t("chat.thinkingShow"))).toBe(true);
+  await button(t("chat.thinkingShow"))();
+  expect(f.render()).toContain("hidden reasoning");
+});
+
+it("keeps tool calls inside a collapsible tool group and expands arguments and diff", async () => {
+  const f = await open(full, ["viewer"]);
+  f.emit("item.started", { itemType: "tool", itemId: "t1", event: { type: "tool_start", toolCallId: "t1", toolName: "Edit",
+    args: { path: "src/a.ts", oldText: "a", newText: "b" } } });
+  await vi.advanceTimersByTimeAsync(50);
+  const body = f.render();
+  expect(body).not.toContain(t("chat.toolEditing"));
+  expect(body).not.toContain("src/a.ts");
+  await buttonStarting(t("chat.processRunning"))();
+  const processOpen = f.render();
+  expect(processOpen).not.toContain(t("chat.toolEditing"));
+  const toolsLabel = t("chat.processTools", { count: 1 });
+  expect(phone.buttons.has(toolsLabel)).toBe(true);
+  await button(toolsLabel)();
+  const toolsOpen = f.render();
+  expect(toolsOpen).toContain(t("chat.toolEditing"));
+  expect(toolsOpen).toContain("src/a.ts");
+  expect(toolsOpen).not.toContain(t("chat.toolInput"));
+  await button(`${t("chat.toolEditing")} src/a.ts`)();
+  const expanded = f.render();
+  expect(expanded).toContain(t("chat.toolInput"));
+  expect(expanded).toContain("oldText");
+  expect(expanded).toContain("-a");
+  expect(expanded).toContain("+b");
+});
+
+it("offers thinking levels in the model panel and changes only the thinking level", async () => {
+  const f = await open({ ...full, relayModels: true }, roles, {
+    session: { providerId: "p1", modelId: "m1", thinkingLevel: "low", activeTurnId: undefined },
+    replies: {
+      "model/list": { providers: [{ id: "p1", name: "Provider One", models: [
+        { modelId: "m1", label: "Model One", reasoning: true, defaultThinkingLevel: "low", thinkingLevels: ["off", "low", "high"], contextWindow: 200_000 },
+      ] }] },
+      "session/configureModel": { session: { id: "s", title: "Session", providerId: "p1", modelId: "m1", thinkingLevel: "high" } },
+    },
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  await button(t("mobile.chat.settingsTitle"))();
+  expect(f.render()).not.toContain(t("chat.reasoningLevel"));
+  await buttonStarting(`${t("chat.model")}: `)();
+  expect(f.render()).toContain(t("chat.reasoningLevel"));
+  await button(`${t("chat.reasoningLevel")}: ${t("mobile.chat.thinkingHigh")}`)();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.calls.filter((call) => call.method === "session/configureModel")).toEqual([{
+    method: "session/configureModel",
+    params: { sessionId: "s", providerId: "p1", modelId: "m1", thinkingLevel: "high" },
+  }]);
+});
+
+it("offers only ceiling-allowed permission modes and changes the session while a turn is active", async () => {
+  const caps = { ...full, relayPermissionMode: true };
+  const f = await open(caps, roles, {
+    session: { permissionMode: "ask", activeTurnId: "turn" },
+    replies: {
+      "connection/initialize": {
+        server: { hostId: "host" }, capabilities: caps, principal: { roles },
+        policy: { remoteMaxPermissionMode: "accept-edits", applyCeilingToPairedDevices: false, approvalLifetimeMs: 120_000 },
+      },
+      "session/configurePermission": { session: { id: "s", title: "Session", permissionMode: "accept-edits" } },
+    },
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.render()).not.toContain(t("mobile.sessions.permissionAsk"));
+  await button(t("mobile.chat.settingsTitle"))();
+  expect(f.render()).toContain(t("chat.permissionMode"));
+  expect(f.render()).toContain(t("mobile.sessions.permissionAsk"));
+  expect(phone.buttons.has(t("mobile.sessions.permissionAuto"))).toBe(false);
+  await button(t("mobile.sessions.permissionAcceptEdits"))();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.calls.filter((call) => call.method === "session/configurePermission")).toEqual([{
+    method: "session/configurePermission",
+    params: { sessionId: "s", permissionMode: "accept-edits" },
+  }]);
+  expect(f.render()).toContain(t("mobile.chat.permissionCeiling", { mode: t("mobile.sessions.permissionAcceptEdits") }));
+});
+
+it("puts stop in the send slot while a turn is running and the draft is empty", async () => {
+  const caps = { ...full, relayStop: true, turnQueue: true };
+  const f = await open(caps, ["controller"]);
+  expect(phone.buttons.has(t("chat.stopGenerating"))).toBe(true);
+  await button(t("chat.stopGenerating"))();
+  expect(f.calls.find((call) => call.method === "turn/stop")?.params).toMatchObject({ sessionId: "s", turnId: "turn" });
+  phone.fields.get(t("mobile.message"))?.("follow up");
+  f.render();
+  expect(phone.buttons.has(t("chat.stopGenerating"))).toBe(false);
+  expect(phone.buttons.has(t("chat.relayQueue"))).toBe(true);
+});
+
+it("shows context usage as a ring without visible text and opens the breakdown", async () => {
+  const f = await open({ ...full, relayModels: true }, roles, {
+    session: { activeTurnId: undefined, permissionMode: "ask" },
+    replies: {
+      "session/attach": { snapshot: {
+        session: { id: "s", title: "Session", activeTurnId: undefined, permissionMode: "ask" },
+        items: [{ id: "a1", itemType: "message", status: "completed", turnId: "t", createdAt: "2026-01-01T00:00:00Z", content: {
+          id: "a1", role: "assistant", content: "Done", createdAt: "2026-01-01T00:00:00Z", providerId: "p1", modelId: "m1",
+          usage: { inputTokens: 7_000, outputTokens: 2_000, cacheReadTokens: 1_000, totalTokens: 10_000 },
+        } }],
+        activeItems: [], pendingApprovals: [], pendingInputs: [], cursor: { epoch: "e", sequence: 0 },
+      } },
+      "model/list": { providers: [{ id: "p1", name: "Provider One", models: [
+        { modelId: "m1", label: "Model One", thinkingLevels: ["off"], contextWindow: 10_000 },
+      ] }] },
+    },
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  const ringLabel = `${t("chat.usageContextLabel")} 100%`;
+  expect(f.render()).not.toContain(t("chat.usageContextLabel"));
+  expect(phone.buttons.has(ringLabel)).toBe(true);
+  await button(ringLabel)();
+  const sheet = f.render();
+  expect(sheet).toContain(t("chat.usageProviderUsage"));
+  expect(sheet).toContain(t("chat.usageContextTokens", { used: "10k", window: "10k" }));
+  expect(sheet).toContain(t("chat.usageInput"));
 });

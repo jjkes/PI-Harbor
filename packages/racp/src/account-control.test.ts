@@ -16,6 +16,7 @@ async function connect(options: {
   authorizeDecisions?: (subject: string) => boolean;
   now?: () => number;
   offer?: RacpInitializeParams["capabilities"];
+  policy?: Partial<import("@pi-harbor/shared").RacpPolicy>;
 } = {}) {
   const runtime = new FakeRuntime();
   const sessions = new Map(["s1", "s2", "native-pi:x", "remote:x"].map(id => [id, summary(id)]));
@@ -35,6 +36,7 @@ async function connect(options: {
     agentHost, operations, hostId: "desktop", serverVersion: "1", log: () => undefined,
     authorizeRelayControl: options.authorize,
     authorizeRelayDecisions: options.authorizeDecisions, now: options.now,
+    policy: options.policy,
   });
   const link = new MemoryLink();
   const connection = server.accept({
@@ -132,7 +134,8 @@ describe("account-device control", () => {
         { input: { text: "x", voiceOrigin: {} } }, { context: { ...start.context, principal: "owner" } },
       ]) await expect(client.request("turn/start", { ...start, ...extra })).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
       const allowed = new Set(["connection/initialize", "connection/ping", "session/list", "session/attach", "session/findMessage",
-        "events/subscribe", "events/ack", "events/unsubscribe", "turn/start", "turn/stop", "turn/prioritize", "queue/resume"]);
+        "events/subscribe", "events/ack", "events/unsubscribe", "turn/start", "turn/stop", "turn/prioritize", "queue/resume",
+        "model/list", "session/configureModel", "session/configurePermission"]);
       for (const method of Object.keys(RACP_OPERATIONS)) {
         if (!allowed.has(method)) await expect(client.request(method, {}), method).rejects.toMatchObject(forbidden);
       }
@@ -356,5 +359,133 @@ describe("account-device reconnect idempotency (T-HP-18)", () => {
         .rejects.toMatchObject({ code: "IDEMPOTENCY_CONFLICT" });
       expect(runtime.prompts).toHaveLength(1);
     } finally { await second.client.close(); await first.client.close(); }
+  });
+});
+
+describe("account-device model selection", () => {
+  it("negotiates relayModels only with control consent and returns a display-safe catalog", async () => {
+    const { client, offer } = await connect(control);
+    try {
+      expect(offer).toMatchObject({ relayModels: true });
+      expect(client.initialized?.capabilities).toMatchObject({ relayModels: true });
+      const catalog = await client.request<{ providers: unknown[] }>("model/list", {});
+      expect(catalog.providers).toHaveLength(1);
+      expect(catalog.providers[0]).toMatchObject({ id: "p1", name: "Provider One" });
+      expect((catalog.providers[0] as { models: unknown[] }).models[0]).toEqual({
+        modelId: "m1", label: "Model One", reasoning: true, defaultThinkingLevel: "medium",
+        thinkingLevels: ["off", "low", "medium", "high"],
+      });
+      expect(JSON.stringify(catalog)).not.toMatch(/apiKey|baseUrl|headers|secret|token/i);
+    } finally { await client.close(); }
+    const withoutOffer = await connect({ ...control, offer: { relayText: true, relayStop: true } });
+    try {
+      expect(withoutOffer.client.initialized?.capabilities.relayModels).toBe(false);
+      await expect(withoutOffer.client.request("model/list", {})).rejects.toMatchObject(forbidden);
+      await expect(withoutOffer.client.request("session/configureModel", {
+        sessionId: "s1", providerId: "p1", modelId: "m1",
+      })).rejects.toMatchObject(forbidden);
+    } finally { await withoutOffer.client.close(); }
+    const withoutConsent = await connect({ relayControl: true, authorize: () => false });
+    try {
+      expect(withoutConsent.offer.relayModels).toBe(true);
+      expect(withoutConsent.client.initialized?.capabilities.relayModels).toBe(false);
+      await expect(withoutConsent.client.request("model/list", {})).rejects.toMatchObject(forbidden);
+    } finally { await withoutConsent.client.close(); }
+  });
+
+  it("changes only the model and thinking level of a visible session", async () => {
+    const { client, operations } = await connect(control);
+    try {
+      const changed = await client.request<{ session: Record<string, unknown> }>("session/configureModel", {
+        sessionId: "s1", providerId: "p1", modelId: "m1", thinkingLevel: "high",
+      });
+      expect(changed.session).toMatchObject({ id: "s1", providerId: "p1", modelId: "m1", thinkingLevel: "high" });
+      expect((await operations.sessions.list()).find((session) => session.id === "s1"))
+        .toMatchObject({ providerId: "p1", modelId: "m1", thinkingLevel: "high" });
+      for (const params of [
+        { sessionId: "s1", providerId: "p1", modelId: "missing" },
+        { sessionId: "s1", providerId: "missing", modelId: "m1" },
+        { sessionId: "s1", providerId: "p1", modelId: "m2", thinkingLevel: "high" },
+        { sessionId: "s1", providerId: "p1", modelId: "m1", thinkingLevel: "bogus" },
+        { sessionId: "s1", providerId: "p1", modelId: "m1", mode: "plan" },
+        { sessionId: "s1", providerId: "p1", modelId: "m1", permissionMode: "auto" },
+        {},
+      ]) await expect(client.request("session/configureModel", params)).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+      for (const sessionId of ["native-pi:x", "remote:x"]) {
+        await expect(client.request("session/configureModel", { sessionId, providerId: "p1", modelId: "m1" }))
+          .rejects.toMatchObject(forbidden);
+      }
+      await expect(client.request("model/list", { extra: true })).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+    } finally { await client.close(); }
+  });
+
+  it("fails closed when consent is withdrawn while the connection stays open", async () => {
+    let granted = true;
+    const { client } = await connect({ ...control, authorize: () => granted });
+    try {
+      await expect(client.request("model/list", {})).resolves.toBeDefined();
+      granted = false;
+      await expect(client.request("model/list", {})).rejects.toMatchObject(forbidden);
+      await expect(client.request("session/configureModel", { sessionId: "s1", providerId: "p1", modelId: "m1" }))
+        .rejects.toMatchObject(forbidden);
+    } finally { await client.close(); }
+  });
+});
+
+describe("account-device permission selection", () => {
+  it("negotiates relayPermissionMode only with control consent and enforces the Host ceiling", async () => {
+    const policy = { remoteMaxPermissionMode: "accept-edits" as const };
+    const { client, offer } = await connect({ ...control, policy });
+    try {
+      expect(offer).toMatchObject({ relayPermissionMode: true });
+      expect(client.initialized?.capabilities).toMatchObject({ relayPermissionMode: true });
+      const changed = await client.request<{ session: Record<string, unknown> }>("session/configurePermission", {
+        sessionId: "s1", permissionMode: "accept-edits",
+      });
+      expect(changed.session.permissionMode).toBe("accept-edits");
+      await expect(client.request("session/configurePermission", {
+        sessionId: "s1", permissionMode: "auto",
+      })).rejects.toMatchObject({ code: "FORBIDDEN" });
+      for (const params of [
+        { sessionId: "s1", permissionMode: "ask", mode: "plan" },
+        { sessionId: "s1", permissionMode: "ask", modelId: "m1" },
+        { sessionId: "s1", permissionMode: "bogus" },
+        {},
+      ]) await expect(client.request("session/configurePermission", params)).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+      for (const sessionId of ["native-pi:x", "remote:x"]) {
+        await expect(client.request("session/configurePermission", { sessionId, permissionMode: "ask" }))
+          .rejects.toMatchObject(forbidden);
+      }
+    } finally { await client.close(); }
+    const withoutOffer = await connect({ ...control, offer: { relayText: true, relayStop: true }, policy });
+    try {
+      expect(withoutOffer.client.initialized?.capabilities.relayPermissionMode).toBe(false);
+      await expect(withoutOffer.client.request("session/configurePermission", {
+        sessionId: "s1", permissionMode: "ask",
+      })).rejects.toMatchObject(forbidden);
+    } finally { await withoutOffer.client.close(); }
+    const withoutConsent = await connect({ relayControl: true, authorize: () => false, policy });
+    try {
+      expect(withoutConsent.offer.relayPermissionMode).toBe(true);
+      expect(withoutConsent.client.initialized?.capabilities.relayPermissionMode).toBe(false);
+      await expect(withoutConsent.client.request("session/configurePermission", {
+        sessionId: "s1", permissionMode: "ask",
+      })).rejects.toMatchObject(forbidden);
+    } finally { await withoutConsent.client.close(); }
+  });
+
+  it("fails closed when control consent is withdrawn while the connection stays open", async () => {
+    let granted = true;
+    const { client } = await connect({
+      relayControl: true, authorize: (subject) => granted && subject === "relay:account:phone",
+      policy: { remoteMaxPermissionMode: "auto" },
+    });
+    try {
+      await expect(client.request("session/configurePermission", { sessionId: "s1", permissionMode: "ask" }))
+        .resolves.toBeDefined();
+      granted = false;
+      await expect(client.request("session/configurePermission", { sessionId: "s1", permissionMode: "ask" }))
+        .rejects.toMatchObject(forbidden);
+    } finally { await client.close(); }
   });
 });

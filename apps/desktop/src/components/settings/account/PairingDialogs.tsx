@@ -11,7 +11,7 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import type { AccountState } from "@pi-harbor/shared";
 import { Badge, Button, Checkbox, Input } from "../../ui";
-import { SettingsCard, SettingsRow } from "../../../features/settings/primitives";
+import { SettingsRow } from "../../../features/settings/primitives";
 import {
   formatPairingCode,
   isCompletePairingCode,
@@ -102,7 +102,7 @@ export function PairingSection({ state }: { state: AccountState }) {
   const code = shownCode !== null && outgoing?.pairingId === shownCode.pairingId ? shownCode.code : null;
 
   return (
-    <SettingsCard title={t("settings.account.pairing.title")} description={t("settings.account.pairing.description")}>
+    <>
       {canJoin ? (
         <form className="settings-row" onSubmit={(event) => void join(event)}>
           <div className="settings-row-copy space-y-1.5">
@@ -143,7 +143,7 @@ export function PairingSection({ state }: { state: AccountState }) {
       {canCreate ? (
         <SettingsRow
           title={t("settings.account.pairing.addDevice")}
-          detail={t("settings.account.pairing.addDeviceHint")}
+          description={t("settings.account.pairing.addDeviceHint")}
         >
           <Button
             type="button"
@@ -246,7 +246,7 @@ export function PairingSection({ state }: { state: AccountState }) {
           onClose={() => setAcceptOpen(false)}
         />
       ) : null}
-    </SettingsCard>
+    </>
   );
 }
 

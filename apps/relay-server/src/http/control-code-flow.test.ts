@@ -7,12 +7,17 @@ import { startTestRelay, TEST_PASSWORD, type TestRelay } from "./test-harness.js
 
 const now = () => Date.parse("2026-01-01T00:00:00.000Z");
 
-async function device(relay: TestRelay, hostId: string | null, store = memoryAccountStore()) {
+async function device(
+  relay: TestRelay,
+  hostId: string | null,
+  store = memoryAccountStore(),
+  clock: () => number = now,
+) {
   return new DefaultAccountService({
     relayOrigin: relay.origin,
     // Sign the configured origin, but send every request to the isolated listener.
     fetch: (input, init) => fetch(`${relay.url}${input.slice(relay.origin.length)}`, init),
-    now,
+    now: clock,
     store,
     protector: await fileSecretProtector(join(relay.dataDir, `${hostId ?? "phone"}.key`)),
     crypto: nodeCrypto,
@@ -84,4 +89,38 @@ it("grants phone control only on the redeeming desktop until the phone is remove
   await desktop.removeDevice(deviceId);
   expect(desktop.getSnapshot().trust?.devices.has(deviceId)).toBe(false);
   expect(desktop.canControlThisHost(deviceId)).toBe(false);
+}, 60_000);
+
+it("keeps a paired phone able to create control codes when its clock differs from the relay's", async ({ onTestFinished }) => {
+  const relay = await startTestRelay();
+  onTestFinished(() => relay.close());
+  relay.setNow(now());
+  const credentials = { email: "skew@example.com", password: TEST_PASSWORD };
+  const { code: setupCode } = createAccount({ db: relay.db, now }, credentials.email);
+  if (!setupCode) throw new Error("Expected an activation code");
+
+  const desktop = await device(relay, "host_primary");
+  onTestFinished(() => desktop.dispose());
+  await desktop.signIn({ ...credentials, setupCode });
+  expect(desktop.getSnapshot().state).toBe("genesisPending");
+  desktop.recovery.create();
+  await desktop.completeGenesis({ includeRecovery: true });
+  expect(desktop.getSnapshot().state).toBe("trusted");
+
+  // The phone's own clock runs a minute ahead of the relay: its identity's
+  // createdAt differs from the relay row time that admission copies into the
+  // ledger descriptor. After admission the phone must still be able to create
+  // a control code against its own descriptor.
+  const phone = await device(relay, null, memoryAccountStore(), () => now() + 60_000);
+  onTestFinished(() => phone.dispose());
+  await phone.signIn(credentials);
+  expect(phone.getSnapshot().state).toBe("pendingPairing");
+
+  const first = await phone.createControlCode();
+  await desktop.authorizeControlCode(first.code);
+  await phone.refreshControlAuthorization();
+  expect(phone.getSnapshot().state).toBe("trusted");
+
+  const second = await phone.createControlCode();
+  expect(second.code).toMatch(/^\d{6}$/);
 }, 60_000);

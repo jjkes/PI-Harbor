@@ -580,6 +580,33 @@ not the runtime request ID.
 Keep local resolution and account responses on the same pending item.
 Do not dispatch a duplicate, retarget a stale reply or replay it on reconnect.
 
+#### Account-relay pairing and password reset (Desktop account boundary)
+
+The Desktop account boundary exposes a fixed set of typed actions. The
+renderer never performs ledger reads, key comparison, code consumption or
+grant persistence; Main keeps them behind the existing account boundary and
+returns sanitized results. The method names below are the agreed contract
+surface; the renderer and Main wiring belongs to a separate workstream and is
+not evidence of shipped behavior in this document. This section defines no
+transport route or wire path.
+
+| Method | Requirement |
+| --- | --- |
+| `accountCapabilities` | Report whether the current relay, account and peer advertise directed pairing and strict password reset, independently. A missing or false capability disables that action; it never falls back to an unbound code or to a claimed successful reset. |
+| `listDirectedRequests` | Return only requests in which the current device is a participant, for the current relay, account, ledger genesis and device identity. Rows carry no digits and expose only safe summaries. |
+| `startDirectedPairing` | Start one request for one directed pair, with one live code per controller. Concurrent starts for the same pair return the same request; a different Host requires canceling the previous attempt first. It MUST NOT start implicitly from sign-in, page open, search or refresh. |
+| `respondDirectedPairing` | Let the invited or requesting participant accept, decline or cancel. Declined, canceled and expired are terminal before redemption; explicit cancellation invalidates an unconsumed directed code. |
+| `authorizeDirectedPairing` | Host only: take the peer's six-digit code plus local confirmation, revalidate the ledger, the selected identity and the local Host, then commit admission without vault access and the local one-way grant. A code for another pair or controller, a stale session, a replay, a self target or a wrong-account target MUST fail without membership or grant. |
+| `revokeController` | Remove one controller's local grant. It is distinct from removing that device from the account and from turning sharing off; it closes affected routes and a later refresh cannot restore them. |
+| `resetPassword` | Strict reset: require a valid, unexpired `reset` code plus the existing device proof, consume the code once with the password change, and revoke other device sessions. Login success alone is never proof of reset. Without strict-reset support, keep existing setup behavior and surface administrator or upgrade guidance. |
+
+Scope every action to the current relay, account, ledger genesis, device
+identity and request; a late result after a switch MUST be ignored. Secrets
+MUST NOT be logged, persisted in drafts, or carried in notifications or
+navigation parameters. A relay result is a hint, not a credential: a
+successful pairing never enables approvals, sends a message, opens a session
+or changes sharing policy.
+
 ### 5.5 getStatus
 
 ```ts

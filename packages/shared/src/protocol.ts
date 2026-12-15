@@ -549,6 +549,15 @@ export const IPC = {
     accountSetVaultSync: "pi-harbor/account/setVaultSync",
     accountResolveVaultRollback: "pi-harbor/account/resolveVaultRollback",
     accountDismissAlert: "pi-harbor/account/dismissAlert",
+    // Directed pairing, strict reset, controller revocation and the
+    // capability advertisement that gates them (design 2026-12-15 §4-§6).
+    accountListDirectedRequests: "pi-harbor/account/listDirectedRequests",
+    accountStartDirectedPairing: "pi-harbor/account/startDirectedPairing",
+    accountRespondDirectedPairing: "pi-harbor/account/respondDirectedPairing",
+    accountAuthorizeDirectedPairing: "pi-harbor/account/authorizeDirectedPairing",
+    accountResetPassword: "pi-harbor/account/resetPassword",
+    accountRevokeController: "pi-harbor/account/revokeController",
+    accountCapabilities: "pi-harbor/account/capabilities",
   },
   event: {
     /** The whole desensitised account state after any account mutation. */

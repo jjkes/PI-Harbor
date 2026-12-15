@@ -174,6 +174,43 @@ describe("GET /v1/link", () => {
     }
   });
 
+  it("forwards route.credit to the peer", async () => {
+    const relay = await startTestRelay({ openSignup: true });
+    try {
+      const first = createTestDevice();
+      const { credentials, tokens } = await registerAccount(relay, first);
+      await openChain(relay, first, tokens);
+      const other = await secondDevice(relay, credentials);
+
+      const alpha = await connect(relay, first, tokens);
+      const beta = await connect(relay, other.device, other.tokens);
+      await share(alpha, beta, first.deviceId, other.device.deviceId);
+
+      const id = routeId();
+      alpha.send({ type: "route.open", routeId: id, to: other.device.deviceId, hs1: randomBytes(64).toString("base64url") });
+      const incoming = await beta.nextFrame("route.incoming");
+      expect(incoming.type).toBe("route.incoming");
+      beta.send({ type: "route.accept", routeId: id, hs2: randomBytes(64).toString("base64url") });
+      await alpha.nextFrame("route.accept");
+
+      const wireBytes = 64 + 18;
+      alpha.sendData(id, randomBytes(64));
+      await beta.next((event) => event.binary);
+      beta.send({ type: "route.credit", routeId: id, bytes: wireBytes });
+      const credit = await alpha.nextFrame("route.credit");
+      expect(credit.type).toBe("route.credit");
+      if (credit.type === "route.credit") {
+        expect(credit.routeId).toBe(id);
+        expect(credit.bytes).toBe(wireBytes);
+      }
+
+      alpha.close();
+      beta.close();
+    } finally {
+      await relay.close();
+    }
+  });
+
   it("rejects a route to a device that is not connected", async () => {
     const relay = await startTestRelay({ openSignup: true });
     try {

@@ -12,7 +12,7 @@ import {
 import Type from "typebox";
 import * as Value from "typebox/value";
 import type { CryptoProvider } from "../protocol/crypto.js";
-import { decodeBase64Url, encodeBase64Url } from "../protocol/encoding.js";
+import { decodeBase64Url, decodeUtf8, encodeBase64Url } from "../protocol/encoding.js";
 import { RelayError } from "./errors.js";
 
 type Static<T extends Type.TSchema> = Type.Static<T>;
@@ -358,9 +358,14 @@ export async function openTokens(protector: SecretProtector, blob: ProtectedBlob
   if (nonce === null || body === null) return null;
   const opened = await protector.unprotect(TOKEN_BLOB_NAME, concat(nonce, body));
   if (opened === null) return null;
-  // Built on demand: Hermes has no `TextDecoder` and this module is also imported
-  // on the phone, where the token cache never runs.
-  const parsed: unknown = JSON.parse(new TextDecoder().decode(opened));
+  // Hermes has no `TextDecoder`: decode with the shared helper and treat an
+  // unreadable blob like one sealed with another key.
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(decodeUtf8(opened));
+  } catch {
+    return null;
+  }
   return Value.Check(StoredTokensSchema, parsed) ? parsed : null;
 }
 

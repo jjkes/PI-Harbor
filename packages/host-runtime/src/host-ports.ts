@@ -9,6 +9,7 @@ import type {
   SessionSummary,
 } from "@pi-harbor/agent-host";
 import { RacpError } from "@pi-harbor/agent-host";
+import { isSessionThinkingLevel } from "@pi-harbor/shared";
 import type { RacpItemSummary, RacpPermissionMode, RacpTurnOrigin, UiMessage, VoiceOrigin } from "@pi-harbor/shared";
 
 /** Rust host-core over stdio JSON-RPC, as the ports below need it. */
@@ -23,6 +24,9 @@ export type HostSessionRecord = {
   projectPath?: string;
   mode?: string;
   permissionMode?: string;
+  providerId?: string;
+  modelId?: string;
+  thinkingLevel?: string;
   planningState?: string;
   createdAt?: string;
   updatedAt?: string;
@@ -59,6 +63,9 @@ export function toSessionSummary(record: HostSessionRecord): SessionSummary {
     ...(record.projectPath ? { workspaceLabel: basename(record.projectPath) } : {}),
     mode,
     permissionMode,
+    ...(typeof record.providerId === "string" && record.providerId ? { providerId: record.providerId } : {}),
+    ...(typeof record.modelId === "string" && record.modelId ? { modelId: record.modelId } : {}),
+    ...(isSessionThinkingLevel(record.thinkingLevel) ? { thinkingLevel: record.thinkingLevel } : {}),
     planningState,
     createdAt: record.createdAt ?? new Date(0).toISOString(),
     updatedAt: record.updatedAt ?? record.createdAt ?? new Date(0).toISOString(),

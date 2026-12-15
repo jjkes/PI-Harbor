@@ -8,6 +8,7 @@ import { AUDIT_SWEEP_INTERVAL_MS, sweepAuditRetention } from "../audit/events.js
 import { createRelayLogger, type RelayLogger } from "../audit/log.js";
 import { type LinkHub, createLinkHub } from "../link/hub.js";
 import { createControlCodeMailbox } from "../pairing/control-codes.js";
+import { createDirectedPairingMailbox } from "../pairing/directed-pairings.js";
 import { createPairingMailbox } from "../pairing/mailbox.js";
 import { createChallengeStore } from "../auth/challenge.js";
 import { createRateLimiter } from "../auth/limiter.js";
@@ -21,6 +22,7 @@ import { AUTH_ROUTES } from "./routes-auth.js";
 import { DEVICE_ROUTES } from "./routes-devices.js";
 import { LEDGER_ROUTES } from "./routes-ledger.js";
 import { CONTROL_CODE_ROUTES } from "./routes-control-codes.js";
+import { DIRECTED_PAIRING_ROUTES } from "./routes-directed-pairings.js";
 import { PAIRING_ROUTES } from "./routes-pairing.js";
 import { VAULT_ROUTES, sweepIsolatedVaults } from "../vault/routes.js";
 
@@ -31,6 +33,7 @@ export const RELAY_ROUTES: readonly RouteDefinition<RelayHandler>[] = [
   ...LEDGER_ROUTES,
   ...PAIRING_ROUTES,
   ...CONTROL_CODE_ROUTES,
+  ...DIRECTED_PAIRING_ROUTES,
   ...VAULT_ROUTES,
 ];
 
@@ -124,6 +127,7 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
       notify: (accountId, deviceId, frame) => link.notifyDevice(accountId, deviceId, frame),
     }),
     controlCodes: createControlCodeMailbox(options.db, trust, now),
+    directedPairings: createDirectedPairingMailbox(options.db, trust, now),
     trust,
     vaultWrites: new Map<string, number[]>(),
   };
@@ -214,6 +218,7 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
   const pairingSweep = setInterval(() => {
     try {
       services.controlCodes.sweep();
+      services.directedPairings.sweep();
       services.pairings.sweep();
     } catch (error) {
       process.emitWarning(`the pairing mailbox sweep failed: ${String(error)}`);

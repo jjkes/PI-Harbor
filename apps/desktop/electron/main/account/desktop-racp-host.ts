@@ -16,6 +16,8 @@ function viewerOperations(bridge: AgentHostBridge): RacpHostOperations {
       },
       create: unavailable,
       configure: unavailable,
+      configureModel: (sessionId, input) => bridge.sessions.configureModel(sessionId, input),
+      configurePermission: (sessionId, input) => bridge.sessions.configurePermission(sessionId, input),
       fork: unavailable,
       rename: unavailable,
       deriveTitle: unavailable,
@@ -24,6 +26,7 @@ function viewerOperations(bridge: AgentHostBridge): RacpHostOperations {
     },
     projects: { list: unavailable, register: unavailable, browse: unavailable },
     workspace: { list: unavailable, read: unavailable, diff: unavailable },
+    models: { list: () => bridge.listModels() },
   };
 }
 

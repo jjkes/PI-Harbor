@@ -1,6 +1,9 @@
 import type { AgentHost, Principal } from "@pi-harbor/agent-host";
 import { RacpError } from "@pi-harbor/shared";
 import {
+  isSessionThinkingLevel,
+  RacpSessionConfigureModelParamsSchema,
+  RacpSessionConfigurePermissionParamsSchema,
   RACP_ACTIVE_TURN_STATUSES,
   RACP_CLOSE_REVOKED,
   RACP_EVENT_KINDS,
@@ -542,6 +545,58 @@ export function createOperations(): Map<RacpOperation, OperationHandler> {
   });
   handlers.set("session/archive", unavailable("session archival"));
 
+  handlers.set("model/list", async (context, params) => {
+    if (!context.operations.models || context.capabilities.relayModels !== true) {
+      throw new RacpError("CAPABILITY_UNAVAILABLE", "model configuration is not offered by this Host");
+    }
+    check(Type.Object({}, { additionalProperties: false }), params);
+    if (context.connection.auth.kind === "account-device") context.requireRelayControl();
+    return context.operations.models.list();
+  });
+  handlers.set("session/configureModel", async (context, params) => {
+    const configureModel = context.operations.sessions.configureModel;
+    if (!context.operations.models || !configureModel || context.capabilities.relayModels !== true) {
+      throw new RacpError("CAPABILITY_UNAVAILABLE", "model configuration is not offered by this Host");
+    }
+    const { sessionId, providerId, modelId, thinkingLevel } = check(RacpSessionConfigureModelParamsSchema, params);
+    if (thinkingLevel !== undefined && !isSessionThinkingLevel(thinkingLevel)) {
+      throw new RacpError("INVALID_ARGUMENT", "thinkingLevel is not a session thinking level");
+    }
+    if (context.connection.auth.kind === "account-device") {
+      await requireVisibleAccountSession(context, sessionId);
+      context.requireRelayControl();
+    }
+    const catalog = await context.operations.models.list();
+    const option = catalog.providers
+      .find((provider) => provider.id === providerId)?.models
+      .find((model) => model.modelId === modelId);
+    if (!option) throw new RacpError("INVALID_ARGUMENT", "model is not configured on this Host");
+    if (thinkingLevel !== undefined && thinkingLevel !== "omit" && !option.thinkingLevels.includes(thinkingLevel)) {
+      throw new RacpError("INVALID_ARGUMENT", "thinkingLevel is not enabled for this model");
+    }
+    const summary = await configureModel.call(context.operations.sessions, sessionId, {
+      providerId,
+      modelId,
+      ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
+    });
+    context.agentHost.publishSessionChange("session.changed", summary);
+    return { session: context.agentHost.describeSession(summary) };
+  });
+  handlers.set("session/configurePermission", async (context, params) => {
+    const configurePermission = context.operations.sessions.configurePermission;
+    if (!configurePermission || context.capabilities.relayPermissionMode !== true) {
+      throw new RacpError("CAPABILITY_UNAVAILABLE", "permission selection is not offered by this Host");
+    }
+    const { sessionId, permissionMode } = check(RacpSessionConfigurePermissionParamsSchema, params);
+    if (context.connection.auth.kind === "account-device") {
+      await requireVisibleAccountSession(context, sessionId);
+      context.requireRelayControl();
+    }
+    assertModeWithinCeiling(context.principal, permissionMode, context.policy);
+    const summary = await configurePermission.call(context.operations.sessions, sessionId, { permissionMode });
+    context.agentHost.publishSessionChange("session.changed", summary);
+    return { session: context.agentHost.describeSession(summary) };
+  });
   handlers.set("session/configure", async (context, params) => {
     const { sessionId, ...input } = check(SessionConfigureParams, params);
     assertModeWithinCeiling(context.principal, input.permissionMode, context.policy);

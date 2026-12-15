@@ -50,12 +50,17 @@ Host. Pairing cannot grant vault access to a device without a wrapping key.
 
 ## One-way control grants
 
-On the same relay account, the **controller** calls `createControlCode()`.
-Pending Android shows the six digits automatically, with no QR scan or code
-entry. A Desktop controller can generate a code in account settings. On the
-**target Desktop**, enter the digits and confirm locally to call
-`authorizeControlCode(code)`. Keep the code as a string, including leading
-zeros. It expires after five minutes and can be redeemed only once.
+On the same relay account, a **directed pairing request** binds exactly one
+controller and one Host. The **controller** starts it with
+`startDirectedPairing({ peerDeviceId, role: "controller" })` and holds the six
+digits at once, or accepts a Host's invitation with
+`respondDirectedPairing({ id, action: "accept" })`. Nothing is issued
+automatically: a pending Android gets no code until it takes part in a request,
+and a second start for the same live pair answers with the same request and
+never mints a replacement code. On the **target Desktop**, confirm locally to
+call `authorizeDirectedPairing({ id, code })`. Keep the code as a string,
+including leading zeros. It expires after five minutes and can be redeemed
+only once.
 
 The target must be a trusted Host. It checks the controller's identity and,
 if necessary, signs a `device.add` with `vaultAccess: false`. The controller

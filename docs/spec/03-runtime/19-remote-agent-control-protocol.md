@@ -108,6 +108,22 @@ gain `approver` and the requested `relayApprovals` and/or `relayInputs`.
 By default decisions remain local. Neither `approver` alone nor the generic
 `approvals`, `inputRequests` or `serverRequests` capabilities authorize them.
 
+Under [ADR remote-session-model-selection](../../adr/remote-session-model-selection.md),
+a controller may read a display-safe model catalog and change an idle session's
+model. Both peers opt into the optional `relayModels` capability (the client
+declares it with relay control; the Host advertises it only when it implements
+the catalog and configuration port). Model metadata never includes credentials,
+endpoints, headers or secret flags; model changes never carry mode or
+permission changes.
+
+Under [ADR remote-session-permission-selection](../../adr/remote-session-permission-selection.md),
+a controller may change a session's permission mode without widening the Host
+ceiling. Both peers opt into the optional `relayPermissionMode` capability
+(the client declares it with relay control; the Host advertises it only when it
+implements the narrow port). The Host rejects a mode above
+`policy.remoteMaxPermissionMode` with `FORBIDDEN`; approval responses still
+never carry a caller-selected `permissionMode`.
+
 | Operation | Account-relay requirements |
 |---|---|
 | `turn/start` | `relayText`, `sessionId`, nonempty `idempotencyKey` and nonblank `input.text` only, with optional `input.messageId`. No `sessionMessageId` or attachments. Default `reject_if_busy`; `admission: "queue"` also requires `turnQueue`. |
@@ -115,6 +131,9 @@ By default decisions remain local. Neither `approver` alone nor the generic
 | `queue/resume` | `relayText` and `queueResume`, with `{ sessionId }`. Release the restart hold only (§5.2). |
 | `approval/respond` | `approver`, `relayApprovals` and exactly `{ sessionId, turnId, approvalId, decision, context: { requestId } }`. |
 | `input/respond` | `approver`, `relayInputs` and exactly `{ sessionId, turnId, inputId, answers, context: { requestId } }`. |
+| `model/list` | `relayModels` and `{}`. Return bounded, display-safe provider/model metadata only: provider id and name, model id and alias, reasoning flag, default thinking level, enabled thinking ladder and the effective `contextWindow` in tokens. Never return credentials, endpoints, headers or secret flags. |
+| `session/configureModel` | `relayModels`, a visible local session and an idle session; exactly `{ sessionId, providerId, modelId, thinkingLevel? }`. Validate the model and thinking level against the Host catalog; reject extra fields such as `mode` or `permissionMode`. |
+| `session/configurePermission` | `relayPermissionMode`, a visible local session; exactly `{ sessionId, permissionMode }` at or below `policy.remoteMaxPermissionMode`. May run while a turn is active, but the active turn keeps its pinned ceiling and the new mode applies to later admissions. Reject extra fields such as `mode`, `providerId` or `modelId`; the Host validates the ceiling again and returns `FORBIDDEN` above it. |
 
 Use pending items from the session snapshot or session events, never
 server-initiated requests. Require nonblank IDs and an unexpired pending
@@ -328,6 +347,10 @@ type Session = {
   permissionMode: "ask" | "accept-edits" | "auto"
   activeTurnId?: string
   queuedTurnIds: string[]
+  /** Host session model selection; omitted by older Hosts. */
+  providerId?: string
+  modelId?: string
+  thinkingLevel?: string
   revision: number
   createdAt: string
   updatedAt: string
@@ -713,6 +736,9 @@ session root as working directory and stream through `terminal.output`.
 | Operation | Role | Behavior |
 |---|---|---|
 | `session/configure` | controller | Change mode, provider/model, thinking level, or permission mode while idle; same rules as `pi-desktop/session/configure` |
+| `model/list` | controller | Return the display-safe configured model catalog for a controller picker; advertised by `relayModels`; no credentials, endpoints or headers |
+| `session/configureModel` | controller | Change only provider, model and/or thinking level of an idle session, validated against the Host catalog; advertised by `relayModels`; never changes mode or permission mode |
+| `session/configurePermission` | controller | Change only the permission mode within the Host ceiling (allowed during an active turn for later admissions, with the active turn's pinned ceiling intact); advertised by `relayPermissionMode`; never changes mode, model or thinking |
 | `session/fork` | controller | Fork an idle session, optionally through a message id, into a new idle session |
 | `session/rename` | controller | Rename a session |
 | `session/deriveTitle` | controller | Apply the Host's deterministic first-prompt title to a still-untitled session; returns `{ updated }` and never overrides a rename |
@@ -834,7 +860,7 @@ no binding invents a substitute.
 
 | Reserved operation | Local equivalent | Why deferred |
 |---|---|---|
-| per-turn model or thinking override | composer next-turn configuration | `session/configure` covers the idle case; per-turn overrides need their own policy review |
+| per-turn model or thinking override | composer next-turn configuration | `session/configure` and `session/configureModel` cover the idle case; per-turn overrides need their own policy review |
 | provider, secret, and vendor account management | settings and secrets IPC | Explicitly out of scope; remote Host providers are configured over the SSH bootstrap channel |
 
 ## 7. Core operation shapes

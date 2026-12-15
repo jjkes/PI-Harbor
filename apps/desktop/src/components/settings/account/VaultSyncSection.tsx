@@ -9,11 +9,11 @@
  * The rules — when a control is live, which notices announce themselves — live
  * in the view model; this section only renders them.
  */
-import { useId, useState } from "react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { AccountState } from "@pi-harbor/shared";
-import { Badge, Button, cx } from "../../ui";
-import { SettingsCard, SettingsRow } from "../../../features/settings/primitives";
+import { Badge, Button, SettingsToggle } from "../../ui";
+import { SettingsRow } from "../../../features/settings/primitives";
 import { useAppStore } from "../../../stores/app-store";
 import {
   shortDate,
@@ -39,11 +39,11 @@ export function VaultSyncSection({ state }: { state: AccountState }) {
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<AccountFailure | null>(null);
   const [confirmLocal, setConfirmLocal] = useState(false);
-  const statusId = useId();
   const vaultSync = state.vaultSync;
   const gate = vaultSyncSwitchGate(state);
   const rollbackReady = vaultRollbackChoiceEnabled(state);
   const notices = vaultSyncNotices(vaultSync);
+  const hasDetail = vaultSync.lastSyncedAt !== undefined || gate.reasonKey !== null;
 
   const write = async (run: () => Promise<AccountState>) => {
     if (busy) return;
@@ -74,45 +74,44 @@ export function VaultSyncSection({ state }: { state: AccountState }) {
   };
 
   return (
-    <SettingsCard
-      title={t("settings.account.vaultSync.title")}
-      description={t("settings.account.vaultSync.description")}
-    >
+    <>
       <SettingsRow
         title={t("settings.account.vaultSync.label")}
         detail={
-          <>
-            <span id={statusId}>{t(vaultSyncStatusKey(vaultSync.enabled))}</span>
-            {gate.reasonKey === null ? null : <div>{t(gate.reasonKey)}</div>}
-          </>
+          hasDetail ? (
+            <>
+              {vaultSync.lastSyncedAt ? (
+                <div>
+                  {t("settings.account.vaultSync.lastSyncedAt", {
+                    date: shortDate(vaultSync.lastSyncedAt),
+                  })}
+                </div>
+              ) : null}
+              {gate.reasonKey === null ? null : <div>{t(gate.reasonKey)}</div>}
+            </>
+          ) : undefined
         }
       >
         <div className="flex items-center justify-end gap-2">
           <Badge tone={vaultSyncStatusTone(vaultSync)}>
             {t(vaultSyncStatusKey(vaultSync.enabled))}
           </Badge>
-          <button
-            type="button"
-            className={cx("settings-toggle", vaultSync.enabled && "on", busy && "is-busy")}
-            role="switch"
-            aria-checked={vaultSync.enabled}
-            aria-label={t("settings.account.vaultSync.label")}
-            aria-describedby={statusId}
-            aria-busy={busy || undefined}
-            disabled={!gate.enabled || busy}
-            onClick={toggle}
-          >
-            <span className="settings-toggle-thumb" />
-          </button>
+          <SettingsToggle
+            checked={vaultSync.enabled}
+            label={t("settings.account.vaultSync.label")}
+            busy={busy}
+            disabled={!gate.enabled}
+            onChange={toggle}
+          />
         </div>
       </SettingsRow>
 
-      <SettingsRow title={t("settings.account.vaultSync.backend")}>
-        <div className="flex items-center justify-end gap-2">
-          <Badge tone={vaultSyncBackendTone(vaultSync.backend)}>
-            {t(vaultSyncBackendKey(vaultSync.backend))}
-          </Badge>
-          {vaultSync.backend === "s3" ? (
+      {vaultSync.backend === "s3" ? (
+        <SettingsRow title={t("settings.account.vaultSync.backend")}>
+          <div className="flex items-center justify-end gap-2">
+            <Badge tone={vaultSyncBackendTone(vaultSync.backend)}>
+              {t(vaultSyncBackendKey(vaultSync.backend))}
+            </Badge>
             <Button
               type="button"
               variant="secondary"
@@ -121,17 +120,7 @@ export function VaultSyncSection({ state }: { state: AccountState }) {
             >
               {t("settings.account.vaultSync.s3Link")}
             </Button>
-          ) : null}
-        </div>
-      </SettingsRow>
-
-      {vaultSync.lastSyncedAt ? (
-        <SettingsRow
-          title={t("settings.account.vaultSync.lastSyncedAt", {
-            date: shortDate(vaultSync.lastSyncedAt),
-          })}
-        >
-          {null}
+          </div>
         </SettingsRow>
       ) : null}
 
@@ -173,10 +162,20 @@ export function VaultSyncSection({ state }: { state: AccountState }) {
           onClose={() => setConfirmLocal(false)}
           footer={
             <>
-              <Button type="button" variant="ghost" disabled={busy} onClick={() => setConfirmLocal(false)}>
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={busy}
+                onClick={() => setConfirmLocal(false)}
+              >
                 {t("settings.account.cancel")}
               </Button>
-              <Button type="button" variant="primary" disabled={busy} onClick={() => resolveRollback("local")}>
+              <Button
+                type="button"
+                variant="primary"
+                disabled={busy}
+                onClick={() => resolveRollback("local")}
+              >
                 {t("settings.account.vaultSync.rollbackConfirmAction")}
               </Button>
             </>
@@ -187,6 +186,6 @@ export function VaultSyncSection({ state }: { state: AccountState }) {
           </p>
         </AccountDialog>
       ) : null}
-    </SettingsCard>
+    </>
   );
 }

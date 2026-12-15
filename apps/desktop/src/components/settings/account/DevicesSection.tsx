@@ -67,11 +67,17 @@ export function DevicesSection({ state }: { state: AccountState }) {
               <>
                 <div className="font-mono">{device.fingerprint}</div>
                 <div>
-                  {[device.platform, ...deviceQualifierKeys(device).map((key) => t(key))]
+                  {[
+                    device.platform,
+                    ...deviceQualifierKeys(device).map((key) => t(key)),
+                    t(deviceVaultKey(device)),
+                    t("settings.account.devices.joinedAt", {
+                      date: shortDate(device.joinedAt),
+                    }),
+                  ]
                     .filter(Boolean)
                     .join(" · ")}
                 </div>
-                <div>{t("settings.account.devices.joinedAt", { date: shortDate(device.joinedAt) })}</div>
               </>
             }
           >
@@ -89,7 +95,6 @@ export function DevicesSection({ state }: { state: AccountState }) {
                   {t(path.labelKey)}
                 </Badge>
               )}
-              <Badge>{t(deviceVaultKey(device))}</Badge>
               {canRemoveDevice(state, device) ? (
                 <Button type="button" variant="ghost" onClick={() => setRemoving(device)}>
                   {t("settings.account.devices.remove")}
@@ -106,44 +111,52 @@ export function DevicesSection({ state }: { state: AccountState }) {
         </SettingsRow>
       ) : null}
 
-      <SettingsRow
-        title={t("settings.account.devices.pendingTitle")}
-        detail={t("settings.account.devices.pendingHint")}
-      >
-        {null}
-      </SettingsRow>
+      {pending.length > 0 ? (
+        <>
+          <SettingsRow
+            title={t("settings.account.devices.pendingTitle")}
+            description={t("settings.account.devices.pendingHint")}
+          >
+            {null}
+          </SettingsRow>
 
-      {pending.length === 0 ? (
-        <SettingsRow title={t("settings.account.devices.pendingEmpty")}>{null}</SettingsRow>
-      ) : null}
-
-      {pending.map((device) => (
-        <SettingsRow
-          key={device.deviceId}
-          title={device.label}
-          detail={
-            <>
-              <div className="font-mono">{device.fingerprint}</div>
-              <div>{device.platform}</div>
-              <div>{t("settings.account.devices.pendingSeen", { date: shortDate(device.seenAt) })}</div>
-            </>
-          }
-        >
-          <div className="flex items-center justify-end gap-2">
-            <Badge tone="warning">{t("settings.account.devices.pendingBadge")}</Badge>
-            <Button
-              type="button"
-              variant="ghost"
-              disabled={clearing === device.deviceId}
-              onClick={() => void clearPending(device.deviceId)}
+          {pending.map((device) => (
+            <SettingsRow
+              key={device.deviceId}
+              title={device.label}
+              detail={
+                <>
+                  <div className="font-mono">{device.fingerprint}</div>
+                  <div>
+                    {[
+                      device.platform,
+                      t("settings.account.devices.pendingSeen", {
+                        date: shortDate(device.seenAt),
+                      }),
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </div>
+                </>
+              }
             >
-              {clearing === device.deviceId
-                ? t("settings.account.busy")
-                : t("settings.account.devices.pendingClear")}
-            </Button>
-          </div>
-        </SettingsRow>
-      ))}
+              <div className="flex items-center justify-end gap-2">
+                <Badge tone="warning">{t("settings.account.devices.pendingBadge")}</Badge>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  disabled={clearing === device.deviceId}
+                  onClick={() => void clearPending(device.deviceId)}
+                >
+                  {clearing === device.deviceId
+                    ? t("settings.account.busy")
+                    : t("settings.account.devices.pendingClear")}
+                </Button>
+              </div>
+            </SettingsRow>
+          ))}
+        </>
+      ) : null}
 
       {removing ? (
         <RemoveDeviceDialog

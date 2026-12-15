@@ -30,10 +30,19 @@ function fakeHost(calls: Array<{ method: string; params: unknown }>, projectPath
         case "session.configure": {
           const current = sessions.get(String(params.id));
           if (!current) throw Object.assign(new Error("session not found"), { errorCode: "NOT_FOUND" });
-          const next = { ...current, ...(params.permissionMode ? { permissionMode: params.permissionMode } : {}), mode: params.mode };
+          const next = {
+            ...current,
+            ...(params.permissionMode ? { permissionMode: params.permissionMode } : {}),
+            ...(typeof params.providerId === "string" ? { providerId: params.providerId } : {}),
+            ...(typeof params.modelId === "string" ? { modelId: params.modelId } : {}),
+            ...(typeof params.thinkingLevel === "string" ? { thinkingLevel: params.thinkingLevel } : {}),
+            mode: params.mode,
+          };
           sessions.set(String(params.id), next);
           return { session: next } as T;
         }
+        case "providers.list":
+          return { providers: [{ id: "p1", name: "One", enabled: true, models: [{ id: "m1", thinkingLevels: ["off", "high"], defaultThinkingLevel: "high" }] }] } as T;
         case "session.rename":
         case "session.delete":
           return { ok: true } as T;
@@ -69,6 +78,27 @@ describe("pi-host operations over host-core", () => {
     await expect(operations.sessions.configure("s1", { mode: "plan" })).rejects.toMatchObject({ code: "CONFLICT" });
     busy = false;
     expect((await operations.sessions.configure("s1", { permissionMode: "accept-edits" })).permissionMode).toBe("accept-edits");
+    expect(await operations.models?.list()).toMatchObject({
+      providers: [{ id: "p1", models: [{ modelId: "m1", thinkingLevels: ["off", "high"] }] }],
+    });
+    const configured = await operations.sessions.configureModel?.("s1", { providerId: "p1", modelId: "m1", thinkingLevel: "high" });
+    expect(configured).toMatchObject({ providerId: "p1", modelId: "m1", thinkingLevel: "high" });
+    expect(calls.filter((call) => call.method === "session.configure").at(-1)?.params).toMatchObject({
+      id: "s1", mode: "agent", providerId: "p1", modelId: "m1", thinkingLevel: "high",
+    });
+    const permission = await operations.sessions.configurePermission?.("s1", { permissionMode: "auto" });
+    expect(permission).toMatchObject({ permissionMode: "auto" });
+    expect(calls.filter((call) => call.method === "session.configure").at(-1)?.params).toEqual({
+      id: "s1", mode: "agent", permissionMode: "auto",
+    });
+    busy = true;
+    await expect(operations.sessions.configureModel?.("s1", { providerId: "p1", modelId: "m1" }))
+      .rejects.toMatchObject({ code: "CONFLICT" });
+    const duringTurn = await operations.sessions.configurePermission?.("s1", { permissionMode: "ask" });
+    expect(duringTurn).toMatchObject({ permissionMode: "ask" });
+    expect(calls.filter((call) => call.method === "session.configure").at(-1)?.params).toEqual({
+      id: "s1", mode: "agent", permissionMode: "ask",
+    });
   });
 
   it("registers only existing directories and browses inside the root only", async () => {

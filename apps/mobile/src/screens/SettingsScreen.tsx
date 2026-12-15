@@ -1,30 +1,47 @@
-import { useFocusEffect } from "@react-navigation/native";
-import { useCallback, useState } from "react";
+import { type AppLanguageSetting, listedLocales, localeInfo } from "@pi-harbor/i18n";
+import { useState } from "react";
 import { Alert, Pressable, StyleSheet, Switch, Text, View } from "react-native";
-import { CircleUserRound, Monitor, Server, Smartphone } from "../app/icons";
+import { version } from "../../app.json";
+import { deviceLocale } from "../app/i18n";
+import { CircleUserRound, Server } from "../app/icons";
 import { radii, spacing, typography } from "../app/theme";
-import { Caption, GroupHeading, Heading, ListRow, Notice, ReadOnlyRow, Screen } from "../app/ui";
+import { Button, Caption, GroupHeading, Heading, Notice, ReadOnlyRow, Screen } from "../app/ui";
 import type { ThemePreference } from "../features/account/settings";
 import type { AccountController } from "../features/account/use-account";
-import { ControlCodePanel } from "./AccountGateScreen";
 import { SignOutAction } from "./SignOutAction";
 import type { ScreenProps } from "./types";
 
-export type SettingsScreenProps = ScreenProps & { readonly account: AccountController };
+/*
+ * Settings is always available (pairing design 2026-12-15 §3): appearance,
+ * language, the notification presentation preferences and the read-only relay
+ * information are local and survive a sign-out, an account change and a failed
+ * startup. Only the sharing switch and sign-out belong to an account.
+ */
+
+export type SettingsScreenProps = ScreenProps & {
+  readonly account: AccountController;
+  readonly onOpenSignIn?: () => void;
+  readonly onOpenRecovery?: () => void;
+};
+
 const choices = ["system", "light", "dark"] as const;
 const labels: Record<ThemePreference, string> = {
   system: "settings.themeSystem", light: "settings.themeLight", dark: "settings.themeDark",
 };
-type Preference = "sharing" | "theme";
+type Preference = "sharing" | "theme" | "language";
 
-export function SettingsScreen({ account, t, theme }: SettingsScreenProps) {
-  const { view, leaveSettings } = account;
+export function SettingsScreen({ account, t, theme, onOpenSignIn, onOpenRecovery }: SettingsScreenProps) {
+  const { view } = account;
   const p = theme.palette;
   const [saving, setSaving] = useState<Preference | null>(null);
   const [failed, setFailed] = useState<Preference | null>(null);
   const disabled = account.busy || saving !== null;
   const divider = [styles.section, { borderColor: p.border }];
-  useFocusEffect(useCallback(() => leaveSettings, [leaveSettings]));
+  // §7.2: shipped locales keep their native names; `auto` follows the phone.
+  const languages: readonly { id: AppLanguageSetting; label: string }[] = [
+    { id: "auto", label: t("settings.languageAuto") },
+    ...listedLocales().map(locale => ({ id: locale.id, label: locale.nativeName })),
+  ];
 
   async function save(key: Preference, action: () => Promise<void>) {
     if (disabled) return;
@@ -59,6 +76,15 @@ export function SettingsScreen({ account, t, theme }: SettingsScreenProps) {
           {view.ownFingerprint && <Caption theme={theme}>{t("mobile.account.fingerprint")} · {view.ownFingerprint}</Caption>}
         </View>
       </View>
+
+      {!view.signedIn && (
+        <View style={styles.actions}>
+          {onOpenSignIn && <Button theme={theme} label={t("mobile.account.signInAction")} onPress={onOpenSignIn} />}
+          {onOpenRecovery && <Button theme={theme} variant="secondary" label={t("mobile.recovery.title")}
+            onPress={onOpenRecovery} />}
+        </View>
+      )}
+
       <View style={divider}>
         <View style={styles.switchRow}>
           <Text style={[typography.subtitle, { flex: 1, color: p.textPrimary }]}>{t("mobile.account.sharing")}</Text>
@@ -68,24 +94,8 @@ export function SettingsScreen({ account, t, theme }: SettingsScreenProps) {
         </View>
         <Caption theme={theme}>{t("mobile.account.sharingDetail")}</Caption>
         {failed === "sharing" && <Notice theme={theme} tone="danger">{t("settings.account.errors.generic")}</Notice>}
-        {view.gate.kind === "ready" && <ControlCodePanel account={account} t={t} theme={theme} />}
       </View>
-      <View style={divider}>
-        <GroupHeading theme={theme}>{t("mobile.account.devices")} · {view.devices.length}</GroupHeading>
-        {!view.devices.length && <Caption theme={theme}>{t("mobile.account.noDevices")}</Caption>}
-        {view.devices.map(device => {
-          const presence = view.hosts.find(host => host.deviceId === device.deviceId);
-          return <ListRow key={device.deviceId} theme={theme} icon={device.host ? Monitor : Smartphone}
-            title={device.isSelf ? `${device.label} · ${t("mobile.account.deviceSelf")}` : device.label}
-            detail={[
-              device.host ? t("mobile.account.deviceHost") : device.platform,
-              device.fingerprint,
-              presence && t(presence.online ? "mobile.account.online" : "mobile.account.offline"),
-            ].filter(Boolean).join(" · ")} />;
-        })}
-        <ReadOnlyRow theme={theme} icon={Server} label={t("mobile.settings.relayAddress")}
-          value={view.relayAddress ?? t("mobile.relayNotConfigured")} hint={t("mobile.settings.relayFixed")} />
-      </View>
+
       <View style={divider}>
         <GroupHeading theme={theme}>{t("settings.appearance")}</GroupHeading>
         <View style={[styles.themes, { backgroundColor: p.surfaceRaised }]}>
@@ -105,8 +115,38 @@ export function SettingsScreen({ account, t, theme }: SettingsScreenProps) {
         </View>
         {failed === "theme" && <Notice theme={theme} tone="danger">{t("settings.account.errors.generic")}</Notice>}
       </View>
+
+      <View style={divider}>
+        <GroupHeading theme={theme}>{t("settings.language")}</GroupHeading>
+        <Caption theme={theme}>{t("settings.languageAutoDesc", { state: localeInfo(deviceLocale()).nativeName })}</Caption>
+        <View style={[styles.themes, { backgroundColor: p.surfaceRaised }]}>
+          {languages.map(option => {
+            const selected = account.settings.language === option.id;
+            return (
+              <Pressable key={option.id} accessibilityRole="radio" accessibilityState={{ checked: selected, disabled }}
+                accessibilityLabel={option.label} disabled={disabled || selected}
+                style={({ pressed }) => [styles.choice, { backgroundColor: selected ? p.accent : pressed ? p.border : "transparent" }]}
+                onPress={() => void save("language", () => account.setLanguage(option.id))}>
+                <Text style={[typography.label, { color: selected ? p.accentText : p.textSecondary, textAlign: "center" }]}>
+                  {option.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+        {failed === "language" && <Notice theme={theme} tone="danger">{t("settings.account.errors.generic")}</Notice>}
+      </View>
+
+      {/* §3: a preference that could not be sealed says so instead of pretending it was saved. */}
+      {(failed !== null || !account.storageUsable) && <Notice theme={theme}>{t("mobile.settings.notSaved")}</Notice>}
       {account.failureKey && <Notice theme={theme} tone="danger">{t(account.failureKey)}</Notice>}
-      {view.sharing.available && <SignOutAction account={account} theme={theme} t={t} disabled={disabled} />}
+
+      <View style={divider}>
+        <ReadOnlyRow theme={theme} icon={Server} label={t("mobile.settings.relayAddress")}
+          value={view.relayAddress ?? t("mobile.relayNotConfigured")} hint={t("mobile.settings.relayFixed")} />
+        <ReadOnlyRow theme={theme} label={t("mobile.settings.appVersion")} value={version} />
+      </View>
+      {view.signedIn && <SignOutAction account={account} theme={theme} t={t} disabled={disabled} />}
     </Screen>
   );
 }
@@ -114,6 +154,7 @@ export function SettingsScreen({ account, t, theme }: SettingsScreenProps) {
 const styles = StyleSheet.create({
   identity: { flexDirection: "row", alignItems: "center", gap: spacing.md, paddingVertical: spacing.md },
   copy: { flex: 1, gap: spacing.xs },
+  actions: { gap: spacing.sm },
   section: { borderTopWidth: StyleSheet.hairlineWidth, gap: spacing.sm, paddingVertical: spacing.md },
   switchRow: { flexDirection: "row", alignItems: "center", gap: spacing.md },
   themes: { flexDirection: "row", flexWrap: "wrap", padding: spacing.xs, gap: spacing.xs, borderRadius: radii.md },

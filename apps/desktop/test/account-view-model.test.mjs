@@ -13,6 +13,7 @@ import test from "node:test";
 register(new URL("./helpers/ts-import-hooks.mjs", import.meta.url));
 
 const {
+  accountSections,
   ceilingLabelKey,
   devicePathBadge,
   devicePathHintKey,
@@ -104,6 +105,83 @@ test("each trust state has its own label, tone and hint", () => {
     "a signed-out account has nothing to explain",
   );
   assert.match(trustHintKey("removed"), /^settings\.account\.local\./);
+});
+
+test("a device waiting on trust keeps its next step visible; only a trusted device folds setup under Advanced", () => {
+  const visible = (overrides) => accountSections(state(overrides));
+
+  assert.deepEqual(visible({ email: null, trust: "signedOut" }), {
+    account: true,
+    local: false,
+    devices: false,
+    sharing: false,
+    pairing: false,
+    recovery: false,
+    controlCode: false,
+    advanced: false,
+  });
+  assert.deepEqual(accountSections(null), {
+    account: true,
+    local: false,
+    devices: false,
+    sharing: false,
+    pairing: false,
+    recovery: false,
+    controlCode: false,
+    advanced: false,
+  });
+
+  const trusted = visible({ trust: "trusted" });
+  assert.deepEqual(trusted, {
+    account: true,
+    local: true,
+    devices: true,
+    sharing: true,
+    pairing: false,
+    recovery: false,
+    controlCode: false,
+    advanced: true,
+  });
+
+  // A pending device is waiting on pairing, recovery and its control code;
+  // none of that belongs behind a disclosure it would have to open first.
+  const pairing = visible({ trust: "pendingPairing" });
+  assert.equal(pairing.pairing, true);
+  assert.equal(pairing.recovery, true);
+  assert.equal(pairing.controlCode, true);
+  assert.equal(pairing.advanced, false);
+  assert.equal(pairing.devices, false);
+  assert.equal(pairing.sharing, true);
+
+  const genesis = visible({ trust: "genesisPending" });
+  assert.equal(genesis.recovery, true);
+  assert.equal(genesis.pairing, false);
+  assert.equal(genesis.controlCode, false);
+  assert.equal(genesis.devices, false);
+  assert.equal(genesis.advanced, false);
+
+  const review = visible({ trust: "recoveryReview" });
+  assert.equal(review.recovery, true);
+  assert.equal(review.pairing, false);
+  assert.equal(review.controlCode, false);
+  assert.equal(review.advanced, false);
+
+  for (const trust of ["disabled", "removed"]) {
+    assert.deepEqual(
+      visible({ trust }),
+      {
+        account: true,
+        local: true,
+        devices: false,
+        sharing: true,
+        pairing: false,
+        recovery: false,
+        controlCode: false,
+        advanced: false,
+      },
+      trust,
+    );
+  }
 });
 
 test("devices list self first, then online, then offline", () => {

@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import type { AccountState, PermissionCeiling } from "@pi-harbor/shared";
 import { Badge, Button, Checkbox, SettingsToggle } from "../../ui";
 import { SettingsCard, SettingsRow } from "../../../features/settings/primitives";
+import { SettingsDisclosure } from "../SettingsDisclosure";
 import { SettingsMenuSelect } from "../SettingsMenuSelect";
 import {
   CEILING_ORDER,
@@ -52,6 +53,11 @@ function SharingControls({ state }: { state: AccountState }) {
   const canPolicy = isAccountActionEnabled(state, "setSharingPolicy") &&
     !!state.self?.deviceId && ["darwin", "win32", "linux", "macos", "windows"].includes(state.self.platform.toLowerCase());
   const summary = sharingOnlineSummary(sharing);
+  const showDetail =
+    (sharing.enabled && summary.hosts > 0) ||
+    !canSwitch ||
+    summary.running > 0 ||
+    summary.queued > 0;
 
   const write = async (run: () => Promise<AccountState>) => {
     if (busy || current.current !== state) return;
@@ -119,13 +125,22 @@ function SharingControls({ state }: { state: AccountState }) {
       <SettingsRow
         title={t("settings.account.sharing.label")}
         detail={
-          <>
-            <div>{t(sharingStatusKey(sharing.status))}</div>
-            {sharing.enabled && summary.hosts > 0 ? (
-              <div>{t("settings.account.sharing.hosts", { count: summary.hosts })}</div>
-            ) : null}
-            {canSwitch ? null : <div>{t("settings.account.sharing.untrusted")}</div>}
-          </>
+          showDetail ? (
+            <>
+              {sharing.enabled && summary.hosts > 0 ? (
+                <div>{t("settings.account.sharing.hosts", { count: summary.hosts })}</div>
+              ) : null}
+              {summary.running > 0 || summary.queued > 0 ? (
+                <div>
+                  {t("settings.account.sharing.inbound", {
+                    running: summary.running,
+                    queued: summary.queued,
+                  })}
+                </div>
+              ) : null}
+              {canSwitch ? null : <div>{t("settings.account.sharing.untrusted")}</div>}
+            </>
+          ) : undefined
         }
       >
         <div className="flex items-center justify-end gap-2">
@@ -142,42 +157,33 @@ function SharingControls({ state }: { state: AccountState }) {
         </div>
       </SettingsRow>
 
-      <SettingsRow
-        title={t("settings.account.sharing.ceiling")}
-        detail={t("settings.account.sharing.ceilingHint")}
-      >
-        <SettingsMenuSelect
-          value={ceiling}
-          label={t("settings.account.sharing.ceiling")}
-          options={ceilingOptions}
-          disabled={!canPolicy}
-          busy={busy}
-          onChange={changeCeiling}
-        />
-      </SettingsRow>
-
-      <SettingsRow
-        title={t("settings.account.sharing.localApprovalOnly")}
-        detail={t("settings.account.sharing.localApprovalOnlyHint")}
-      >
-        <Checkbox
-          checked={localApprovalOnly}
-          disabled={!canPolicy || busy}
-          label={<span className="sr-only">{t("settings.account.sharing.localApprovalOnly")}</span>}
-          onChange={toggleLocalApproval}
-        />
-      </SettingsRow>
-
-      {summary.running > 0 || summary.queued > 0 ? (
+      <SettingsDisclosure title={t("settings.account.sharing.advancedTitle")}>
         <SettingsRow
-          title={t("settings.account.sharing.inbound", {
-            running: summary.running,
-            queued: summary.queued,
-          })}
+          title={t("settings.account.sharing.ceiling")}
+          description={t("settings.account.sharing.ceilingHint")}
         >
-          {null}
+          <SettingsMenuSelect
+            value={ceiling}
+            label={t("settings.account.sharing.ceiling")}
+            options={ceilingOptions}
+            disabled={!canPolicy}
+            busy={busy}
+            onChange={changeCeiling}
+          />
         </SettingsRow>
-      ) : null}
+
+        <SettingsRow
+          title={t("settings.account.sharing.localApprovalOnly")}
+          description={t("settings.account.sharing.localApprovalOnlyHint")}
+        >
+          <Checkbox
+            checked={localApprovalOnly}
+            disabled={!canPolicy || busy}
+            label={<span className="sr-only">{t("settings.account.sharing.localApprovalOnly")}</span>}
+            onChange={toggleLocalApproval}
+          />
+        </SettingsRow>
+      </SettingsDisclosure>
 
       {failure ? (
         <p className="settings-row-detail" role="alert">{t(failure.messageKey)}</p>
@@ -209,14 +215,15 @@ function SharingControls({ state }: { state: AccountState }) {
             </>
           }
         >
-          {confirmation !== "enable" ? (
-            <p className="settings-row-detail">
-              {"ceiling" in confirmation
-                ? t("settings.account.sharing.ceilingWarning", { ceiling: t(ceilingLabelKey(confirmation.ceiling)) })
+          <p className="settings-row-detail">
+            {confirmation === "enable"
+              ? t("settings.account.sharing.confirmBody")
+              : "ceiling" in confirmation
+                ? t("settings.account.sharing.ceilingWarning", {
+                    ceiling: t(ceilingLabelKey(confirmation.ceiling)),
+                  })
                 : t("settings.account.sharing.confirmBodyApprovals")}
-            </p>
-          ) : null}
-          <p className="settings-row-detail">{t("settings.account.sharing.confirmBody")}</p>
+          </p>
         </AccountDialog>
       ) : null}
     </SettingsCard>

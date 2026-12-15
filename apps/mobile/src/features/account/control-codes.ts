@@ -9,7 +9,13 @@ export type ControlCodeView =
 
 const POLL_MS = 2_000;
 
-/** Foreground-only. The service's verified snapshot, never a code or a poll result, grants access. */
+/**
+ * The explicit, unbound six-digit fallback (pairing design §5 “Use a control
+ * code”). Nothing here runs on its own: an account state never issues a code,
+ * a resume never mints a replacement and only a tap on the Devices screen
+ * calls `generate`. The service's verified snapshot — never a code or a poll
+ * result — grants access.
+ */
 export class ControlCodes {
   private owner: Owner | null = null;
   private active = false;
@@ -30,20 +36,28 @@ export class ControlCodes {
       this.owner?.deviceId === next?.deviceId &&
       this.owner?.state === next?.state
     ) return;
+    // A new identity, a sign-out or a state change drops whatever was on screen.
     this.clear();
     this.owner = next;
-    if (next?.state === "pendingPairing") void this.generate();
   }
 
   setActive(active: boolean): void {
     if (this.active === active) return;
     this.active = active;
-    if (!active) this.clear();
-    else if (this.owner?.state === "pendingPairing") void this.generate(true);
+    // §5: backgrounding hides the code and stops the local timers.
+    if (!active) {
+      this.clear();
+      return;
+    }
+    // Returning re-reads the authorization; it never silently mints a code.
+    if (this.owner?.state === "pendingPairing") {
+      void this.refreshOnce().catch(() => undefined);
+    }
   }
 
-  leaveSettings(): void {
-    if (this.owner?.state === "trusted") this.clear();
+  /** The user left the surface that shows the code (pairing design §5). */
+  leaveSurface(): void {
+    this.clear();
   }
 
   private clear(kind: "idle" | "expired" | "failed" = "idle"): void {

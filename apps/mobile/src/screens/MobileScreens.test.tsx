@@ -13,12 +13,13 @@ import type { ActiveNotification } from "../features/notifications/center";
 import { defaultNotificationPreferences, type NotificationPreferences } from "../features/notifications/preferences";
 import type { NotificationsController } from "../features/notifications/use-notifications";
 import { notificationsViewModel } from "../features/notifications/view-model";
-import { AccountGateScreen } from "./AccountGateScreen";
+import { SignInSheet } from "./AccountSheets";
 import { ConversationScreen } from "./ConversationScreen";
 import { HomeScreen } from "./HomeScreen";
 import { HostSessionsScreen } from "./HostSessionsScreen";
 import { NotificationsScreen } from "./NotificationsScreen";
 import { SettingsScreen } from "./SettingsScreen";
+import { DevicesScreen } from "./DevicesScreen";
 
 const native = vi.hoisted(() => ({ alert: vi.fn() }));
 vi.mock("react-native", () => ({
@@ -26,6 +27,8 @@ vi.mock("react-native", () => ({
   ScrollView: "ScrollView", FlatList: "FlatList", ActivityIndicator: "ActivityIndicator", Modal: "Modal", Image: "Image",
   StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1, absoluteFill: {} },
   Alert: { alert: native.alert }, Keyboard: { dismiss: vi.fn() }, NativeModules: {},
+  PanResponder: { create: () => ({ panHandlers: {} }) },
+  Linking: { openURL: vi.fn(async () => {}) },
 }));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
 vi.mock("react-native-svg", () => ({
@@ -68,18 +71,27 @@ function controller(gate: AccountGate): AccountController {
     view: {
       gate, email: gate.kind === "signIn" ? null : "phone@example.com", relayAddress: "Example relay",
       sharing: { enabled: false, available: gate.kind === "ready", needsConfirmation: true },
+      signedIn: gate.kind !== "signIn" && gate.kind !== "starting",
       accountState: null, ownFingerprint: null, ownDeviceId: null, deviceLabel: null, devices: [], hosts: [],
     },
-    busy: false, failureKey: null, noticeKey: null, settings: defaultSettings,
-    controlCode: { kind: "idle" }, leaveSettings: vi.fn(), generateControlCode: vi.fn(),
-    signIn: vi.fn(), signOut: vi.fn(), setSharing: vi.fn(), setTheme: vi.fn(), setNotificationPreferences: vi.fn(),
+    busy: false, failureKey: null, noticeKey: null, signInEmail: null, storageUsable: true,
+    capabilities: { directedPairing: true, passwordReset: true },
+    settings: defaultSettings,
+    controlCode: { kind: "idle" }, leaveCodeSurface: vi.fn(), generateControlCode: vi.fn(),
+    directed: { requests: [], code: null, busy: false, failureKey: null, stale: false, loaded: true, granted: null },
+    signIn: vi.fn(), signOut: vi.fn(), setSharing: vi.fn(), setTheme: vi.fn(), setLanguage: vi.fn(),
+    setNotificationPreferences: vi.fn(),
     setFollowedSession: vi.fn(async () => {}), createHostLink: () => null,
+    refreshDirected: vi.fn(async () => {}), startDirectedPairing: vi.fn(async () => {}),
+    respondDirectedPairing: vi.fn(async () => {}), resetPassword: vi.fn(async () => {}),
   };
 }
 
 it("keeps the relay read-only, catches typos, hides the password and clears stale errors on edit", async () => {
   const account = controller({ kind: "signIn" });
-  const form = (failureKey: string | null) => <AccountGateScreen {...base} account={{ ...account, failureKey }} />;
+  const form = (failureKey: string | null) => (
+    <SignInSheet {...base} visible account={{ ...account, failureKey }} onClose={vi.fn()} onRecover={vi.fn()} />
+  );
   await show(form(null));
   expect(content()).toContain("Example relay");
   const email = t("mobile.account.email");
@@ -107,9 +119,9 @@ it.each(["ready", "waitingForDesktop"] as const)("confirms sign-out for the curr
   const account = controller({ kind });
   const signOut = t("mobile.account.signOut");
   await show(kind === "ready" ? <SettingsScreen {...base} account={account} /> : (
-    <AccountGateScreen {...base} account={{ ...account, controlCode: {
+    <DevicesScreen {...base} account={{ ...account, controlCode: {
       kind: "showing", code: "012345", expiresAt: "2099-01-01T00:00:00Z",
-    } }} />
+    } }} onOpenSignIn={vi.fn()} onOpenRecovery={vi.fn()} />
   ));
   if (kind === "waitingForDesktop") expect(content()).toContain("012345");
   await press(signOut);
@@ -196,6 +208,17 @@ it("waits for sharing consent and reports a failed preference save without expos
   expect(content()).not.toContain("private native error");
   await press(t("settings.themeDark"));
   expect(account.setTheme).toHaveBeenCalledWith("dark");
+});
+
+it("pins a UI language from Settings and reports a failed save", async () => {
+  const account = controller({ kind: "ready" });
+  vi.mocked(account.setLanguage).mockRejectedValueOnce(new Error("private native error"));
+  await show(<SettingsScreen {...base} account={account} />);
+  expect(content()).toContain(t("settings.languageAuto"));
+  await press("简体中文");
+  expect(account.setLanguage).toHaveBeenCalledWith("zh-CN");
+  expect(content()).toContain(t("settings.account.errors.generic"));
+  expect(content()).not.toContain("private native error");
 });
 
 function notificationsController(
@@ -338,4 +361,20 @@ it("draws an in-app banner, opens it on tap and closes it with its button", asyn
   expect(onDismiss).toHaveBeenCalledWith("approval:host-1:a1");
   await act(() => screen.update(banners([])));
   expect(content()).toBe("");
+});
+
+it("offers sign-in on the notifications tab while signed out and keeps the local switches", async () => {
+  const openSignIn = vi.fn();
+  const view = notificationsViewModel({
+    signedIn: false,
+    trusted: false,
+    preferences: defaultNotificationPreferences,
+    permission: { notificationsAllowed: false, ignoringBatteryOptimizations: false, serviceRunning: false },
+    service: "off",
+    hosts: [],
+  });
+  const notifications = { ...notificationsController(), view };
+  await show(<NotificationsScreen {...base} notifications={notifications} onOpenSignIn={openSignIn} />);
+  await press(t("mobile.account.signInAction"));
+  expect(openSignIn).toHaveBeenCalledOnce();
 });

@@ -14,6 +14,13 @@ import { join } from "node:path";
 import { safeStorage } from "electron";
 import type {
   AccountAuthorizeControlCodeRequest,
+  AccountCapabilities,
+  AccountDirectedAuthorizeRequest,
+  AccountDirectedRequest,
+  AccountDirectedRespondRequest,
+  AccountDirectedResult,
+  AccountDirectedStartRequest,
+  AccountResetPasswordRequest,
   AccountChangePasswordRequest,
   AccountCompleteGenesisRequest,
   AccountControlCodeCreated,
@@ -42,7 +49,14 @@ import {
   nodeCrypto,
 } from "@pi-harbor/relay-client/node";
 import WebSocket from "ws";
-import { type RelayFacts, type ServiceAccountState, toAccountState } from "./mapping";
+import {
+  type RelayFacts,
+  type ServiceAccountState,
+  toAccountCapabilities,
+  toAccountState,
+  toDirectedRequests,
+  toDirectedResult,
+} from "./mapping";
 import { createSharingPolicy } from "./sharing-policy.ts";
 import { createDismissedAlertsStore, type DismissedAlertsStore } from "./dismissed-alerts.ts";
 import type { VaultSync } from "./vault-sync";
@@ -129,6 +143,18 @@ export type AccountController = {
   dismissAlert(alertId: string): Promise<AccountState>;
   /** Drops listeners, timers and in-memory keys. Not reusable afterwards. */
   dispose(): Promise<void>;
+  /** Directed pairing inbox (design 2026-12-15 §5); the service owns every rule. */
+  listDirectedRequests(): Promise<readonly AccountDirectedRequest[]>;
+  startDirectedPairing(input: AccountDirectedStartRequest): Promise<AccountDirectedResult>;
+  respondDirectedPairing(input: AccountDirectedRespondRequest): Promise<AccountDirectedResult>;
+  /** The Host redeems the peer's code; the service saves the one-way grant. */
+  authorizeDirectedPairing(input: AccountDirectedAuthorizeRequest): Promise<void>;
+  /** §4: a reset runs without a session and never signs this device in. */
+  resetPassword(input: AccountResetPasswordRequest): Promise<void>;
+  /** Revokes one controller's grant without removing it from the account. */
+  revokeController(deviceId: string): Promise<void>;
+  /** What this Desktop can execute; an unconfigured build answers false. */
+  accountCapabilities(): Promise<AccountCapabilities>;
 };
 
 export interface AccountControllerOptions {
@@ -604,6 +630,57 @@ export function createAccountController(options: AccountControllerOptions): Acco
     return getState();
   }
 
+  /*
+   * Directed pairing, strict reset, controller revocation and capabilities
+   * (design 2026-12-15 §4-§6). Main only delegates: the account service owns
+   * the ledger, the code, the identity comparison and the grant, and every
+   * answer is narrowed by `mapping` before it can reach the renderer.
+   */
+
+  async function listDirectedRequests(): Promise<readonly AccountDirectedRequest[]> {
+    assertUsable();
+    return toDirectedRequests(await (await readyService()).listDirectedRequests());
+  }
+
+  async function startDirectedPairing(input: AccountDirectedStartRequest): Promise<AccountDirectedResult> {
+    assertUsable();
+    return toDirectedResult(await (await readyService()).startDirectedPairing(input));
+  }
+
+  async function respondDirectedPairing(input: AccountDirectedRespondRequest): Promise<AccountDirectedResult> {
+    assertUsable();
+    return toDirectedResult(await (await readyService()).respondDirectedPairing(input));
+  }
+
+  async function authorizeDirectedPairing(input: AccountDirectedAuthorizeRequest): Promise<void> {
+    assertUsable();
+    await (await readyService()).authorizeDirectedPairing(input);
+    // The grant is the service's; refresh what the renderer sees before answering.
+    await sharingPolicy.ready();
+    scheduleEmit();
+  }
+
+  async function resetPassword(input: AccountResetPasswordRequest): Promise<void> {
+    assertUsable();
+    // No `mutate`, no sign-in and no state answer: a verified reset changes the
+    // password and leaves this device signed out (§4).
+    await (await readyService()).resetPassword(input);
+  }
+
+  async function revokeController(deviceId: string): Promise<void> {
+    assertUsable();
+    await (await readyService()).revokeController(deviceId);
+    await sharingPolicy.ready();
+    scheduleEmit();
+  }
+
+  async function accountCapabilities(): Promise<AccountCapabilities> {
+    assertUsable();
+    // An unconfigured build advertises nothing instead of failing (D12).
+    if (relayOrigin === null) return { directedPairing: false, passwordReset: false };
+    return toAccountCapabilities(await readyService());
+  }
+
   /**
    * The code is minted in the service and handed straight back: it must not be
    * written anywhere, so the state push that follows carries no mailbox code.
@@ -714,6 +791,13 @@ export function createAccountController(options: AccountControllerOptions): Acco
     setVaultSync,
     resolveVaultRollback,
     dismissAlert,
+    listDirectedRequests,
+    startDirectedPairing,
+    respondDirectedPairing,
+    authorizeDirectedPairing,
+    resetPassword,
+    revokeController,
+    accountCapabilities,
     dispose,
   };
 }

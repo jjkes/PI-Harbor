@@ -1,3 +1,4 @@
+import { type AppLanguageSetting, isAppLanguageSetting } from "@pi-harbor/i18n";
 import type { DocumentSlotPort } from "../../platform/documents";
 import { followedList } from "../notifications/followed";
 import {
@@ -11,8 +12,9 @@ import {
  * The phone's own settings (android app design §3.4, §4.4, §7.2).
  *
  * Only what the phone must remember across restarts lives here: the sharing
- * switch, whether its one-time confirmation has been seen, the theme override,
- * A-12's notification switches and the sessions whose “关注” bell is on (§6.1).
+ * switch, whether its one-time confirmation has been seen, the language and
+ * theme overrides, A-12's notification switches and the sessions whose “关注”
+ * bell is on (§6.1).
  * Transcripts, drafts and cursors are deliberately absent (§3.4: no message
  * content is written to disk).
  *
@@ -40,6 +42,8 @@ export type MobileSettings = {
   /** True once the one-time explanation has been accepted. */
   readonly sharingConfirmed: boolean;
   readonly theme: ThemePreference;
+  /** §7.2: a pinned UI language, or `auto` to follow the system. */
+  readonly language: AppLanguageSetting;
   /** A-12 (§6.1, §6.2, §6.5): background connection, approval scope, lock screen. */
   readonly notifications: NotificationPreferences;
   /** §6.1: the sessions whose bell is on, as `hostId:sessionId` keys. */
@@ -57,6 +61,7 @@ export const defaultSettings: MobileSettings = {
   sharingEnabled: false,
   sharingConfirmed: false,
   theme: "system",
+  language: "auto",
   notifications: defaultNotificationPreferences,
   followedSessions: [],
 };
@@ -67,6 +72,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function themeOf(value: unknown): ThemePreference {
   return typeof value === "string" && THEME_PREFERENCES.includes(value) ? (value as ThemePreference) : defaultSettings.theme;
+}
+
+function languageOf(value: unknown): AppLanguageSetting {
+  return typeof value === "string" && isAppLanguageSetting(value) ? value : defaultSettings.language;
 }
 
 type Parsed = { readonly settings: MobileSettings; readonly usable: boolean };
@@ -96,6 +105,7 @@ function parse(raw: string | null): Parsed {
       sharingConfirmed:
         typeof document.sharingConfirmed === "boolean" ? document.sharingConfirmed : defaultSettings.sharingConfirmed,
       theme: themeOf(document.theme),
+      language: languageOf(document.language),
       notifications: parseNotificationPreferences(document.notifications),
       // A document written before the bell existed follows nothing (§6.1).
       followedSessions: followedList(document.followedSessions),
@@ -107,6 +117,15 @@ function parse(raw: string | null): Parsed {
 /** The settings a stored document holds; an unreadable one yields the defaults. */
 export function parseSettings(raw: string | null): MobileSettings {
   return parse(raw).settings;
+}
+
+/**
+ * What an account change drops (pairing design §3, D11): the followed sessions
+ * and the sharing switch with its one-time consent belong to the account that
+ * just left. Language, appearance and the notification presentation stay.
+ */
+export function clearAccountScopedSettings(current: MobileSettings): MobileSettings {
+  return { ...current, sharingEnabled: false, sharingConfirmed: false, followedSessions: [] };
 }
 
 export type SettingsStore = {
@@ -141,6 +160,7 @@ export function settingsStore(documents: DocumentSlotPort, options: SettingsStor
         sharingEnabled: next.sharingEnabled,
         sharingConfirmed: next.sharingConfirmed,
         theme: themeOf(next.theme),
+        language: languageOf(next.language),
         notifications: {
           keepConnected: next.notifications.keepConnected === true,
           approvalScope: approvalScopeOf(next.notifications.approvalScope),

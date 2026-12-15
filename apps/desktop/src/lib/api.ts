@@ -22,6 +22,14 @@ import type {
   AccountSetSharingRequest,
   AccountSignInRequest,
   AccountState,
+  AccountCapabilities,
+  AccountDirectedAuthorizeRequest,
+  AccountDirectedRequest,
+  AccountDirectedRespondRequest,
+  AccountDirectedResult,
+  AccountDirectedStartRequest,
+  AccountResetPasswordRequest,
+  AccountRevokeControllerRequest,
   ConfigSyncTestInput,
   ConfigSyncTestResult,
   ScheduledTaskRun,
@@ -1056,6 +1064,25 @@ export const api = {
     invoke<AccountState>(accountActionChannel("resolveVaultRollback"), input),
   accountDismissAlert: (input: { alertId: string }) =>
     invoke<AccountState>(accountActionChannel("dismissAlert"), input),
+  /**
+   * Directed pairing, strict reset, controller revocation and the capability
+   * advertisement that gates them (design 2026-12-15 §4-§6). The answers are
+   * already narrowed by Main: a request row carries no code, no key and no
+   * trust record, and a code exists only in the one reply that shows it.
+   */
+  accountListDirectedRequests: () =>
+    invoke<readonly AccountDirectedRequest[]>(IPC.invoke.accountListDirectedRequests),
+  accountStartDirectedPairing: (input: AccountDirectedStartRequest) =>
+    invoke<AccountDirectedResult>(IPC.invoke.accountStartDirectedPairing, input),
+  accountRespondDirectedPairing: (input: AccountDirectedRespondRequest) =>
+    invoke<AccountDirectedResult>(IPC.invoke.accountRespondDirectedPairing, input),
+  accountAuthorizeDirectedPairing: (input: AccountDirectedAuthorizeRequest) =>
+    invoke<void>(IPC.invoke.accountAuthorizeDirectedPairing, input),
+  accountResetPassword: (input: AccountResetPasswordRequest) =>
+    invoke<void>(IPC.invoke.accountResetPassword, input),
+  accountRevokeController: (input: AccountRevokeControllerRequest) =>
+    invoke<void>(IPC.invoke.accountRevokeController, input),
+  accountCapabilities: () => invoke<AccountCapabilities>(IPC.invoke.accountCapabilities),
   onAccountChanged: (listener: (state: AccountState) => void) => {
     if (!window.piDesktop?.on) return () => undefined;
     return window.piDesktop.on(IPC.event.accountChanged, (payload) =>

@@ -229,12 +229,58 @@ export const RacpSessionSchema = Type.Object({
   permissionMode: RacpPermissionModeSchema,
   activeTurnId: Type.Optional(Type.String()),
   queuedTurnIds: Type.Array(Type.String()),
+  /** The Host session's selected model configuration; omitted by older Hosts. */
+  providerId: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
+  modelId: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
+  thinkingLevel: Type.Optional(Type.String({ minLength: 1, maxLength: 16 })),
   revision: Type.Integer({ minimum: 0 }),
   createdAt: Type.String(),
   updatedAt: Type.String(),
 });
 export type RacpSession = Static<typeof RacpSessionSchema>;
 
+/**
+ * Display-safe model metadata for a controller picker. Credentials, provider
+ * endpoints, headers and secrets never appear here; only configured names,
+ * model ids and their enabled thinking ladder.
+ */
+export const RacpModelOptionSchema = Type.Object({
+  modelId: Type.String({ minLength: 1, maxLength: 256 }),
+  label: Type.Optional(Type.String({ maxLength: 256 })),
+  reasoning: Type.Optional(Type.Boolean()),
+  defaultThinkingLevel: Type.Optional(Type.String({ maxLength: 16 })),
+  thinkingLevels: Type.Array(Type.String({ maxLength: 16 }), { maxItems: 8 }),
+  /** Effective context window in tokens for the context-usage readout. */
+  contextWindow: Type.Optional(Type.Integer({ minimum: 1, maximum: 10_000_000 })),
+}, { additionalProperties: false });
+export type RacpModelOption = Static<typeof RacpModelOptionSchema>;
+
+export const RacpModelProviderSchema = Type.Object({
+  id: Type.String({ minLength: 1, maxLength: 128 }),
+  name: Type.String({ maxLength: 128 }),
+  models: Type.Array(RacpModelOptionSchema, { maxItems: 200 }),
+}, { additionalProperties: false });
+export type RacpModelProvider = Static<typeof RacpModelProviderSchema>;
+
+export const RacpModelListResultSchema = Type.Object({
+  providers: Type.Array(RacpModelProviderSchema, { maxItems: 64 }),
+}, { additionalProperties: false });
+export type RacpModelListResult = Static<typeof RacpModelListResultSchema>;
+
+export const RacpSessionConfigureModelParamsSchema = Type.Object({
+  sessionId: Type.String({ minLength: 1 }),
+  providerId: Type.String({ minLength: 1, maxLength: 128 }),
+  modelId: Type.String({ minLength: 1, maxLength: 256 }),
+  thinkingLevel: Type.Optional(Type.String({ minLength: 1, maxLength: 16 })),
+}, { additionalProperties: false });
+export type RacpSessionConfigureModelParams = Static<typeof RacpSessionConfigureModelParamsSchema>;
+
+/** Narrow idle permission-mode change; never carries mode, model or thinking changes. */
+export const RacpSessionConfigurePermissionParamsSchema = Type.Object({
+  sessionId: Type.String({ minLength: 1 }),
+  permissionMode: RacpPermissionModeSchema,
+}, { additionalProperties: false });
+export type RacpSessionConfigurePermissionParams = Static<typeof RacpSessionConfigurePermissionParamsSchema>;
 export const RacpRemoteErrorSchema = Type.Object({
   code: Type.String({ minLength: 1 }),
   message: Type.String(),
@@ -597,6 +643,10 @@ export const RacpClientCapabilitiesSchema = Type.Object({
   history: Type.Optional(Type.Boolean()),
   toolRelay: Type.Optional(Type.Boolean()),
   terminal: Type.Optional(Type.Boolean()),
+  /** Account controller may read the Host model catalog and switch the session model. */
+  relayModels: Type.Optional(Type.Boolean()),
+  /** Account controller may change an idle session's permission mode within the Host ceiling. */
+  relayPermissionMode: Type.Optional(Type.Boolean()),
 });
 
 export const RacpServerCapabilitiesSchema = Type.Object({
@@ -623,6 +673,10 @@ export const RacpServerCapabilitiesSchema = Type.Object({
   workspaceFiles: Type.Optional(Type.Boolean()),
   workspacePluginFiles: Type.Optional(Type.Boolean()),
   notifications: Type.Boolean(),
+  /** Host offers the display-safe model catalog and idle session model selection. */
+  relayModels: Type.Optional(Type.Boolean()),
+  /** Host offers narrow idle permission-mode selection within the remote ceiling. */
+  relayPermissionMode: Type.Optional(Type.Boolean()),
   bindings: Type.Array(Type.Union([Type.Literal("RACP-WS"), Type.Literal("RACP-HTTP"), Type.Literal("RACP-GRPC")])),
 });
 export type RacpServerCapabilities = Static<typeof RacpServerCapabilitiesSchema>;
@@ -755,6 +809,12 @@ export const RACP_OPERATIONS = {
   "session/revoke": { role: "owner", profile: "v1", mutation: true },
   "session/archive": { role: "owner", profile: "v1", mutation: true },
   "session/configure": { role: "controller", profile: "remote-host", mutation: true },
+  /** Narrow idle model/thinking change; never carries permission or mode changes. */
+  "session/configureModel": { role: "controller", profile: "remote-host", mutation: true },
+  /** Narrow idle permission-mode change within the Host ceiling; never changes mode or model. */
+  "session/configurePermission": { role: "controller", profile: "remote-host", mutation: true },
+  /** Display-safe model catalog for a controller picker; no credentials or endpoints. */
+  "model/list": { role: "controller", profile: "remote-host", mutation: false },
   "session/fork": { role: "controller", profile: "remote-host", mutation: true },
   "session/rename": { role: "controller", profile: "remote-host", mutation: true },
   /** The Host's own deterministic first-prompt title; never a controller choice. */
@@ -1103,6 +1163,8 @@ export const RACP_SCHEMAS = {
   WorkspacePluginFilesResult: WorkspacePluginFilesResultSchema,
   RequestContext: RacpRequestContextSchema,
   Session: RacpSessionSchema,
+  ModelListResult: RacpModelListResultSchema,
+  SessionConfigureModelParams: RacpSessionConfigureModelParamsSchema,
   Turn: RacpTurnSchema,
   Cursor: RacpCursorSchema,
   EventEnvelope: RacpEventEnvelopeSchema,

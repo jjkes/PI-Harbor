@@ -525,7 +525,7 @@ stateDiagram-v2
 - 检查通过后，路由进入 `opening`，向目标发 `route.incoming { routeId, from, hs1, purpose }`。目标 15 秒内没有回 `route.accept` 或 `route.reject`，就向发起方发 `route.reject { code: "PEER_OFFLINE" }` 并丢弃路由。
 - `route.accept { routeId, hs2 }` 让路由进入 `open` 并转给发起方；`route.reject` 转给发起方后丢弃路由。
 - 数据帧只在 `open` 的路由上、只从它的两端接收，原样转给另一端，不改写、不重排（规范 `docs/spec/03-runtime/19-remote-agent-control-protocol.md:1207`）。未知 routeId 的帧丢弃并计数；发送方不是该路由的一端时，断开发送方的长连接。
-- 信用：每条路由每个方向有一个额度，初始 256 KiB。每转发一帧，额度减去整帧的字节数（18 字节头加 Noise 消息，与 §3.11 的计法相同）；帧长超过额度时，向两端发 `route.close { code: "ROUTE_CREDIT_EXCEEDED" }`。接收方的 `route.credit { bytes }` 增加反方向的额度；额度不能超过 256 KiB，超过同样关闭路由。所以中继为每条路由缓冲的数据不超过窗口（概要设计 §9.11）。
+- 信用：每条路由每个方向有一个额度，初始 256 KiB。每转发一帧，额度减去整帧的字节数（18 字节头加 Noise 消息，与 §3.11 的计法相同）；帧长超过额度时，向两端发 `route.close { code: "ROUTE_CREDIT_EXCEEDED" }`。接收方的 `route.credit { bytes }` 增加反方向的额度，中继校验后把该帧转给对端，供对端的记录层恢复发送窗口；额度不能超过 256 KiB，超过同样关闭路由。所以中继为每条路由缓冲的数据不超过窗口（概要设计 §9.11）。
 - 关闭：一端发 `route.close` 时转给另一端，删除路由。长连接断开时，它的全部路由向对端发 `route.close { code: "PEER_OFFLINE" }`。设备被移除或封禁时，关闭它的长连接，它的全部路由以 `DEVICE_BLOCKED` 关闭。
 - 撤回路由（`purpose: "withdrawal"`）另有上限：同一对设备同时只能有一条，第二条返回 `ROUTE_LIMIT`；任一方向累计转发超过 16 KiB 时以 `ROUTE_CREDIT_EXCEEDED` 关闭；30 秒没有数据帧时以 `ROUTE_LIMIT` 关闭。握手之外，正常的撤回只有一帧 `bye` 和一帧 `bye.ack`，远低于上限。这种路由不查发起方的共享开关，上限防止它被当成普通通道用。
 - 每条路由关闭时写一条审计：对端、routeId、上下行字节数、结果（§2.10）。
@@ -2031,14 +2031,14 @@ export interface AccountState {
 
 | 编号 | 组件 | 状态来源 | 调用 | 要点 |
 |---|---|---|---|---|
-| P-01 | `AccountSettingsPage` | `AccountState` | — | 六节顺序；未信任时只显示中继、账号、本机信任状态和禁用的共享开关 |
+| P-01 | `AccountSettingsPage` | `AccountState` | — | 常显账号（含本机信任状态）、远程共享和我的设备；信任尚未建立时把等待中的步骤保持展开；已信任设备的其余设置收进唯一一个“高级设置”折叠。分区只渲染行，卡片或折叠由页面决定 |
 | P-02 | `SignInSection` | `relay`、`trust` | `signIn` | 中继地址只读，注明打包时固定（多端文档 §1）；错误不区分邮箱不存在与口令错误；退避倒计时取自错误详情 |
 | P-03 | `RecoveryDialogs` | `trust: "genesisPending"` | `recoveryCreate`、`completeGenesis` | 勾选“已保存”后“完成”才可用；跳过要二次确认，并说明两个后果 |
 | P-04 | `TrustSection` | `trust: "pendingPairing"`、`self.fingerprint` | `pairingJoin` | 等待时显示本机指纹；`PAIRING_*` 错误留在本节 |
 | P-05 | `PairingDialogs` | `pairing.outgoing` | `pairingCreate`、`pairingCancel` | 倒计时按 `expiresAt`；关闭弹窗即取消；重载后配对码不再显示；另有供手机扫描的二维码，点击后才显示，弹窗打开期间禁止截屏（多端文档 §4.3） |
 | P-06 | `PairingDialogs` | `pairing.incoming` | `pairingAccept`、`pairingCancel` | “允许同步 API 密钥”默认勾选；本机没有保险库权限时禁用；加入的是手机（`wrapPub` 为 `null`）时不显示，`grantVault` 固定为 false（多端文档 §4.3） |
-| P-07 | `SharingSection` | `sharing` | `setSharing`、`setSharingPolicy` | 五种状态；未信任时禁用；放宽上限时警告；勾选“只允许本机审批”时确认文案去掉审批那句 |
-| P-08 | `DevicesSection` | `devices`、`pendingDevices`、`alerts` | `clearPendingDevice`、`dismissAlert` | 本机那一行没有“移除”；手机那一行标“只能操控远程会话”，没有 Host 和保险库权限（多端文档 §4.1） |
+| P-07 | `SharingSection` | `sharing` | `setSharing`、`setSharingPolicy` | 五种状态；未信任时禁用；开关行只显示状态徽标、共享设备数与入站计数（详情不再重复状态文字）；权限上限与只允许本机审批收在“权限与审批”折叠里，说明放进问号提示；放宽上限时警告；关闭“只允许本机审批”只显示对应确认文案 |
+| P-08 | `DevicesSection` | `devices`、`pendingDevices`、`alerts` | `clearPendingDevice`、`dismissAlert` | 本机那一行没有“移除”；手机那一行标“只能操控远程会话”，没有 Host 和保险库权限（多端文档 §4.1）；待配对设备只在存在时显示 |
 | P-09 | `DevicesSection` | `removals` | `removeDevice` | 移除有保险库权限的设备时，确认文案说明会轮换，并提示到服务商处轮换真正的密钥 |
 | P-10 | `RecoveryDialogs` | `recovery` | `recoveryCreate`、`recoveryReplace` | 新密钥只显示一次；没有旧密钥时提示 72 小时 |
 | P-11 | `RecoveryDialogs` | `trust: "recoveryReview"`、`devices`、`reviewNeedsKey` | `recoveryUse`、`recoveryConfirmReview` | 每一行确认或移除后，“完成加入”才可用；重启后要求重新输入恢复密钥 |
@@ -2052,6 +2052,13 @@ export interface AccountState {
 | P-19 | `AccountAlerts` | `disabledReason`、`alerts` | `dismissAlert`、`signOut` | 停用账号功能的三种用 `role="alert"`，其余用 `role="status"` |
 | P-20 | `SignInSection` | `undeliveredWithdrawals` | `signOut` | 切换账号就是退出后再登录 |
 | P-21 | `TrustSection` | `disabledReason: "genesis_changed"` | `signOut` | 提示重新配对；中继上的旧保险库不再使用，本机已有的 provider 配置和密钥保留（§6.8）；退出时丢弃为旧链固定的状态（§3.13） |
+
+账号页的分层：
+
+- 常显：账号（已登录时含邮箱、退出登录和本机状态徽标/指纹）、远程共享、我的设备；安全告警仍只在有内容时出现在最前。
+- 信任尚未建立的设备，把当前等待的步骤直接展开：`pendingPairing` 显示配对码加入、恢复密钥加入和控制码，`genesisPending`、`recoveryReview` 显示恢复密钥流程。
+- 已信任设备把添加设备（配对）、恢复密钥、远程控制授权、保险库同步和修改密码收进一个“高级设置”折叠；折叠内各区块再以子折叠列出，默认收起。共享卡片的权限设置使用单独的“权限与审批”折叠。
+- 各区段组件只渲染行（`SettingsRow`），由页面决定用 `SettingsCard`（常显或等待中的步骤）还是 `SettingsDisclosure`（高级设置）承载；`accountSections(state)` 是判断区块归属的唯一来源。
 
 ### 7.5 文案与 i18n
 

@@ -102,6 +102,7 @@ import {
 } from "../features/project-workspace/ProjectWorkspaceSidebarSection";
 import { ProjectWorkspaceDialogs } from "../features/project-workspace/ProjectWorkspaceDialogs";
 import { SidebarMenuPanel, sidebarMenuKeyDown } from "./SidebarMenuPanel";
+import { SidebarAccountMenu } from "./settings/account/SidebarAccountMenu";
 import {
   sidebarMenuAction,
   sidebarMenuCheck,
@@ -2796,6 +2797,7 @@ export function Sidebar({
 
         <div className="sidebar-footer no-drag">
           <div className="footer-actions">
+            <SidebarAccountMenu />
             <TooltipButton
               type="button"
               className={`footer-action ${page === "settings" ? "active" : ""}`}

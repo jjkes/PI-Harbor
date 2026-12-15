@@ -150,7 +150,11 @@ describe("DeviceLink handshake", () => {
 
     socket.receive({ type: "link.ready", serverTime: SERVER_TIME });
     expect(rig.link.state()).toBe("ready");
-    expect(socket.framesOf("presence.set")[0]).toEqual({ type: "presence.set", sharing: false });
+    expect(socket.framesOf("presence.set")[0]).toEqual({
+      type: "presence.set",
+      sharing: false,
+      signedOut: false,
+    });
     expect(rig.pulls.count).toBe(1);
     // Presence is published before the ledger is pulled.
     expect(rig.framesAtPull[0]).toContain("presence.set");

@@ -167,3 +167,24 @@ export {
   VaultRotator,
   type VaultRotatorOptions,
 } from "./vault-rotator.js";
+
+/*
+ * The directed pairing and strict reset contracts (account and devices design
+ * 2026-12-15 §§4-6). They are defined once in `@pi-harbor/shared/relay` and
+ * re-exported here, so a client of this entry point never has to reach into
+ * the shared package for them.
+ */
+export type {
+  AccountCapabilities,
+  DirectedPairingAuthorizeRequest,
+  DirectedPairingAuthorizeResponse,
+  DirectedPairingCreateRequest,
+  DirectedPairingPhase,
+  DirectedPairingRespondRequest,
+  DirectedPairingResultRequest,
+  DirectedRequest,
+  DirectedRequestId,
+  DirectedRequestList,
+  DirectedResult,
+  PasswordResetRequest,
+} from "@pi-harbor/shared/relay";

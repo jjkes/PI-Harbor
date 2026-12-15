@@ -5,7 +5,7 @@ import type { AccountState } from "@pi-harbor/shared";
 import { accountClient, toAccountFailure } from "../../../features/account/account-client";
 import { pairingCountdown } from "../../../features/account/account-view-model";
 import { applyAccountState } from "../../../features/account/useAccountState";
-import { SettingsCard, SettingsRow } from "../../../features/settings/primitives";
+import { SettingsRow } from "../../../features/settings/primitives";
 import { Button, Input } from "../../ui";
 
 const SIX_DIGITS = /^[0-9]{6}$/;
@@ -19,12 +19,11 @@ function failureKey(error: unknown) {
 }
 
 export function ControlCodeSection({ state }: { state: AccountState }) {
-  const { t } = useTranslation();
   return (
-    <SettingsCard title={t("settings.account.controlCode.title")}>
+    <>
       <ShowControlCode />
       {state.trust === "trusted" ? <AuthorizeController state={state} /> : null}
-    </SettingsCard>
+    </>
   );
 }
 

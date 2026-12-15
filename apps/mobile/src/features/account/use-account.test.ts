@@ -12,7 +12,12 @@ const mount = vi.hoisted(() => ({
 vi.mock("react", () => ({
   useState: (value: unknown) => [typeof value === "function" ? value() : value, mount.update],
   useRef: (current: unknown) => ({ current }),
-  useEffect: (effect: () => () => void) => mount.cleanup.push(effect()),
+  // An effect without a cleanup is legitimate (the account-switch effect has
+  // none); only real cleanup functions are collected and run.
+  useEffect: (effect: () => unknown) => {
+    const cleanup = effect();
+    if (typeof cleanup === "function") mount.cleanup.push(cleanup as () => void);
+  },
   useMemo: (compute: () => unknown) => compute(),
   useCallback: (callback: unknown) => callback,
 }));
@@ -58,12 +63,18 @@ it("ignores unconfirmed sharing and notifies the same account service after a sa
   const start = vi.spyOn(session, "startAccountSession");
   try {
     const controller = useAccount({ documents });
-    await vi.waitFor(() => expect(mount.update).toHaveBeenCalledWith(true));
-    const sharing = start.mock.calls[0]?.[0].sharing;
-    expect(sharing?.()).toBe(false);
-    expect(mount.update).toHaveBeenCalledWith(expect.objectContaining({ sharingEnabled: false, sharingConfirmed: false }));
+    // Startup is asynchronous and publishes its owner last, after the real
+    // session started; an earlier `true` state update is not that signal.
+    await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(1));
     const startup = await start.mock.results[0]?.value;
     if (!startup?.ok) throw new Error("expected account startup");
+    await vi.waitFor(() =>
+      expect(mount.update).toHaveBeenCalledWith(expect.objectContaining({ service: startup.service })),
+    );
+    const sharing = start.mock.calls[0]?.[0].sharing;
+    expect(sharing?.()).toBe(false);
+    expect(mount.update).toHaveBeenCalledWith(true);
+    expect(mount.update).toHaveBeenCalledWith(expect.objectContaining({ sharingEnabled: false, sharingConfirmed: false }));
     const changes: boolean[] = [];
     startup.service.onChange(() => changes.push(sharing?.() ?? false));
     documents.put.mockRejectedValueOnce(new Error("storage unavailable"));
@@ -86,7 +97,14 @@ it("submits once, reports a network failure without raw details and allows a man
   vi.stubGlobal("fetch", fetch);
   try {
     const controller = useAccount({ documents });
-    await vi.waitFor(() => expect(mount.update).toHaveBeenCalledWith(true));
+    // The owner is published last, after the real session started and the
+    // startup capability probe already used this transport.
+    await vi.waitFor(() =>
+      expect(mount.update).toHaveBeenCalledWith(expect.objectContaining({ service: expect.anything() })),
+    );
+    expect(mount.update).toHaveBeenCalledWith(true);
+    // Only the sign-in submissions are counted from here on.
+    fetch.mockClear();
     const input = { email: "phone@example.com", password: "test-password" };
     await Promise.all([controller.signIn(input), controller.signIn(input)]);
     expect(fetch).toHaveBeenCalledOnce();

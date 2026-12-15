@@ -1,19 +1,23 @@
-import type { AgentEvent, RacpEventEnvelope, RacpSessionSnapshot, UiMessage } from "@pi-harbor/shared";
+import type { AgentEvent, RacpEventEnvelope, RacpPolicy, RacpSessionSnapshot, UiMessage } from "@pi-harbor/shared";
 
 import type { HostLink, Subscription, Unsubscribe } from "../hosts/host-link";
 import { type ConversationControls, conversationControls } from "./controls";
+import { type ConversationModel, conversationModels } from "./models";
+import { type ConversationPermission, conversationPermission } from "./permissions";
 import { type ConversationPrompts, conversationPrompts } from "./prompts";
 import { applyAgentEvent, seedFromItems, type Transcript } from "./transcript";
 
 /** The registry owns the connection. Legacy viewers have no control grant. */
 export type ConversationLink = Pick<HostLink, "state" | "attach" | "subscribe" | "onEvent" | "onStateChange"> &
-  Partial<Pick<HostLink, "controls">>;
+  Partial<Pick<HostLink, "controls" | "policy">>;
 
 export type ConversationView =
   | { readonly status: "loading" | "offline" | "failed" }
   | { readonly status: "ready"; readonly title: string; readonly transcript: Transcript;
       readonly prompts: ConversationPrompts;
-      readonly controls: ConversationControls | null };
+      readonly controls: ConversationControls | null;
+      readonly model: ConversationModel;
+      readonly permission: ConversationPermission };
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
@@ -47,6 +51,12 @@ function renderable(event: unknown): event is AgentEvent {
   }
 }
 
+function activeToolEvent(content: unknown): AgentEvent | null {
+  if (!record(content)) return null;
+  if (typeof content.toolCallId !== "string" || typeof content.toolName !== "string") return null;
+  return { type: "tool_start", toolCallId: content.toolCallId, toolName: content.toolName, args: content.args };
+}
+
 function initialTranscript(snapshot: RacpSessionSnapshot): Transcript {
   let transcript = seedFromItems(snapshot.items.filter((item) => message(item.content)));
   for (const item of [...snapshot.items, ...snapshot.activeItems]) {
@@ -56,6 +66,10 @@ function initialTranscript(snapshot: RacpSessionSnapshot): Transcript {
     } else {
       const event = record(content) && "event" in content ? content.event : content;
       if (renderable(event)) transcript = applyAgentEvent(transcript, event, item);
+      else if (item.status === "streaming") {
+        const tool = activeToolEvent(content);
+        if (tool !== null) transcript = applyAgentEvent(transcript, tool, item);
+      }
     }
   }
   return transcript;
@@ -115,6 +129,8 @@ export function watchConversation(
     const current = () => !stopped && host.state === "connected" && host.controls === grant;
     const controls = grant ? conversationControls(snapshot, grant, current, flush) : null;
     const prompts = conversationPrompts(snapshot, grant, current, flush);
+    const models = conversationModels(snapshot, grant, current, flush);
+    const permission = conversationPermission(snapshot, grant, host.policy ?? null, current, flush);
     disposePrompts = prompts.dispose;
 
     async function acknowledge() {
@@ -137,7 +153,7 @@ export function watchConversation(
       timer = undefined;
       if (!stopped && subscription) publish({
         status: "ready", title: snapshot.session.title, transcript, controls: controls?.view() ?? null,
-        prompts: prompts.view(),
+        prompts: prompts.view(), model: models.view(), permission: permission.view(),
       });
     }
 
@@ -154,7 +170,9 @@ export function watchConversation(
         if (seen.size > 512) seen.delete(seen.values().next().value ?? "");
       }
       const promptsChanged = prompts.event(frame);
-      if ((controls?.event(frame) || promptsChanged) && subscription) flush();
+      const modelsChanged = models.event(frame);
+      const permissionChanged = permission.event(frame);
+      if ((controls?.event(frame) || promptsChanged || modelsChanged || permissionChanged) && subscription) flush();
       if (frame.kind !== "item.started" && frame.kind !== "item.completed" && frame.kind !== "item.delta" &&
           frame.kind !== "tool.progress" && frame.kind !== "turn.failed") return;
       if (!record(frame.payload) || !renderable(frame.payload.event)) return;
@@ -166,6 +184,7 @@ export function watchConversation(
     subscription = active;
     if (host.state !== "connected") return fail("offline");
     void acknowledge();
+    void models.view().load();
     flush();
   }
 

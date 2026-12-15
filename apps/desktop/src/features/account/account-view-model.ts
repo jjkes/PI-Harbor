@@ -420,22 +420,36 @@ export type AccountSectionVisibility = {
   local: boolean;
   devices: boolean;
   sharing: boolean;
+  /** Joining this device: the pairing-code form. */
   pairing: boolean;
+  /** Recovery key setup, review, or joining with a recovery key. */
+  recovery: boolean;
+  /** A pending device's control code. */
+  controlCode: boolean;
+  /** What a trusted device changes rarely, behind one disclosure. */
   advanced: boolean;
 };
 
+/**
+ * A device whose trust is still being established keeps the step it is waiting
+ * on in the open; only a trusted device folds the occasional setup under the
+ * Advanced disclosure.
+ */
 export function accountSections(state: AccountState | null): AccountSectionVisibility {
   const signedIn = state !== null && state.email !== null;
-  const trusted = state?.trust === "trusted";
+  const trust = state?.trust;
   return {
     account: true,
     local: signedIn,
-    devices: trusted,
+    devices: trust === "trusted",
     // A signed-in but untrusted device still shows the switch (disabled), so
     // the user learns what membership would give them (design P-04).
     sharing: signedIn,
-    pairing: signedIn,
-    advanced: trusted,
+    pairing: trust === "pendingPairing",
+    recovery:
+      trust === "genesisPending" || trust === "pendingPairing" || trust === "recoveryReview",
+    controlCode: trust === "pendingPairing",
+    advanced: trust === "trusted",
   };
 }
 
@@ -731,4 +745,509 @@ export const ALERT_DISMISS_ARIA_KEY = "settings.account.alerts.dismissAria";
 export function alertSignOutAvailable(state: AccountState | null): boolean {
   if (!state || !state.relay.configured || state.email === null) return false;
   return state.trust === "disabled" || state.trust === "removed";
+}
+
+/* --------------------------------------------------------- account hub --- */
+
+/**
+ * The three subviews of the account destination (design §2). Switching one is
+ * navigation only: no trust, grant or sharing state changes with it.
+ */
+export const ACCOUNT_HUB_SUBVIEWS = ["devices", "sharing", "security"] as const;
+
+export type AccountHubSubview = (typeof ACCOUNT_HUB_SUBVIEWS)[number];
+
+export function accountHubTabKey(subview: AccountHubSubview): string {
+  return `settings.account.hub.tabs.${subview}`;
+}
+
+/* -------------------------------------------------- directed requests --- */
+
+/**
+ * The request shape the renderer reads. It is declared here rather than
+ * imported so this module stays free of the IPC client; the client's
+ * `DirectedRequest` is structurally identical.
+ */
+export type DirectedRequestPhase =
+  | "waiting"
+  | "ready"
+  | "confirming"
+  | "granted"
+  | "declined"
+  | "canceled"
+  | "expired"
+  | "failed";
+
+export type DirectedRequestView = {
+  readonly id: string;
+  readonly hostDeviceId: string;
+  readonly controllerDeviceId: string;
+  readonly initiator: "host" | "controller";
+  readonly phase: DirectedRequestPhase;
+  readonly expiresAt: string;
+};
+
+const DIRECTED_TERMINAL_PHASES: ReadonlySet<DirectedRequestPhase> = new Set<DirectedRequestPhase>([
+  "granted",
+  "declined",
+  "canceled",
+  "expired",
+  "failed",
+]);
+
+export function isDirectedTerminal(phase: DirectedRequestPhase): boolean {
+  return DIRECTED_TERMINAL_PHASES.has(phase);
+}
+
+/**
+ * A request this machine may still act on. A terminal phase is never live, and
+ * with a clock a deadline that has already passed is stale here even before the
+ * relay's next answer says so.
+ */
+export function directedIsLive(request: DirectedRequestView, now?: number): boolean {
+  if (isDirectedTerminal(request.phase)) return false;
+  if (now === undefined) return true;
+  return !pairingCountdown(request.expiresAt, now).expired;
+}
+
+/** The role this machine plays, or `null` when it is not a party. */
+export function directedLocalRole(
+  request: DirectedRequestView,
+  selfDeviceId: string | null | undefined,
+): "host" | "controller" | null {
+  if (!selfDeviceId) return null;
+  if (request.hostDeviceId === selfDeviceId) return "host";
+  if (request.controllerDeviceId === selfDeviceId) return "controller";
+  return null;
+}
+
+export function directedPeerDeviceId(
+  request: DirectedRequestView,
+  selfDeviceId: string | null | undefined,
+): string | null {
+  const role = directedLocalRole(request, selfDeviceId);
+  if (role === "host") return request.controllerDeviceId;
+  if (role === "controller") return request.hostDeviceId;
+  return null;
+}
+
+/**
+ * A live request needs this machine when the next step is ours: a peer that
+ * has not answered yet, or a code only this machine can enter. Waiting on the
+ * other end is not actionable, so it never inflates the count.
+ */
+export function directedNeedsLocalAction(
+  request: DirectedRequestView,
+  selfDeviceId: string | null | undefined,
+  now?: number,
+): boolean {
+  if (!directedIsLive(request, now)) return false;
+  const role = directedLocalRole(request, selfDeviceId);
+  if (role === null) return false;
+  if (role === "host") return request.phase === "ready";
+  return request.phase === "waiting";
+}
+
+/** The footer count: actionable requests, never online devices. */
+export function countActionableDirectedRequests(
+  requests: readonly DirectedRequestView[],
+  selfDeviceId: string | null | undefined,
+  now?: number,
+): number {
+  return requests.filter((request) => directedNeedsLocalAction(request, selfDeviceId, now)).length;
+}
+
+export type DirectedAction = "accept" | "decline" | "cancel";
+
+/**
+ * The answers this machine may give, in the relay's own rules:
+ *
+ * - only a request that is still waiting or still holds a live code can be
+ *   answered at all;
+ * - the side that started the request can only cancel it, never decline it;
+ * - the invited side can decline — including the Host a controller asked first,
+ *   whose ready request may still be refused;
+ * - only the invited controller of a Host invitation can accept, and only while
+ *   the invitation waits;
+ * - a redeemed (`confirming`) request and every terminal one offer nothing:
+ *   the Host has already written its own grant, so no answer may undo it.
+ */
+export function directedAvailableActions(
+  request: DirectedRequestView,
+  selfDeviceId: string | null | undefined,
+  now?: number,
+): readonly DirectedAction[] {
+  const role = directedLocalRole(request, selfDeviceId);
+  if (role === null) return [];
+  if (!directedIsLive(request, now)) return [];
+  if (request.phase !== "waiting" && request.phase !== "ready") return [];
+  const actions: DirectedAction[] = [];
+  if (request.phase === "waiting" && role === "controller" && request.initiator === "host") {
+    actions.push("accept");
+  }
+  actions.push(request.initiator === role ? "cancel" : "decline");
+  return actions;
+}
+
+/** Only the Host redeems a code, and only while the request still holds one. */
+export function directedCanRedeem(
+  request: DirectedRequestView,
+  selfDeviceId: string | null | undefined,
+  now?: number,
+): boolean {
+  return (
+    directedLocalRole(request, selfDeviceId) === "host" &&
+    request.phase === "ready" &&
+    directedIsLive(request, now)
+  );
+}
+
+/** A code is shown only to the controller whose live request still holds it. */
+export function directedCanShowCode(
+  request: DirectedRequestView,
+  selfDeviceId: string | null | undefined,
+  now?: number,
+): boolean {
+  return (
+    directedLocalRole(request, selfDeviceId) === "controller" &&
+    request.phase === "ready" &&
+    directedIsLive(request, now)
+  );
+}
+
+/** Actionable first, then the soonest deadline; the id breaks ties. */
+export function sortDirectedRequests(
+  requests: readonly DirectedRequestView[],
+  selfDeviceId: string | null | undefined,
+  now?: number,
+): DirectedRequestView[] {
+  const rank = (request: DirectedRequestView) =>
+    directedNeedsLocalAction(request, selfDeviceId, now) ? 0 : 1;
+  return [...requests].sort((left, right) => {
+    const byRank = rank(left) - rank(right);
+    if (byRank !== 0) return byRank;
+    const byDeadline = left.expiresAt.localeCompare(right.expiresAt);
+    return byDeadline !== 0 ? byDeadline : left.id.localeCompare(right.id);
+  });
+}
+
+/**
+ * The live request between this machine and one peer, if there is one. With a
+ * `localRole` the match also follows the direction: a candidate that would make
+ * this machine the Host only matches a request this machine hosts.
+ */
+export function liveDirectedRequest(
+  requests: readonly DirectedRequestView[],
+  selfDeviceId: string | null | undefined,
+  peerDeviceId: string,
+  localRole?: "host" | "controller",
+): DirectedRequestView | null {
+  for (const request of requests) {
+    if (isDirectedTerminal(request.phase)) continue;
+    const role = directedLocalRole(request, selfDeviceId);
+    if (role === null) continue;
+    if (localRole !== undefined && role !== localRole) continue;
+    if (directedPeerDeviceId(request, selfDeviceId) === peerDeviceId) return request;
+  }
+  return null;
+}
+
+export const DIRECTED_PHASE_KEYS: Record<DirectedRequestPhase, string> = {
+  waiting: "settings.account.hub.requests.phaseWaiting",
+  ready: "settings.account.hub.requests.phaseReady",
+  confirming: "settings.account.hub.requests.phaseConfirming",
+  granted: "settings.account.hub.requests.phaseGranted",
+  declined: "settings.account.hub.requests.phaseDeclined",
+  canceled: "settings.account.hub.requests.phaseCanceled",
+  expired: "settings.account.hub.requests.phaseExpired",
+  failed: "settings.account.hub.requests.phaseFailed",
+};
+
+export function directedPhaseKey(phase: DirectedRequestPhase): string {
+  return DIRECTED_PHASE_KEYS[phase];
+}
+
+const DIRECTED_PHASE_TONES: Record<DirectedRequestPhase, UiTone> = {
+  waiting: "warning",
+  ready: "warning",
+  confirming: "neutral",
+  granted: "success",
+  declined: "neutral",
+  canceled: "neutral",
+  expired: "neutral",
+  failed: "error",
+};
+
+export function directedPhaseTone(phase: DirectedRequestPhase): UiTone {
+  return DIRECTED_PHASE_TONES[phase];
+}
+
+/**
+ * Copy key naming the direction from this machine's point of view.
+ *
+ * The local role alone is not the direction: a request the peer started reads
+ * differently from one this machine started. A trusted Host that was asked for
+ * access shows "the device requests this computer", never "this computer
+ * invites the device".
+ */
+export function directedDirectionKey(
+  request: DirectedRequestView,
+  selfDeviceId: string | null | undefined,
+): string {
+  const localRole = directedLocalRole(request, selfDeviceId);
+  const localStarted = localRole !== null && request.initiator === localRole;
+  if (localRole === "host") {
+    return localStarted
+      ? "settings.account.hub.requests.directionHost"
+      : "settings.account.hub.requests.directionController";
+  }
+  return localStarted
+    ? "settings.account.hub.requests.directionLocalRequest"
+    : "settings.account.hub.requests.directionPeerInvite";
+}
+
+export const DIRECTED_CODE_LENGTH = 6;
+
+/** Digits only, leading zeros kept, never longer than six. */
+export function normalizeDirectedCode(value: string): string {
+  return value.replace(/[^0-9]/g, "").slice(0, DIRECTED_CODE_LENGTH);
+}
+
+export function isCompleteDirectedCode(value: string): boolean {
+  return normalizeDirectedCode(value).length === DIRECTED_CODE_LENGTH;
+}
+
+/* ------------------------------------------------- pairing candidates --- */
+
+export type DirectedCandidate = {
+  readonly deviceId: string;
+  readonly label: string;
+  readonly platform: string;
+  readonly fingerprint: string;
+  /** The role this machine would play; the peer takes the other one. */
+  readonly localRole: "host" | "controller";
+  /** A live request with this peer replaces the start action. */
+  readonly live: DirectedRequestView | null;
+};
+
+/** Reads the host role from the device summary; the platform never decides it. */
+function hostFlag(device: unknown): boolean {
+  return (device as { isHost?: unknown } | null | undefined)?.isHost === true;
+}
+
+/**
+ * Who this machine may start a directed request with, one candidate per
+ * direction.
+ *
+ * Only a trusted machine that is itself a Host may invite a controller (§3.3):
+ * an untrusted machine, and a computer without a ledger Host id, never send an
+ * invitation. Every other device is a target in the direction its own role
+ * allows:
+ *
+ * - A peer that runs a Host (`isHost === true`) may be asked to host this
+ *   machine, and — when this machine can invite — may also be invited, so two
+ *   computers that both run a Host pair either way.
+ * - A peer that is not a Host can only ever be the controller this machine
+ *   invites: a joined phone, and a row whose role the mapping did not report,
+ *   are never treated as a Host. The platform never decides a role.
+ * - A pending device is not on the chain yet, so a trusted Host may invite it
+ *   as a controller; it is never asked to host anything, and it is not offered
+ *   twice once the same id is already on the chain.
+ *
+ * Each candidate only matches a live request in its own direction, and self
+ * and duplicates are never offered.
+ */
+export function directedCandidates(
+  state: AccountState | null,
+  requests: readonly DirectedRequestView[],
+): DirectedCandidate[] {
+  if (!state || state.email === null) return [];
+  const selfId = state.self?.deviceId ?? null;
+  if (selfId === null) return [];
+  // Trust and the ledger's own Host id both have to hold before this machine
+  // may invite anybody.
+  const canInvite = state.trust === "trusted" && hostFlag(state.self);
+  const candidates: DirectedCandidate[] = [];
+  const seen = new Set<string>();
+  const offer = (
+    deviceId: string,
+    label: string,
+    platform: string,
+    fingerprint: string,
+    peerIsHost: boolean,
+  ) => {
+    if (deviceId === selfId || seen.has(deviceId)) return;
+    seen.add(deviceId);
+    const directions: readonly ("host" | "controller")[] = [
+      ...(canInvite ? (["host"] as const) : []),
+      ...(peerIsHost ? (["controller"] as const) : []),
+    ];
+    for (const localRole of directions) {
+      candidates.push({
+        deviceId,
+        label,
+        platform,
+        fingerprint,
+        localRole,
+        live: liveDirectedRequest(requests, selfId, deviceId, localRole),
+      });
+    }
+  };
+  for (const device of state.devices) {
+    if (device.isSelf) continue;
+    // An absent `isHost` is not a Host: only the ledger's own Host id decides,
+    // so a phone or a computer without one is never asked to host.
+    offer(
+      device.deviceId,
+      device.label,
+      device.platform,
+      device.fingerprint,
+      device.isHost === true,
+    );
+  }
+  for (const pending of state.pendingDevices ?? []) {
+    // Not on the chain yet, and never a Host: it can only be invited.
+    offer(pending.deviceId, pending.label, pending.platform, pending.fingerprint, false);
+  }
+  return candidates;
+}
+
+/** A grant can be withdrawn without removing the device from the account. */
+export function canRevokeController(state: AccountState | null, deviceId: string): boolean {
+  if (!state || state.trust !== "trusted") return false;
+  if (state.self?.deviceId === deviceId) return false;
+  return (state.authorizedControllerIds ?? []).includes(deviceId);
+}
+
+/* ------------------------------------------------------ footer menu --- */
+
+export type AccountMenuEntryId =
+  | "unavailable"
+  | "signIn"
+  | "recover"
+  | "review"
+  | "devices"
+  | "pairDevice"
+  | "finishSetup"
+  | "sharing"
+  | "security"
+  | "signOut";
+
+export type AccountMenuEntry = {
+  readonly id: AccountMenuEntryId;
+  readonly key: string;
+  /** The subview the entry opens; `null` opens the account page itself. */
+  readonly subview: AccountHubSubview | null;
+};
+
+export type AccountMenuModel = {
+  readonly signedIn: boolean;
+  /** The initial shown on the collapsed button; never an address. */
+  readonly initial: string;
+  /** Actionable requests, not online devices. */
+  readonly count: number;
+  readonly deviceCount: number;
+  readonly entries: readonly AccountMenuEntry[];
+};
+
+/** Devices counted once each, this device included. */
+export function accountDeviceCount(state: AccountState | null): number {
+  if (!state) return 0;
+  const ids = new Set<string>();
+  for (const device of state.devices) ids.add(device.deviceId);
+  if (state.self?.deviceId) ids.add(state.self.deviceId);
+  return ids.size;
+}
+
+/**
+ * The sidebar footer menu. Entries navigate; none of them authorizes anything,
+ * toggles sharing or mints a code.
+ */
+export function accountMenuModel(
+  state: AccountState | null,
+  requests: readonly DirectedRequestView[] = [],
+): AccountMenuModel {
+  const email = state?.email ?? null;
+  const initial = email !== null && email.trim().length > 0 ? email.trim().charAt(0).toUpperCase() : "";
+  const deviceCount = accountDeviceCount(state);
+  if (!state || !state.relay.configured) {
+    return {
+      signedIn: false,
+      initial,
+      count: 0,
+      deviceCount,
+      entries: [{ id: "unavailable", key: "settings.account.hub.menu.unavailable", subview: null }],
+    };
+  }
+  if (email === null) {
+    return {
+      signedIn: false,
+      initial,
+      count: 0,
+      deviceCount,
+      entries: [
+        { id: "signIn", key: "settings.account.hub.menu.signIn", subview: null },
+        { id: "recover", key: "settings.account.hub.menu.recover", subview: null },
+      ],
+    };
+  }
+  const count = countActionableDirectedRequests(requests, state.self?.deviceId ?? null);
+  const entries: AccountMenuEntry[] = [];
+  if (count > 0) {
+    entries.push({ id: "review", key: "settings.account.hub.menu.review", subview: "devices" });
+  }
+  if (state.trust === "recoveryReview" || state.trust === "disabled" || state.trust === "removed") {
+    // A review or a stopped device promotes its next safe action instead.
+    entries.push({ id: "security", key: "settings.account.hub.menu.security", subview: "security" });
+  } else {
+    entries.push({ id: "devices", key: "settings.account.hub.menu.devices", subview: "devices" });
+    entries.push(
+      state.trust === "trusted"
+        ? { id: "pairDevice", key: "settings.account.hub.menu.pairDevice", subview: "devices" }
+        : { id: "finishSetup", key: "settings.account.hub.menu.finishSetup", subview: "devices" },
+    );
+    entries.push({ id: "sharing", key: "settings.account.hub.menu.sharing", subview: "sharing" });
+    entries.push({ id: "security", key: "settings.account.hub.menu.security", subview: "security" });
+  }
+  entries.push({ id: "signOut", key: "settings.account.hub.menu.signOut", subview: null });
+  return { signedIn: true, initial, count, deviceCount, entries };
+}
+
+/* ------------------------------------------------------ password reset --- */
+
+export type PasswordResetFormState = {
+  email: string;
+  resetCode: string;
+  newPassword: string;
+  confirm: string;
+};
+
+export type PasswordResetField = keyof PasswordResetFormState;
+
+export type PasswordResetValidation = {
+  valid: boolean;
+  errors: Partial<Record<PasswordResetField, string>>;
+};
+
+/**
+ * A reset code is not an activation code, a control code or a recovery key, so
+ * this form never accepts one in place of another.
+ */
+export function validatePasswordReset(form: PasswordResetFormState): PasswordResetValidation {
+  const errors: PasswordResetValidation["errors"] = {};
+  const email = form.email.trim();
+  if (email.length === 0) {
+    errors.email = "settings.account.signIn.errorEmail";
+  } else if (email.length > EMAIL_MAX_LENGTH || !EMAIL_SHAPE.test(email)) {
+    errors.email = "settings.account.signIn.errorEmailFormat";
+  }
+  if (form.resetCode.trim().length === 0) {
+    errors.resetCode = "settings.account.hub.reset.errorCode";
+  }
+  if (form.newPassword.length < PASSWORD_MIN_LENGTH || form.newPassword.length > PASSWORD_MAX_LENGTH) {
+    errors.newPassword = "settings.account.advanced.errorNext";
+  } else if (form.newPassword !== form.confirm) {
+    errors.confirm = "settings.account.hub.reset.errorConfirm";
+  }
+  return { valid: Object.keys(errors).length === 0, errors };
 }

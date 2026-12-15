@@ -22,6 +22,8 @@ import type { ScreenProps } from "./types";
 
 export type NotificationsScreenProps = ScreenProps & {
   readonly notifications: NotificationsController;
+  /** §3: the local switches work while signed out; the account row offers sign-in. */
+  readonly onOpenSignIn?: () => void;
 };
 
 const SCOPE_OPTIONS: readonly { readonly value: ApprovalNotificationScope; readonly key: string }[] = [
@@ -42,7 +44,7 @@ function checklistIcon(id: ChecklistItem["id"]) {
   }
 }
 
-export function NotificationsScreen({ notifications, t, theme }: NotificationsScreenProps) {
+export function NotificationsScreen({ notifications, t, theme, onOpenSignIn }: NotificationsScreenProps) {
   const { view, busy, failureKey } = notifications;
   const p = theme.palette;
   const disabled = busy;
@@ -60,6 +62,11 @@ export function NotificationsScreen({ notifications, t, theme }: NotificationsSc
   return (
     <Screen theme={theme}>
       <Heading theme={theme}>{t("mobile.nav.notifications")}</Heading>
+
+      {/* §3: the switches below are local and work while signed out. */}
+      {!view.service.conditions.signedIn && onOpenSignIn !== undefined && (
+        <Button theme={theme} label={t("mobile.account.signInAction")} onPress={onOpenSignIn} />
+      )}
 
       <View style={divider}>
         <View style={styles.switchRow}>

@@ -154,6 +154,25 @@ export function fakeOperations(sessions: Map<string, SessionSummary>): RacpHostO
         sessions.set(sessionId, next);
         return next;
       },
+      async configureModel(sessionId, input) {
+        const current = sessions.get(sessionId);
+        if (!current) throw new RacpError("NOT_FOUND", "session");
+        const next: SessionSummary = {
+          ...current,
+          providerId: input.providerId,
+          modelId: input.modelId,
+          ...(input.thinkingLevel ? { thinkingLevel: input.thinkingLevel as SessionSummary["thinkingLevel"] } : {}),
+        };
+        sessions.set(sessionId, next);
+        return next;
+      },
+      async configurePermission(sessionId, input) {
+        const current = sessions.get(sessionId);
+        if (!current) throw new RacpError("NOT_FOUND", "session");
+        const next = { ...current, permissionMode: input.permissionMode };
+        sessions.set(sessionId, next);
+        return next;
+      },
       async fork(sessionId) {
         const current = sessions.get(sessionId);
         if (!current) throw new RacpError("NOT_FOUND", "session");
@@ -190,6 +209,20 @@ export function fakeOperations(sessions: Map<string, SessionSummary>): RacpHostO
       },
       async browse(path) {
         return { path: path ?? "/home/user", entries: [{ name: "work", path: `${path ?? "/home/user"}/work` }] };
+      },
+    },
+    models: {
+      async list() {
+        return {
+          providers: [{
+            id: "p1",
+            name: "Provider One",
+            models: [
+              { modelId: "m1", label: "Model One", reasoning: true, defaultThinkingLevel: "medium", thinkingLevels: ["off", "low", "medium", "high"] },
+              { modelId: "m2", reasoning: false, thinkingLevels: ["off"] },
+            ],
+          }],
+        };
       },
     },
     workspace: {

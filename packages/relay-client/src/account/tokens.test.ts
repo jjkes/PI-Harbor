@@ -6,7 +6,7 @@ import { RelayAccountClient } from "./client.js";
 import { RelayError } from "./errors.js";
 import { createNodeSigningPort } from "../node.js";
 import { nodeCrypto } from "../protocol/node-crypto.js";
-import { AccountDocuments, cryptoSecretProtector, memoryAccountStore } from "./store.js";
+import { AccountDocuments, cryptoSecretProtector, memoryAccountStore, openTokens, sealTokens } from "./store.js";
 import { TokenManager } from "./tokens.js";
 import { RelayTransport } from "./transport.js";
 
@@ -147,5 +147,24 @@ describe("TokenManager", () => {
     expect(restarted.currentAccessToken()).toBe(first.accessToken);
     expect(restarted.accessExpiresAt()).toBe(first.accessExpiresAt);
     expect(relay.loginCalls).toBe(1);
+  });
+
+  it("reads the sealed tokens on a runtime without TextDecoder (Hermes)", async () => {
+    const protector = cryptoSecretProtector(nodeCrypto, Uint8Array.from({ length: 32 }, (_, index) => index + 1));
+    const tokens = {
+      accessToken: "access-token",
+      refreshToken: "refresh-token",
+      accessExpiresAt: "2026-12-15T03:00:00.000Z",
+      refreshExpiresAt: "2026-12-22T03:00:00.000Z",
+    };
+    const blob = await sealTokens(protector, tokens);
+    const original = globalThis.TextDecoder;
+    // Hermes has no TextDecoder; the phone must still open its own tokens.
+    Reflect.set(globalThis, "TextDecoder", undefined);
+    try {
+      await expect(openTokens(protector, blob)).resolves.toEqual(tokens);
+    } finally {
+      Reflect.set(globalThis, "TextDecoder", original);
+    }
   });
 });

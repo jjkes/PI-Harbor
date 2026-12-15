@@ -245,6 +245,65 @@ Settings is a **full-window page** that replaces the app sidebar + main chrome (
 - File-open target, menu-bar behavior, and bottom-panel behavior are not
   rendered until their host-backed settings schemas and runtime effects exist.
 
+### Account & devices
+
+The `account` destination stays in the `System` / `系统` cluster and is
+labelled **Account & devices**. The footer account menu, the Settings rail and
+remote-sharing shortcuts all open this same page in the full-window Settings
+shell. Search terms for pairing, codes, recovery, password, sharing and vault
+select the right subview and focus the target. Opening the page, the footer
+menu or a search result MUST NOT create, refresh or display a pairing code; a
+code exists only inside an explicit pairing flow that the user starts.
+
+The page keeps three subviews:
+
+- **Devices** (default) — this device first, then joined devices and pending
+  sign-ins, each with platform, label, trust and directional access. Details
+  show a short fingerprint and the last verified status. The overflow menu
+  separates clearing a pending sign-in from removing a trusted device, and
+  never offers self-removal. Count each device once, including this device.
+- **Sharing** — the sharing switch and its effective status, who may access
+  this computer, the policy ceiling, local-only approvals and pending
+  withdrawals. Turning sharing off pauses access; it does not remove the
+  device. Revoking one controller's grant is distinct from removing it from
+  the account.
+- **Security** — change password, recovery key status and replacement,
+  recovery review, and vault sync status with its existing configuration link.
+  Destructive actions stay behind named confirmations, and the Cloud sync
+  backend editor is not duplicated here.
+
+**Pair device** opens a picker populated from this account's verified ledger
+projection and spells out the direction before sending: a phone target offers
+**Allow this phone to access this computer**, and another Host also offers the
+reverse direction. Only an eligible trusted Host can invite a controller. An
+empty picker offers **Sign in on the other device** and **Refresh**. **Use a
+control code** and **Trust this computer only** stay visible without an
+Advanced disclosure.
+
+Requests appear above the device list and are not reordered by presence
+updates. A live request replaces that direction's Invite or Pair action with
+**View request**. Dismissing a dialog never approves it.
+
+Directory and request rules:
+
+- The list is the verified same-account ledger projection plus self,
+  deduplicated by device ID and excluding removed devices. It MUST NOT expose
+  keys, vault contents, project names, paths, session counts or another
+  device's pending sign-in to an untrusted device.
+- A directed request names the initiator, the exact direction, the account and
+  ledger genesis, the phase and a deadline of at most five minutes. Only its
+  participants may read it, and rows carry no digits.
+- Without fresh presence show **Status unknown**, never **Offline** or
+  **Sharing off**. An incomplete fetch is not an empty account; a transient
+  refresh failure keeps only the previously verified list for the same active
+  account, marks it stale and disables actions until revalidated. On sign-out,
+  account change, removal or a broken chain, discard the view immediately.
+
+Status: this section records the approved design in
+[the account and devices design](../../superpowers/specs/2026-12-15-account-relay-device-pairing-design.md).
+It is not evidence of shipped behavior; renderer and Main wiring belongs to a
+separate workstream and no test result is claimed here.
+
 ### Cloud sync
 
 - **Status first**: saved devices show current state, destination, last success

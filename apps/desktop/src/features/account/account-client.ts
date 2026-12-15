@@ -8,6 +8,14 @@
  */
 import type {
   AccountChangePasswordRequest,
+  AccountCapabilities,
+  AccountDirectedAuthorizeRequest,
+  AccountDirectedRequest,
+  AccountDirectedRespondRequest,
+  AccountDirectedResult,
+  AccountDirectedStartRequest,
+  AccountResetPasswordRequest,
+  AccountRevokeControllerRequest,
   AccountCompleteGenesisRequest,
   AccountPairingAcceptRequest,
   AccountPairingCancelRequest,
@@ -25,6 +33,14 @@ import type {
 } from "@pi-harbor/shared";
 import { accountErrorKey as relayAccountErrorKey, isRelayErrorKey } from "@pi-harbor/i18n";
 import { api, type VaultRollbackChoice } from "../../lib/api";
+
+/**
+ * The directed-pairing shapes the Desktop UI renders (design 2026-12-15 §5).
+ * They are defined once in `@pi-harbor/shared`; the renderer never imports the
+ * relay client for them, and a row carries no code, no key and no trust record.
+ */
+export type DirectedRequest = AccountDirectedRequest;
+export type DirectedResult = AccountDirectedResult;
 
 /** A failure the user can be told about: copy key plus the raw code. */
 export type AccountFailure = {
@@ -154,6 +170,25 @@ export const accountClient = {
   /** Marks one notice as read on this device only (P-19). */
   accountDismissAlert: (alertId: string) =>
     call(() => api.accountDismissAlert({ alertId })),
+  /**
+   * Directed pairing, strict reset, controller revocation and capabilities
+   * (design 2026-12-15 §4-§6). Each method names the same operation the account
+   * service exposes, and every failure still arrives as `AccountRequestError`.
+   */
+  listDirectedRequests: () => call(() => api.accountListDirectedRequests()),
+  /** `role` is this device's own role; the direction is spelled out before sending. */
+  startDirectedPairing: (input: AccountDirectedStartRequest) =>
+    call(() => api.accountStartDirectedPairing(input)),
+  respondDirectedPairing: (input: AccountDirectedRespondRequest) =>
+    call(() => api.accountRespondDirectedPairing(input)),
+  /** The Host redeems the peer's code against this exact request. */
+  authorizeDirectedPairing: (input: AccountDirectedAuthorizeRequest) =>
+    call(() => api.accountAuthorizeDirectedPairing(input)),
+  /** §4: a verified reset changes the password and does not sign this device in. */
+  resetPassword: (input: AccountResetPasswordRequest) => call(() => api.accountResetPassword(input)),
+  /** Revokes one controller's grant; it does not remove the device. */
+  revokeController: (deviceId: string) => call(() => api.accountRevokeController({ deviceId })),
+  accountCapabilities: () => call(() => api.accountCapabilities()),
   /** Fires whenever main's snapshot changes; the payload is the whole state. */
   subscribe: (listener: (state: AccountState) => void) => api.onAccountChanged(listener),
 };

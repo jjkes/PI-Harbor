@@ -21,7 +21,7 @@ index.js                    React Native entry; installs the randomness polyfill
 metro.config.cjs            workspace resolution + the allowed-package guard (§3.1)
 src/app/                    navigation shell, theme tokens, i18n, shared UI atoms, in-app banners, relay config
 src/platform/               the ports Hermes fills: crypto, keystore, sealed documents, WebSocket
-src/screens/                account gate, Home, Host sessions, conversation, notifications (A-12), settings
+src/screens/                account sheets, Devices, Home, Host sessions, conversation, notifications (A-12), settings
 src/features/conversation/  focused reader, transcript reducer and prompt models
 src/features/notifications/ decision model, dedupe ledger, service state machine, bell list, banner model, A-12 model and hook
 src/features/account/       account session, screen model, settings document, controller hook
@@ -33,7 +33,8 @@ android/                    Gradle project, manifest, and the Kotlin bridges
 ## Account flow (MC-10)
 
 `useAccount` builds one `DefaultAccountService` per app run and hands the screens a
-pure `AccountView` (§4, §7.1). The gate decides what can render at all:
+pure `AccountView` (§4, §7.1). The shell is always mounted; the gate only decides
+which account requirement a destination has to explain:
 
 - **A-01** sign in with the same account as the computer. Check the read-only
   relay address below the form. Field errors identify invalid input, the eye
@@ -50,7 +51,8 @@ pure `AccountView` (§4, §7.1). The gate decides what can render at all:
   separates messages, thinking and tool output; only negotiated controllers see
   the multiline composer. Unknown errors direct the user to the computer.
 - **Appearance** in Settings follows Android by default and supports a saved
-  light or dark override. The Notifications tab (A-12) shows the background
+  light or dark override. **Language** follows the phone unless a shipped catalog
+  is pinned; the choice lives in the sealed settings document. The Notifications tab (A-12) shows the background
   connection switch and status, the permission checklist, the reminder switches
   and whether each computer supports background notifications (see below).
 
@@ -61,12 +63,37 @@ scaled from `apps/desktop/build/logo_dark.png`. Screen tests in
 native drawing, navigation and OS dialog boundaries replaced; they cover the
 screens, the conversation's “关注” bell and the in-app banners.
 
-- **Waiting for authorization** (replaces A-02/A-03): sign in to the same
-  account as the target Desktop. While pending, the phone automatically shows a
-  six-digit control code. Do not scan a QR code or enter a code on the phone.
-  On the Desktop you want to control, enter all six digits, including any
-  leading zeros, and confirm locally. The code is single-use and expires after
-  five minutes. A Desktop can also display a code as the controller.
+- **Devices** (pairing design 2026-12-15 §3, §5): the shell always mounts
+  Sessions · Devices · Notifications · Settings. Devices lists the account's
+  verified ledger projection plus this phone — it is not the list of
+  connectable computers — and owns the directed request inbox, the code
+  display and the explicit **Use a control code** fallback. A phone never
+  issues a code on its own: no account state, no resume and no tab switch
+  mints one.
+- **Directed pairing**: the phone is always the controller, and the relay's
+  own phase decides what a row offers — a Host's invitation is accepted or
+  declined while it waits, an invitation this phone already accepted can only
+  be declined (so it can leave and pair again, also after the background hid
+  the code), a request this phone started can be cancelled, and a redeemed
+  `confirming` row shows no code and no button until the Host reports. The
+  phone can ask one named computer for access after confirming the direction.
+  An empty inbox is still re-read at a slow rate in the foreground, so a new
+  invitation is found without a pull; a live request polls faster and a failed
+  fetch backs off within a cap. At the relay deadline the row, its code and its
+  buttons go at once and exactly one last read is issued, so a grant the Host
+  reported just before the deadline is not lost. The code is hidden and every
+  local timer stops in the background, on an unsupported relay and on an
+  identity change; returning refreshes the request instead of minting a
+  replacement.
+- **Check connection** (after a grant): re-reads the relay's record and this
+  phone's trust, then re-aligns the Host list and really reconnects and
+  re-reads every session list — including a Host whose row never changed. It
+  needs this phone's trust and sharing on both sides, opens no session, changes
+  no switch and reports no success of its own.
+- **Waiting for authorization**: sign in to the same account as the target
+  Desktop, then pair from either end. Do not scan a QR code. On the Desktop you
+  want to control, enter all six digits, including any leading zeros, and
+  confirm locally. The code is single-use and expires after five minutes.
 - Approval applies only to this controller and this Desktop. For another Host,
   generate a fresh code and confirm there. The separate account-trust pairing
   flow does not grant control, and authorization does not open a session.
@@ -104,7 +131,43 @@ Select a session from Home or the Host list to open A-07. With a connected
 link, `features/conversation/reader.ts` attaches, renders the snapshot and
 subscribes from its cursor. It applies replay and live events for that session,
 acknowledges durable events and releases the subscription on blur. Retry starts
-from a fresh snapshot. The screen displays messages, thinking, tools and errors.
+from a fresh snapshot. The screen renders Markdown answers (user messages as
+right-aligned bubbles, assistant replies plain), one collapsed process row for
+each turn's consecutive thinking and tool calls, and image attachments as
+bounded previews. A process starts folded even while it runs; opening it
+reveals thinking rows (their text still starts hidden) and a separate
+collapsible tool-call group containing the tool rows, arguments, output,
+the transcript. Persisted tool messages in an attach snapshot are rebuilt into
+the same tool cards from their `toolName`, `toolArgs` and `toolResult` (a
+JSON-encoded result envelope is unwrapped to its text blocks), so history never
+shows raw result JSON as a plain row.
+
+Model, thinking-strength and permission selection live in a half-screen
+settings menu opened by swiping left on the conversation or by the header
+settings button. The menu shows the current model as one row; opening it
+switches to a second-level model panel modelled on DSH Go's model sheet: pick
+a provider channel first, only that provider's models are listed below, then
+the current model's thinking ladder. Tapping outside the panel, Back, or a
+right swipe folds the panel back to the menu (the next dismissal closes the
+menu), and the header is inset for the system status bar so close stays
+reachable. Model selection follows the negotiated `relayModels` capability:
+the menu loads `model/list` for the pinned connection. Changes use
+`session/configureModel` and only touch an idle session's model and thinking
+level. An older Host or a viewer keeps the conversation read-only (the menu
+shows the current model/thinking level when the Host reports them).
+
+Permission selection follows `relayPermissionMode`: the menu lists only modes at
+or below `policy.remoteMaxPermissionMode` and uses `session/configurePermission`.
+Permission mode can be changed while a turn is active; the active turn keeps
+its pinned ceiling and the new mode applies to later admissions, while the Host
+re-validates the ceiling. Context usage is derived from the `contextWindow` in
+`model/list` and the newest assistant message `usage`, shown as an unlabeled
+circular progress ring beside the input that opens a breakdown sheet. The stop
+control shares the send button's position while a turn runs and the draft is
+empty. Attachments and tool images only render from bounded `data:image/...`
+data already present in the message/event; the phone never reads workspace files.
+Pending approvals and questions are docked above the composer instead of the
+transcript header so they stay visible while scrolling.
 
 The title bar carries the per-session “关注” bell (§6.1, A-07): it is off by
 default, turns on with one tap and is stored on the phone, so a turn that ends
@@ -125,8 +188,10 @@ available. Releasing a hold does not guarantee delivery (see [ADR 0355](../../do
 
 `features/conversation/controls.ts` keeps an unsuccessful draft for manual
 retry within the focused visit. Leaving or disconnecting invalidates the
-controls. Reconnecting never resends a message or releases a hold. There is no
-tool-detail diff view.
+controls. Reconnecting never resends a message or releases a hold.
+`features/conversation/models.ts` owns the handshake-bound model catalog and
+selection state; `tool-display.ts`, `rows.ts` and `markdown.ts` keep the row
+presentation pure and tested without React Native.
 
 ### Approval and question cards (A-09 / A-10)
 
@@ -378,7 +443,7 @@ pnpm --filter @pi-harbor/mobile test
 | `src/features/hosts/home-model.test.ts` | A-04/A-05 ordering and recent-session limits; the A-06 permission ceiling is a model-only test. |
 | `src/features/hosts/connections.test.ts` | One link per Host, closed when the Host leaves the list; a failed connect or listing stays visible instead of looking empty. |
 | `src/features/conversation/reader.test.ts` | Snapshot, replay, live updates, session isolation, disconnect, retry and cleanup on exit. |
-| `src/features/conversation/transcript.test.ts` | T-MC-05 (phone half): deltas append, a snapshot frame replaces, thinking stays its own row, tool output is capped at 4 KiB, nesting comes from the envelope. |
+| `src/features/conversation/transcript.test.ts` | T-MC-05 (phone half): deltas append, a snapshot frame replaces, thinking stays its own row, tool output is capped at 4 KiB, nesting comes from the envelope, persisted tool rows rebuild tool cards and unwrap JSON result envelopes. |
 | `src/features/conversation/approvals.test.ts` | A-09/A-10: only the decisions the phone supports and the Host allows, a read-only card without the approver role, answers by position. |
 | `src/features/notifications/model.test.ts` | T-MC-14: the §6.1 decision table — kinds, approver role, local-initiated or followed turn, foreground watching vs banner vs system, ids, resolved revoke, view-only approval shortcut, generic lock-screen copy, §6.3 background kinds and `eventKindFilter`, the envelope adapter and the snapshot rebuild (T-MC-16). |
 | `src/features/notifications/dedupe.test.ts` | T-MC-16: the §6.4 ledger — 500-id cap with oldest eviction, 7-day expiry at the exact boundary, restart round trip, corrupt or foreign documents read as empty. |
@@ -398,3 +463,14 @@ boundary. For T-MC-21 on a device, check a phone with no screen lock, cancel a
 prompt, complete a device credential or strong biometric prompt, and resolve the
 same request on the computer during verification. Only a current, successfully
 verified action may send once. Repeat after leaving and reconnecting.
+
+## App version and local preferences
+
+`app.json` carries the `version` the Settings tab shows next to the read-only
+relay address. Appearance, language and the notification presentation
+preferences are local: they survive a sign-out, an account change and a failed
+startup. When the sealed settings slot cannot be opened at all, those
+preferences change in memory only and Settings says they were not saved; a
+single failed write keeps its own error. An account change drops the previous
+account's followed sessions and sharing consent, so nothing of the old identity
+stays on the phone.

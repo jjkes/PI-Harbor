@@ -2,6 +2,7 @@ import type { Principal, SessionSummary } from "@pi-harbor/agent-host";
 import type {
   FsEntry,
   FsReadResult,
+  RacpModelListResult,
   RacpProjectSummary,
   WorkspaceDiff,
   WorkspaceToolExecute, WorkspaceToolAbort, WorkspaceToolResult, CommandShellOption, WorkspaceFilesRequest,
@@ -33,10 +34,26 @@ export type SessionConfigureInput = {
   permissionMode?: "ask" | "accept-edits" | "auto";
 };
 
+/** A narrow idle model/thinking change; never carries mode or permission changes. */
+export type SessionConfigureModelInput = {
+  providerId: string;
+  modelId: string;
+  thinkingLevel?: string;
+};
+
+/** A narrow permission-mode change; never carries mode, model or thinking changes. */
+export type SessionConfigurePermissionInput = {
+  permissionMode: "ask" | "accept-edits" | "auto";
+};
+
 export interface RacpSessionCatalog {
   list(): Promise<SessionSummary[]>;
   create(input: SessionCreateInput, principal: Principal): Promise<SessionSummary>;
   configure(sessionId: string, input: SessionConfigureInput): Promise<SessionSummary>;
+  /** Idle model/thinking change; Hosts that offer `model/list` also implement this. */
+  configureModel?(sessionId: string, input: SessionConfigureModelInput): Promise<SessionSummary>;
+  /** Idle permission-mode change within the Host ceiling. */
+  configurePermission?(sessionId: string, input: SessionConfigurePermissionInput): Promise<SessionSummary>;
   fork(sessionId: string, input: { title?: string; throughMessageId?: string }): Promise<SessionSummary>;
   rename(sessionId: string, title: string): Promise<void>;
   /** Apply the Host's first-prompt fallback title; false when it was refused. */
@@ -90,6 +107,8 @@ export type RacpHostOperations = {
   sessions: RacpSessionCatalog;
   projects: RacpProjectCatalog;
   workspace: RacpWorkspaceAccess;
+  /** Display-safe provider/model catalog for controller pickers. */
+  models?: { list(): Promise<RacpModelListResult> };
   terminal?: RacpTerminalAccess;
   workspaceFiles?: { read(input: WorkspaceFilesRequest): Promise<unknown> };
   workspacePluginFiles?: { read(input: WorkspacePluginFilesRequest): Promise<WorkspacePluginFilesResult> };

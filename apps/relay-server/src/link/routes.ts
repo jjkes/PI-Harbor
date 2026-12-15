@@ -393,6 +393,10 @@ export function createRouteTable(options: RouteTableOptions): RouteTable {
     }
     if (role === "target") route.creditToTarget = granted;
     else route.creditToOpener = granted;
+    // The sender's record layer has its own window; the credit only helps if
+    // the peer receives it.
+    const peer = role === "opener" ? route.target : route.opener;
+    peer.send(frame);
     return { kind: "ok" };
   }
 

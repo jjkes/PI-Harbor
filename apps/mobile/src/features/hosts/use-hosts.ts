@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState } from "react-native";
 
 import type { HostRow } from "../account/account-view-model";
@@ -20,6 +20,10 @@ export function useHosts(rows: readonly HostRow[], create: HostLinkFactory<Reade
   const [registry, setRegistry] = useState<Registry | null>(null);
   // A new account or a disabled switch must hide the previous sessions immediately.
   const connections = registry?.create === create ? registry.connections : null;
+
+  // §5: the rows an explicit check works on, even when nothing re-rendered.
+  const latest = useRef(rows);
+  useEffect(() => { latest.current = rows; }, [rows]);
 
   useEffect(() => {
     const next = new HostConnections({ create, onChange: () => bump((count) => count + 1) });
@@ -52,7 +56,15 @@ export function useHosts(rows: readonly HostRow[], create: HostLinkFactory<Reade
   return {
     hosts,
     model: homeModel(hosts),
-    refresh: useCallback(async () => connections?.refresh(), [connections]),
+    refresh: useCallback(async () => {
+      if (!connections) return;
+      // §5: a grant can authorize a Host whose row never changed, so an
+      // explicit check re-aligns the links with the account's current Host
+      // list before it reconnects and re-reads every session list. It opens no
+      // session and changes no sharing switch.
+      await connections.sync(latest.current);
+      await connections.refresh();
+    }, [connections]),
     link: useCallback((deviceId: string) => connections?.link(deviceId) ?? null, [connections]),
   };
 }

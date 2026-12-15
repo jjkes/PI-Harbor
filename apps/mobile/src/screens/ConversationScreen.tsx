@@ -1,12 +1,21 @@
 import { useFocusEffect } from "@react-navigation/native";
-import { useCallback, useState } from "react";
-import { ActivityIndicator, FlatList, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
-import { ArrowLeft, ArrowUp, Bell, BellOff, Bot, Brain, Clock, Message, Refresh, Terminal } from "../app/icons";
+import { useCallback, useRef, useState } from "react";
+import { ActivityIndicator, FlatList, PanResponder, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+
+import { ArrowLeft, ArrowUp, Bell, BellOff, Message, Refresh, Settings, Square } from "../app/icons";
 import { radii, spacing, typography } from "../app/theme";
 import { Button, Caption, EmptyState, IconButton, Notice } from "../app/ui";
 import type { ConversationControls } from "../features/conversation/controls";
+import { type ContextUsageView, contextUsageOf } from "../features/conversation/context-usage";
+import type { ConversationModel } from "../features/conversation/models";
+import type { ConversationPermission } from "../features/conversation/permissions";
 import { type ConversationLink, type ConversationView, watchConversation } from "../features/conversation/reader";
-import { parseUnifiedDiff, type TranscriptEntry } from "../features/conversation/transcript";
+import { type ConversationRow, conversationRows } from "../features/conversation/rows";
+import type { ErrorEntry } from "../features/conversation/rows";
+import { ChatMessageRow } from "./conversation/ChatMessage";
+import { ContextUsageButton } from "./conversation/ContextUsageButton";
+import { ConversationSettingsMenu } from "./conversation/ConversationSettingsMenu";
+import { ProcessGroup } from "./conversation/ProcessGroup";
 import { PromptCards } from "./PromptCards";
 import type { ScreenProps } from "./types";
 
@@ -25,74 +34,34 @@ export type ConversationScreenProps = ScreenProps & {
   readonly onToggleFollowed?: () => void;
 };
 
-function Entry({ entry, t, theme }: ScreenProps & { readonly entry: TranscriptEntry }) {
-  const p = theme.palette;
-  if (entry.kind === "error") {
-    // Remote messages can contain operational details. Only display localized, known errors.
-    const key = `errors.${entry.code}`;
-    const copy = /^[A-Z0-9_]+$/.test(entry.code) ? t(key) : key;
-    return <Notice theme={theme} tone="danger">{copy === key ? t("mobile.sessionError") : copy}</Notice>;
-  }
-  if (entry.kind === "body") {
-    if (entry.role === "system") return <Notice theme={theme}>{entry.text}</Notice>;
-    const user = entry.role === "user";
-    return (
-      <View style={user ? [styles.bubble, { backgroundColor: p.surfaceRaised }] : styles.reply}>
-        <View style={styles.label}>
-          {!user && <Bot size={18} color={p.textMuted} />}
-          <Caption theme={theme}>{t(`search.${entry.role}`)}</Caption>
-          {entry.origin !== null && (
-            <Caption theme={theme}>{t("chat.turnOrigin", { device: entry.origin.label })}</Caption>
-          )}
-        </View>
-        <Text selectable style={[typography.body, { color: p.textPrimary }]}>{entry.text}</Text>
-      </View>
-    );
-  }
-  const thinking = entry.kind === "thinking";
-  const Icon = thinking ? Brain : Terminal;
-  const failed = !thinking && entry.status === "failed";
-  const label = thinking ? t("chat.thinking") : [entry.agentName, entry.name, t(entry.status === "running"
-    ? "mobile.sessions.running" : failed ? "sessionCollaboration.statusFailed" : "sessionCollaboration.statusCompleted")]
-    .filter(Boolean).join(" · ");
-  const value = thinking ? entry.text : [entry.argsPreview, entry.outputTruncated
-    ? `${entry.output ?? ""}…` : entry.output ?? entry.progress].filter(Boolean).join("\n");
-  const color = failed ? p.danger : p.textSecondary;
-  return (
-    <View style={[styles.process, { borderColor: failed ? p.danger : p.border, backgroundColor: p.surface }]}>
-      <View style={styles.label}>
-        <Icon size={17} color={color} />
-        <Text style={[typography.label, { color, flex: 1 }]}>{label}</Text>
-      </View>
-      {value ? <Text selectable style={[typography.caption, { color: p.textSecondary }, !thinking && styles.output]}>
-        {value}
-      </Text> : null}
-      {!thinking && entry.diff !== null && (
-        <View style={[styles.diff, { borderColor: p.border }]}>
-          {parseUnifiedDiff(entry.diff).map((line, index) => (
-            <Text
-              key={`${index}:${line.kind}`}
-              selectable
-              style={[typography.caption, styles.diffLine, {
-                color: line.kind === "add" ? p.success : line.kind === "del" ? p.danger : p.textSecondary,
-                backgroundColor: line.kind === "add" ? p.successSurface : line.kind === "del" ? p.dangerSurface : "transparent",
-              }]}
-            >
-              {line.text}
-            </Text>
-          ))}
-        </View>
-      )}
-    </View>
-  );
+function ErrorRow({ entry, t, theme }: ScreenProps & { readonly entry: ErrorEntry }) {
+  // Remote messages can contain operational details. Only display localized, known errors.
+  const key = `errors.${entry.code}`;
+  const copy = /^[A-Z0-9_]+$/.test(entry.code) ? t(key) : key;
+  return <Notice theme={theme} tone="danger">{copy === key ? t("mobile.sessionError") : copy}</Notice>;
 }
 
-function Composer({ controls, t, theme }: ScreenProps & { controls: ConversationControls }) {
+function Row({ row, t, theme, hostLabel }: ScreenProps & {
+  readonly row: ConversationRow;
+  readonly hostLabel?: string;
+}) {
+  if (row.kind === "body") return <ChatMessageRow entry={row.entry} theme={theme} t={t} hostLabel={hostLabel} />;
+  if (row.kind === "process") return <ProcessGroup row={row} theme={theme} t={t} />;
+  return <ErrorRow entry={row.entry} t={t} theme={theme} />;
+}
+
+function Composer({ controls, usage, t, theme }: ScreenProps & {
+  readonly controls: ConversationControls;
+  readonly usage: ContextUsageView | null;
+}) {
   const [focused, setFocused] = useState(false);
   const p = theme.palette;
-  const action = t(controls.busy ? "chat.relayQueue" : "chat.send");
+  const busySend = controls.busy;
+  const action = t(busySend ? "chat.relayQueue" : "chat.send");
+  const showStop = controls.canStop && controls.draft.trim().length === 0;
   return (
-    <ScrollView style={styles.composer} contentContainerStyle={styles.composerBody} keyboardShouldPersistTaps="handled">
+    <ScrollView style={[styles.composer, { borderColor: p.border }]} contentContainerStyle={styles.composerBody}
+      keyboardShouldPersistTaps="handled">
       {controls.failed && <Notice theme={theme} tone="danger">{t("chat.relayFailed")}</Notice>}
       {controls.queuedTurnIds.length > 0 && (
         <View style={styles.queued}>
@@ -109,12 +78,10 @@ function Composer({ controls, t, theme }: ScreenProps & { controls: Conversation
           ))}
         </View>
       )}
-      {(controls.canStop || controls.canResume) && (
+      {controls.canResume && (
         <View style={styles.actions}>
-          {controls.canStop && <Button theme={theme} variant="danger" label={t("backgroundTasks.stop")}
-            disabled={controls.pending} onPress={controls.stop} />}
-          {controls.canResume && <Button theme={theme} variant="secondary" label={t("chat.relayResume")}
-            disabled={controls.pending} onPress={controls.resume} />}
+          <Button theme={theme} variant="secondary" label={t("chat.relayResume")}
+            disabled={controls.pending} onPress={controls.resume} />
         </View>
       )}
       <View style={[styles.inputBar, { borderColor: focused ? p.accent : p.border, backgroundColor: p.surface }]}>
@@ -122,8 +89,14 @@ function Composer({ controls, t, theme }: ScreenProps & { controls: Conversation
           placeholderTextColor={p.textMuted} value={controls.draft} multiline autoCorrect={false}
           onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
           editable={!controls.pending} onChangeText={controls.edit} style={[styles.input, { color: p.textPrimary }]} />
-        <IconButton theme={theme} filled icon={controls.busy ? Clock : ArrowUp} label={action}
-          disabled={!controls.canSend} loading={controls.pending} onPress={controls.send} />
+        <ContextUsageButton usage={usage} theme={theme} t={t} />
+        {showStop ? (
+          <IconButton theme={theme} filled icon={Square} label={t("chat.stopGenerating")}
+            disabled={controls.pending} loading={controls.pending} onPress={controls.stop} />
+        ) : (
+          <IconButton theme={theme} filled icon={ArrowUp} label={action}
+            disabled={!controls.canSend} loading={controls.pending} onPress={controls.send} />
+        )}
       </View>
     </ScrollView>
   );
@@ -133,6 +106,19 @@ function Composer({ controls, t, theme }: ScreenProps & { controls: Conversation
 export function ConversationScreen({ link, sessionId, hostId, hostLabel, onRefresh, onBack, onViewingChange, followed, onToggleFollowed, t, theme }: ConversationScreenProps) {
   const [attempt, retry] = useState(0);
   const [result, setResult] = useState<{ link: ConversationLink | null; sessionId: string; view: ConversationView }>();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const panResponder = useRef<ReturnType<typeof PanResponder.create> | null>(null);
+  if (panResponder.current === null) {
+    panResponder.current = PanResponder.create({
+      onMoveShouldSetPanResponder: (_, gesture) =>
+        gesture.dx < -30 && Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.5,
+      onMoveShouldSetPanResponderCapture: (_, gesture) =>
+        gesture.dx < -30 && Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.5,
+      onPanResponderRelease: (_, gesture) => {
+        if (gesture.dx < -48) setMenuOpen(true);
+      },
+    });
+  }
   useFocusEffect(useCallback(() => {
     let active = true;
     onViewingChange?.({ hostId: hostId ?? "", sessionId });
@@ -152,6 +138,7 @@ export function ConversationScreen({ link, sessionId, hostId, hostLabel, onRefre
     return () => {
       active = false;
       stop?.();
+      setMenuOpen(false);
       setResult(undefined);
       onViewingChange?.(null);
     };
@@ -161,6 +148,9 @@ export function ConversationScreen({ link, sessionId, hostId, hostLabel, onRefre
     ? result.view : { status: "loading" };
   const title = view.status === "ready" ? view.title : null;
   const controls = view.status === "ready" ? view.controls : null;
+  const model = view.status === "ready" ? view.model : null;
+  const permission = view.status === "ready" ? view.permission : null;
+  const usage = view.status === "ready" ? contextUsageOf(view.transcript.entries, view.model) : null;
   const status = controls ? [
     t(controls.running ? "mobile.sessions.running" : "mobile.sessions.idle"),
     controls.queued || controls.held ? `${t("chat.queuedPrompts")}: ${controls.queued}` : null,
@@ -168,12 +158,16 @@ export function ConversationScreen({ link, sessionId, hostId, hostLabel, onRefre
   ] : view.status === "ready" ? [t("team.readOnly")] : [];
   const subtitle = [hostLabel, ...status].filter(Boolean).join(" · ");
   const p = theme.palette;
+  const rows = view.status === "ready" ? conversationRows(view.transcript.entries) : [];
+  const hasPrompts = view.status === "ready" && (
+    view.prompts.approvals.length > 0 || view.prompts.inputs.length > 0 || view.prompts.notice !== null
+  );
   return (
-    <View style={[styles.screen, { backgroundColor: p.background }]}>
+    <View style={[styles.screen, { backgroundColor: p.background }]} {...panResponder.current.panHandlers}>
       <View style={[styles.header, { borderColor: p.border }]}>
         <IconButton theme={theme} icon={ArrowLeft} label={t("mobile.sessions.back")} onPress={onBack} />
         <View style={{ flex: 1 }}>
-          <Text accessibilityRole="header" style={[typography.subtitle, { color: p.textPrimary }]} numberOfLines={2}>
+          <Text accessibilityRole="header" style={[typography.subtitle, { color: p.textPrimary }]} numberOfLines={1}>
             {title || t("nav.conversation")}
           </Text>
           {subtitle ? <Caption theme={theme}>{subtitle}</Caption> : null}
@@ -182,6 +176,10 @@ export function ConversationScreen({ link, sessionId, hostId, hostLabel, onRefre
           <IconButton theme={theme} role="switch" selected={followed === true} filled={followed === true}
             icon={followed === true ? Bell : BellOff} label={t("mobile.notifications.follow")}
             onPress={onToggleFollowed} />
+        )}
+        {controls !== null && (
+          <IconButton theme={theme} icon={Settings} label={t("mobile.chat.settingsTitle")}
+            onPress={() => setMenuOpen(true)} />
         )}
       </View>
       {view.status === "loading" && <ActivityIndicator style={styles.loading} accessibilityLabel={t("common.loading")} color={p.accent} />}
@@ -195,40 +193,55 @@ export function ConversationScreen({ link, sessionId, hostId, hostLabel, onRefre
         </ScrollView>
       )}
       {view.status === "ready" && (
-        <FlatList<TranscriptEntry> style={{ flex: 1 }} contentContainerStyle={styles.list} data={view.transcript.entries}
+        <FlatList<ConversationRow> style={{ flex: 1 }} contentContainerStyle={styles.list} data={rows}
           keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
-          ListHeaderComponent={<PromptCards prompts={view.prompts} hostLabel={hostLabel} t={t} theme={theme} />}
-          keyExtractor={entry => entry.id} renderItem={({ item }) => <Entry entry={item} t={t} theme={theme} />}
+          keyExtractor={row => row.id}
+          renderItem={({ item }) => <Row row={item} t={t} theme={theme} hostLabel={hostLabel} />}
           ListEmptyComponent={view.prompts.approvals.length || view.prompts.inputs.length ? undefined : (
             <EmptyState theme={theme} icon={Message} title={t("activeSessions.previewEmpty")} />
           )} />
       )}
-      {controls && <Composer controls={controls} t={t} theme={theme} />}
+      {hasPrompts && view.status === "ready" && (
+        <View style={[styles.promptDock, { backgroundColor: p.background, borderColor: p.border }]}>
+          <ScrollView style={styles.promptScroll} contentContainerStyle={styles.promptDockBody}
+            keyboardShouldPersistTaps="handled">
+            <PromptCards prompts={view.prompts} hostLabel={hostLabel} t={t} theme={theme} />
+          </ScrollView>
+        </View>
+      )}
+      {controls && model && permission && (
+        <Composer controls={controls} usage={usage} t={t} theme={theme} />
+      )}
+      {controls && model && permission && (
+        <ConversationSettingsMenu visible={menuOpen} onClose={() => setMenuOpen(false)}
+          model={model} permission={permission} controls={controls} t={t} theme={theme} />
+      )}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   screen: { flex: 1, alignSelf: "center", width: "100%", maxWidth: 760 },
-  header: { flexDirection: "row", gap: spacing.sm, alignItems: "center", padding: spacing.sm,
-    paddingRight: spacing.lg, borderBottomWidth: StyleSheet.hairlineWidth },
+  header: {
+    flexDirection: "row", gap: spacing.sm, alignItems: "center", paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs, paddingRight: spacing.xs, borderBottomWidth: StyleSheet.hairlineWidth,
+  },
   loading: { marginTop: 40 },
-  list: { padding: spacing.lg, gap: spacing.lg },
-  bubble: { alignSelf: "flex-end", maxWidth: "90%", padding: spacing.md, gap: spacing.xs,
-    borderRadius: radii.lg, borderBottomRightRadius: spacing.xs },
-  reply: { gap: spacing.sm },
-  label: { flexDirection: "row", alignItems: "center", gap: spacing.sm },
-  process: { borderLeftWidth: 3, borderRadius: radii.sm, padding: spacing.md, gap: spacing.sm },
-  output: { fontFamily: "monospace" },
-  diff: { borderWidth: StyleSheet.hairlineWidth, borderRadius: radii.sm, paddingVertical: spacing.xs },
-  diffLine: { fontFamily: "monospace", paddingHorizontal: spacing.xs },
+  list: { paddingHorizontal: spacing.lg, paddingTop: spacing.md, paddingBottom: spacing.xl, gap: spacing.lg },
+  promptDock: { maxHeight: "42%", borderTopWidth: StyleSheet.hairlineWidth },
+  promptScroll: { flexGrow: 0 },
+  promptDockBody: { paddingHorizontal: spacing.lg, paddingTop: spacing.sm },
+  composer: { flexGrow: 0, maxHeight: "42%", borderTopWidth: StyleSheet.hairlineWidth },
+  composerBody: { gap: spacing.sm, paddingHorizontal: spacing.md, paddingTop: spacing.sm, paddingBottom: spacing.md },
   queued: { gap: spacing.xs },
-  queuedRow: { flexDirection: "row", alignItems: "center", gap: spacing.sm, borderWidth: 1,
-    borderRadius: radii.sm, paddingHorizontal: spacing.md, paddingVertical: spacing.xs },
-  composer: { flexGrow: 0, maxHeight: "48%" },
-  composerBody: { gap: spacing.sm, padding: spacing.md },
+  queuedRow: {
+    flexDirection: "row", alignItems: "center", gap: spacing.sm, borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: radii.md, paddingHorizontal: spacing.md, paddingVertical: spacing.xs,
+  },
   actions: { flexDirection: "row", gap: spacing.sm, flexWrap: "wrap" },
-  inputBar: { flexDirection: "row", gap: spacing.xs, alignItems: "flex-end", borderWidth: 1.5,
-    borderRadius: 28, padding: spacing.xs, paddingLeft: spacing.lg },
+  inputBar: {
+    flexDirection: "row", gap: spacing.xs, alignItems: "flex-end", borderWidth: 1.5,
+    borderRadius: 28, padding: spacing.xs, paddingLeft: spacing.lg,
+  },
   input: { flex: 1, minHeight: spacing.touchTarget, maxHeight: 128, paddingVertical: spacing.md, fontSize: 16 },
 });

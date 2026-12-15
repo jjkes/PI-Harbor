@@ -74,6 +74,12 @@ export interface AccountDeviceView {
   path?: ConnectionPath;
   vaultAccess: boolean;
   lastSignedAt?: string;
+  /**
+   * True when the ledger records a non-empty Host id for this device (§3.3).
+   * Never derived from the platform: a row without a Host id is not a Host.
+   * Omitted when the device is not a Host, so an absent value reads as "no".
+   */
+  isHost?: boolean;
 }
 
 export interface AccountPendingDeviceView {
@@ -151,7 +157,7 @@ export interface AccountState {
   email: string | null;
   trust: AccountTrust;
   disabledReason?: AccountDisabledReason;
-  self?: { deviceId: string; fingerprint: string; label: string; platform: string };
+  self?: { deviceId: string; fingerprint: string; label: string; platform: string; isHost?: boolean };
   /** `os` when the platform keystore protects the secret, `fallback` otherwise. */
   secretProtection: "os" | "fallback";
   devices: AccountDeviceView[];
@@ -341,3 +347,118 @@ export function deviceFingerprint(deviceId: string): string {
   const head = deviceId.slice(0, 12);
   return [head.slice(0, 4), head.slice(4, 8), head.slice(8, 12)].filter(Boolean).join("-");
 }
+
+/*
+ * Directed pairing, strict password reset, controller revocation and
+ * capability advertisement (design 2026-12-15 §4, §5, §6).
+ *
+ * Main validates every request body against these schemas before the account
+ * service sees it, and narrows every answer to the fields below: a directed
+ * row carries no code, no account id, no key and no trust record. The six-digit
+ * code exists only in the one reply that has to show it.
+ */
+
+export const ACCOUNT_DIRECTED_PHASES = [
+  "waiting",
+  "ready",
+  "confirming",
+  "granted",
+  "declined",
+  "canceled",
+  "expired",
+  "failed",
+] as const;
+export type AccountDirectedPhase = (typeof ACCOUNT_DIRECTED_PHASES)[number];
+
+/** Literal by literal, like `PermissionCeilingSchema`: a mapped union widens. */
+export const AccountDirectedPhaseSchema = Type.Union([
+  Type.Literal("waiting"),
+  Type.Literal("ready"),
+  Type.Literal("confirming"),
+  Type.Literal("granted"),
+  Type.Literal("declined"),
+  Type.Literal("canceled"),
+  Type.Literal("expired"),
+  Type.Literal("failed"),
+]);
+
+/** One short-lived rendezvous record; a request is never a permission (§5). */
+export const AccountDirectedRequestSchema = Type.Object(
+  {
+    id: Type.String({ minLength: 1, maxLength: 64 }),
+    hostDeviceId: Type.String({ minLength: 1, maxLength: 32 }),
+    controllerDeviceId: Type.String({ minLength: 1, maxLength: 32 }),
+    initiator: Type.Union([Type.Literal("host"), Type.Literal("controller")]),
+    phase: AccountDirectedPhaseSchema,
+    expiresAt: Type.String({ minLength: 1 }),
+  },
+  { additionalProperties: false },
+);
+export type AccountDirectedRequest = Static<typeof AccountDirectedRequestSchema>;
+
+/** The only reply that may carry a code: it is shown once and never stored. */
+export const AccountDirectedResultSchema = Type.Object(
+  {
+    request: AccountDirectedRequestSchema,
+    code: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
+  },
+  { additionalProperties: false },
+);
+export type AccountDirectedResult = Static<typeof AccountDirectedResultSchema>;
+
+export const AccountDirectedStartRequestSchema = Type.Object(
+  {
+    peerDeviceId: Type.String({ minLength: 1, maxLength: 32 }),
+    /** This device's own role in the pair; the direction is spelled out first. */
+    role: Type.Union([Type.Literal("host"), Type.Literal("controller")]),
+  },
+  { additionalProperties: false },
+);
+export type AccountDirectedStartRequest = Static<typeof AccountDirectedStartRequestSchema>;
+
+export const AccountDirectedRespondRequestSchema = Type.Object(
+  {
+    id: Type.String({ minLength: 1, maxLength: 64 }),
+    action: Type.Union([Type.Literal("accept"), Type.Literal("decline"), Type.Literal("cancel")]),
+  },
+  { additionalProperties: false },
+);
+export type AccountDirectedRespondRequest = Static<typeof AccountDirectedRespondRequestSchema>;
+
+/** The Host redeems the peer device's code against this exact request (§5). */
+export const AccountDirectedAuthorizeRequestSchema = Type.Object(
+  {
+    id: Type.String({ minLength: 1, maxLength: 64 }),
+    code: Type.String({ minLength: 1, maxLength: 64 }),
+  },
+  { additionalProperties: false },
+);
+export type AccountDirectedAuthorizeRequest = Static<typeof AccountDirectedAuthorizeRequestSchema>;
+
+/**
+ * §4: a reset code is not an activation, control, pairing or recovery code.
+ * The new password follows the existing password policy (`changePassword`).
+ */
+export const AccountResetPasswordRequestSchema = Type.Object(
+  {
+    email: Type.String({ minLength: 3, maxLength: 254 }),
+    resetCode: Type.String({ minLength: 1, maxLength: 64 }),
+    newPassword: Type.String({ minLength: 8, maxLength: 200 }),
+  },
+  { additionalProperties: false },
+);
+export type AccountResetPasswordRequest = Static<typeof AccountResetPasswordRequestSchema>;
+
+/** Revoking one controller's grant is distinct from removing the device. */
+export const AccountRevokeControllerRequestSchema = Type.Object(
+  { deviceId: Type.String({ minLength: 1, maxLength: 32 }) },
+  { additionalProperties: false },
+);
+export type AccountRevokeControllerRequest = Static<typeof AccountRevokeControllerRequestSchema>;
+
+/** Advertised independently: a relay may serve one operation and not the other. */
+export const AccountCapabilitiesSchema = Type.Object(
+  { directedPairing: Type.Boolean(), passwordReset: Type.Boolean() },
+  { additionalProperties: false },
+);
+export type AccountCapabilities = Static<typeof AccountCapabilitiesSchema>;

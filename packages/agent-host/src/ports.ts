@@ -6,6 +6,7 @@ import type {
   RacpPermissionMode,
   RacpPlanningState,
   RacpRole,
+  SessionThinkingLevel,
 } from "@pi-harbor/shared";
 
 /** Who is calling. The local desktop uses an `owner` principal with `pairedDevice`. */
@@ -163,6 +164,10 @@ export type SessionSummary = {
   workspaceIdentity?: string | null;
   mode: "agent" | "plan" | "goal";
   permissionMode: RacpPermissionMode;
+  /** Host session model configuration, when the adapter exposes it. */
+  providerId?: string;
+  modelId?: string;
+  thinkingLevel?: SessionThinkingLevel;
   planningState?: RacpPlanningState;
   createdAt: string;
   updatedAt: string;

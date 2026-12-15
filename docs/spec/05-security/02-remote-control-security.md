@@ -97,15 +97,60 @@ bounded, five-minute in-memory slot and is consumed by the first landing-page
 read, so reloads, browser history and crafted code query parameters cannot
 redisplay it.
 
-- The same-account controller displays six digits. Pending Android does this
-  automatically after sign-in, with no scanning or code entry. Desktop can
+- A controller displays six digits only inside an explicit pairing flow that
+  the user starts. Sign-in, a pending account state, opening the account page,
+  a Settings search result and a background refresh MUST NOT create or refresh
+  a code. Android shows the code without scanning or code entry; Desktop can
   also act as controller. Only the target Desktop accepts local entry and
   confirmation. The relay MUST restrict codes to one account, expire them
   after five minutes, rate-limit creation and redemption, and reject reuse,
   self-redemption and stale controller sessions.
+- A directed request is a short-lived, account-scoped rendezvous record, not a
+  permission. It MUST name the initiator, the exact directed pair (controller
+  device, Host device and Host ID), the account and ledger genesis, the phase
+  and a deadline of at most five minutes, and only its two participants may
+  read it. Its rows MUST NOT contain digits. Code creation and redemption MUST
+  bind to that exact request and pair: a valid code issued for another pair or
+  another controller MUST NOT authorize this one. Enforce one request per
+  directed pair, one live code per controller, leading zeros, and one-time
+  redemption checked atomically with expiry, cancellation and participant
+  sessions. Declined, canceled and expired requests grant nothing, and a phone
+  is never a target Host.
+- Only a request that is still waiting or still holds a live code may be
+  answered: the side that started it may cancel it and MUST NOT decline it, the
+  invited side may decline it — including the Host a controller asked first,
+  whose ready request may still be refused — and only the invited controller of
+  a Host invitation may accept, and only while it waits. Once the Host redeems
+  the code the request is confirming: neither side may accept, decline or cancel
+  it, the code MUST NOT be redeemed again, and only the Host may report the
+  completion or query the state. The report window is separate from the code's
+  own five-minute life, runs for at least 60 seconds from redemption and never
+  reopens redemption; while a request is confirming, the deadline it reports is
+  that report deadline. A request whose report window closes without a report
+  MUST NOT be reported as granted or as canceled: it expires, and the relay
+  touches no grant.
+- The device directory MUST stay inside the verified same-account ledger
+  projection. A signed-in pending device reads only its own account's joined
+  devices plus itself, deduplicated by device ID and excluding removed devices,
+  and may name only an eligible joined Host; only a trusted, eligible Host may
+  target a pending controller. Reject self, removed, blocked, wrong-account,
+  changed-key and null-Host targets. The relay MUST NOT broaden the device
+  listing, and clients MUST NOT expose keys, vault contents, project names,
+  paths, session counts or another device's pending sign-in to an untrusted
+  device.
+- The unbound six-digit control code remains an explicit manual fallback for
+  older clients and relays, entered on the target computer. A directed request
+  MUST NOT silently downgrade to an unbound code. Stored grants, legacy
+  descriptors and null Host IDs remain readable and are never promoted in
+  place.
 - The trusted target MUST verify device keys and ledger identity before
-  granting control. It may sign a new device admission without vault access.
-  Neither that admission nor separate account-trust pairing grants control.
+  granting control, and MUST revalidate the ledger, the selected identity and
+  its own local Host at confirmation and before committing the grant. It may
+  sign a new device admission without vault access and MUST NOT change existing
+  vault rights. If admission succeeds and the local grant write fails, it MUST
+  report the partial state and require a fresh confirmation instead of undoing
+  independently valid ledger membership or inferring authorization. Neither
+  that admission nor separate account-trust pairing grants control.
   A legacy signed descriptor with a null Host ID MUST NOT be upgraded in place.
 - The local grant binds the account and genesis, target device and Host ID,
   and controller identity and keys. It MUST NOT apply in reverse, on another
@@ -148,6 +193,25 @@ redisplay it.
   Allow only `allow-once` or `deny` for tools, never `allow-session` or a
   caller-selected `permissionMode`. For a plan or goal, permit only `reject`
   against a matching pending Host proposal. Approval stays local.
+- Under [ADR remote-session-model-selection](../../adr/remote-session-model-selection.md),
+  `model/list` and `session/configureModel` require the negotiated `relayModels`
+  capability, current trusted control consent and (for writes) a visible local
+  idle session. The catalog is display-safe: provider/model ids, aliases,
+  thinking ladders and the effective `contextWindow` only, never credentials,
+  endpoints, headers or secret flags. The phone derives context occupancy from
+  the newest assistant message `usage` already present in snapshots and
+  `item.completed` events; no new data fetch is added. Reject unknown models or
+  thinking levels and any extra field such as `mode` or `permissionMode`; a
+  model change never widens permissions or mode.
+- Under [ADR remote-session-permission-selection](../../adr/remote-session-permission-selection.md),
+  `session/configurePermission` requires the negotiated `relayPermissionMode`
+  capability, current trusted control consent and a visible local session.
+  Accept only `{ sessionId, permissionMode }`; the Host MUST reject a mode above
+  `remoteMaxPermissionMode` with `FORBIDDEN` and never accept extra fields such
+  as `mode`, `providerId` or `modelId`. The change updates only the durable
+  session mode; a running turn keeps the ceiling pinned at admission, so the
+  new mode applies to later admissions or the next turn, and tool approvals
+  remain local.
 - Android MUST obtain system device confirmation for each submission,
   including denials and answers. A UI confirmation alone is insufficient.
   Cancellation, failure, unavailability or a change in connection, target
@@ -462,7 +526,10 @@ Host MUST reject an explicit `permissionMode` above `remoteMaxPermissionMode`
 with `FORBIDDEN` rather than silently lowering it. If omitted, `session/create`
 uses the lower of the Host default and the ceiling; `session/configure` leaves
 the durable mode unchanged. The SSH exemption above still applies. Account
-relay principals cannot call either operation.
+relay principals cannot call `session/create` or `session/configure`; they may
+use only the narrow `session/configurePermission` operation, still bounded by
+the same ceiling and requiring `relayPermissionMode` plus current control
+consent.
 
 `allow-session` is offered to a remote approver only when Host policy allows
 remote session grants; otherwise the request's `allowedDecisions` omit it. A

@@ -279,10 +279,11 @@ test("the client and api expose the three vault-sync channels in the flat accoun
 test("VaultSyncSection renders the P-12 controls and links S3 to the Cloud sync page", () => {
   const file = "apps/desktop/src/components/settings/account/VaultSyncSection.tsx";
   const text = source(file);
-  assert.match(text, /role="switch"/);
-  assert.match(text, /aria-checked=\{vaultSync\.enabled\}/);
-  assert.match(text, /aria-describedby=\{statusId\}/);
-  assert.match(text, /id=\{statusId\}/);
+  // The switch is the shared primitive; the section keeps only the wiring.
+  assert.match(text, /import \{ Badge, Button, SettingsToggle \} from "\.\.\/\.\.\/ui"/);
+  assert.match(text, /checked=\{vaultSync\.enabled\}/);
+  assert.match(text, /label=\{t\("settings\.account\.vaultSync\.label"\)\}/);
+  assert.match(text, /disabled=\{!gate\.enabled\}/);
   assert.match(text, /accountSetVaultSync\(!vaultSync\.enabled\)/);
   assert.match(text, /accountResolveVaultRollback\(choice\)/);
   assert.match(text, /resolveRollback\("remote"\)/);
@@ -312,7 +313,14 @@ test("both settings pages mount their new sections", () => {
 
   const accountPage = source("apps/desktop/src/components/settings/account/AccountSettingsPage.tsx");
   assert.match(accountPage, /import \{ VaultSyncSection \} from "\.\/VaultSyncSection"/);
-  assert.match(accountPage, /sections\.local \? <VaultSyncSection state=\{state\} \/> : null/);
+  // The vault entry is on the visible Security subview now, not behind a
+  // disclosure: the panel is always mounted, a trusted device shows the row,
+  // and the sidebar menu's security entry reaches the same subview.
+  assert.match(accountPage, /id="account-hub-panel-security"/);
+  assert.match(accountPage, /hidden=\{subview !== "security"\}/);
+  assert.match(accountPage, /\{trusted \? \(\s*<SettingsCard title=\{t\("settings\.account\.vaultSync\.title"\)\}>/);
+  assert.equal(/sections\.advanced|SettingsDisclosure/.test(accountPage), false);
+  assert.match(accountPage, /<VaultSyncSection state=\{state\} \/>/);
   assert.match(accountPage, /<SignOutDialog onClose=\{\(\) => setSignOutOpen\(false\)\} \/>/);
 
   const alerts = source("apps/desktop/src/components/settings/account/AccountAlerts.tsx");

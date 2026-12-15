@@ -1,4 +1,5 @@
 import type { ClientTransportFactory } from "@pi-harbor/racp/client";
+import { version } from "../../../app.json";
 import type { ConversationLink } from "../conversation/reader";
 import type { ConnectedLink, HostLinkFactory } from "./connections";
 import { type HostLink, createHostLink } from "./host-link";
@@ -14,7 +15,7 @@ export function relayHostLinkFactory(
     const link = createHostLink({
       deviceId,
       hostId,
-      client: { name: "pi-harbor-mobile", version: "0.3.3" },
+      client: { name: "pi-harbor-mobile", version },
       transport: () => service.transportFactory(deviceId)(),
     });
     // The only mutations exposed to a conversation belong to the current handshake.

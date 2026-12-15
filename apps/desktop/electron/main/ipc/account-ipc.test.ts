@@ -54,6 +54,17 @@ function state(): AccountState {
   };
 }
 
+function directedRequest() {
+  return {
+    id: "req-1",
+    hostDeviceId: "host-device",
+    controllerDeviceId: "controller-device",
+    initiator: "host" as const,
+    phase: "waiting" as const,
+    expiresAt: "2026-12-15T08:05:00.000Z",
+  };
+}
+
 type Failure = (() => Promise<AccountState>) | null;
 
 function harness(options: { mainWindow?: boolean; fail?: Failure } = {}) {
@@ -165,6 +176,33 @@ function harness(options: { mainWindow?: boolean; fail?: Failure } = {}) {
       calls.push(`dismissAlert:${alertId}`);
       return accountState;
     },
+    listDirectedRequests: async () => {
+      calls.push("listDirectedRequests");
+      return [directedRequest()];
+    },
+    startDirectedPairing: async (input) => {
+      calls.push(`startDirectedPairing:${input.peerDeviceId}:${input.role}`);
+      return { request: { ...directedRequest(), phase: "ready" }, code: "012345" };
+    },
+    respondDirectedPairing: async (input) => {
+      calls.push(`respondDirectedPairing:${input.id}:${input.action}`);
+      return { request: { ...directedRequest(), phase: "confirming" }, code: "012345" };
+    },
+    authorizeDirectedPairing: async (input) => {
+      calls.push(`authorizeDirectedPairing:${input.id}`);
+      if (failure !== null) await failure();
+    },
+    resetPassword: async (input) => {
+      calls.push(`resetPassword:${input.email}`);
+      if (failure !== null) await failure();
+    },
+    revokeController: async (deviceId) => {
+      calls.push(`revokeController:${deviceId}`);
+    },
+    accountCapabilities: async () => {
+      calls.push("accountCapabilities");
+      return { directedPairing: true, passwordReset: true };
+    },
     dispose: async () => undefined,
   };
 
@@ -248,8 +286,15 @@ describe("registerAccountIpc", () => {
       IPC.invoke.accountSetVaultSync,
       IPC.invoke.accountResolveVaultRollback,
       IPC.invoke.accountDismissAlert,
+      IPC.invoke.accountListDirectedRequests,
+      IPC.invoke.accountStartDirectedPairing,
+      IPC.invoke.accountRespondDirectedPairing,
+      IPC.invoke.accountAuthorizeDirectedPairing,
+      IPC.invoke.accountResetPassword,
+      IPC.invoke.accountRevokeController,
+      IPC.invoke.accountCapabilities,
     ];
-    assert.equal(ACCOUNT_CHANNELS.length, 23, "the protocol defines 23 account invokes");
+    assert.equal(ACCOUNT_CHANNELS.length, 30, "the protocol defines 30 account invokes");
     assert.deepEqual(new Set(expected), new Set(ACCOUNT_CHANNELS));
     // Every one of them answers, so none was forgotten during registration.
     for (const channel of expected) {
@@ -491,5 +536,109 @@ describe("registerAccountIpc", () => {
       await assert.rejects(invoke(channel, null), { errorCode: "PERMISSION_DENIED" });
     }
     assert.deepEqual(calls, []);
+  });
+});
+
+describe("directed pairing, reset and capability channels", () => {
+  it("answers the inbox without a code, and start and respond with one", async () => {
+    const { invoke, calls } = harness();
+    const rows = await invoke(IPC.invoke.accountListDirectedRequests);
+    assert.deepEqual(rows, [directedRequest()]);
+    assert.ok(!JSON.stringify(rows).includes("012345"), "an inbox row must not carry a code");
+
+    const started = await invoke(IPC.invoke.accountStartDirectedPairing, {
+      peerDeviceId: "controller-device",
+      role: "host",
+    });
+    assert.deepEqual(started, { request: { ...directedRequest(), phase: "ready" }, code: "012345" });
+
+    const responded = await invoke(IPC.invoke.accountRespondDirectedPairing, { id: "req-1", action: "accept" });
+    assert.deepEqual(responded, { request: { ...directedRequest(), phase: "confirming" }, code: "012345" });
+    assert.deepEqual(calls, [
+      "listDirectedRequests",
+      "startDirectedPairing:controller-device:host",
+      "respondDirectedPairing:req-1:accept",
+    ]);
+  });
+
+  it("answers authorize, reset, revoke and capabilities without a state snapshot", async () => {
+    const { invoke, calls } = harness();
+    assert.equal(await invoke(IPC.invoke.accountAuthorizeDirectedPairing, { id: "req-1", code: "012345" }), null);
+    assert.equal(
+      await invoke(IPC.invoke.accountResetPassword, {
+        email: "owner@example.com",
+        resetCode: "reset-code",
+        newPassword: "correct horse battery",
+      }),
+      null,
+    );
+    assert.equal(await invoke(IPC.invoke.accountRevokeController, { deviceId: "controller-device" }), null);
+    assert.deepEqual(await invoke(IPC.invoke.accountCapabilities), {
+      directedPairing: true,
+      passwordReset: true,
+    });
+    assert.deepEqual(calls, [
+      "authorizeDirectedPairing:req-1",
+      "resetPassword:owner@example.com",
+      "revokeController:controller-device",
+      "accountCapabilities",
+    ]);
+  });
+
+  it("requires the main window for every new channel", async () => {
+    const foreign = harness({ mainWindow: false });
+    const payloads: [string, unknown][] = [
+      [IPC.invoke.accountListDirectedRequests, undefined],
+      [IPC.invoke.accountStartDirectedPairing, { peerDeviceId: "controller-device", role: "host" }],
+      [IPC.invoke.accountRespondDirectedPairing, { id: "req-1", action: "decline" }],
+      [IPC.invoke.accountAuthorizeDirectedPairing, { id: "req-1", code: "012345" }],
+      [
+        IPC.invoke.accountResetPassword,
+        { email: "owner@example.com", resetCode: "r", newPassword: "correct horse battery" },
+      ],
+      [IPC.invoke.accountRevokeController, { deviceId: "controller-device" }],
+      [IPC.invoke.accountCapabilities, undefined],
+    ];
+    for (const [channel, payload] of payloads) {
+      await assert.rejects(foreign.invoke(channel, payload), { errorCode: "PERMISSION_DENIED" });
+    }
+    assert.deepEqual(foreign.calls, []);
+  });
+
+  it("refuses a malformed directed payload before the controller sees it", async () => {
+    const { invoke, calls } = harness();
+    const bad: [string, unknown][] = [
+      [IPC.invoke.accountStartDirectedPairing, { peerDeviceId: "peer", role: "observer" }],
+      [IPC.invoke.accountStartDirectedPairing, { peerDeviceId: "peer", role: "host", extra: true }],
+      [IPC.invoke.accountStartDirectedPairing, { role: "host" }],
+      [IPC.invoke.accountRespondDirectedPairing, { id: "req-1", action: "maybe" }],
+      [IPC.invoke.accountRespondDirectedPairing, { id: "", action: "cancel" }],
+      [IPC.invoke.accountAuthorizeDirectedPairing, { id: "req-1" }],
+      [IPC.invoke.accountAuthorizeDirectedPairing, { id: "req-1", code: "" }],
+      [IPC.invoke.accountResetPassword, { email: "owner@example.com", resetCode: "r", newPassword: "short" }],
+      [IPC.invoke.accountResetPassword, { email: "owner@example.com", resetCode: "r" }],
+      [IPC.invoke.accountRevokeController, { deviceId: "" }],
+    ];
+    for (const [channel, payload] of bad) {
+      await assert.rejects(invoke(channel, payload), (error: unknown) => errorCodeOf(error) === "INVALID_PARAMS");
+    }
+    assert.deepEqual(calls, []);
+  });
+
+  it("never echoes a submitted code, reset code or password", async () => {
+    const secret = "012345";
+    const { invoke } = harness({ fail: () => Promise.reject(new Error(secret)) });
+    await assert.rejects(
+      invoke(IPC.invoke.accountAuthorizeDirectedPairing, { id: "req-1", code: secret }),
+      { errorCode: "INTERNAL", message: "account control request failed" },
+    );
+    await assert.rejects(
+      invoke(IPC.invoke.accountResetPassword, {
+        email: "owner@example.com",
+        resetCode: secret,
+        newPassword: "correct horse battery",
+      }),
+      { errorCode: "INTERNAL", message: "account control request failed" },
+    );
   });
 });

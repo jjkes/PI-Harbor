@@ -254,6 +254,8 @@ export class RacpServer {
       remoteHostProfile: true,
       toolRelay: false,
       terminal: Boolean(options.operations.terminal),
+      relayModels: Boolean(options.operations.models && options.operations.sessions.configureModel),
+      relayPermissionMode: Boolean(options.operations.sessions.configurePermission),
       workspaceTools: Boolean(options.operations.workspaceTools),
       workspaceFiles: Boolean(options.operations.workspaceFiles),
       workspacePluginFiles: Boolean(options.operations.workspacePluginFiles),
@@ -435,7 +437,9 @@ export class RacpServer {
     if (connection.auth.kind === "account-device" && !ACCOUNT_READER_OPERATIONS.has(operation)) {
       const caps = connection.accountCapabilities;
       const offered = (operation === "turn/start" && caps?.relayText) || (operation === "turn/stop" && caps?.relayStop)
-        || (operation === "turn/prioritize" && caps?.turnQueue) || (operation === "queue/resume" && caps?.queueResume);
+        || (operation === "turn/prioritize" && caps?.turnQueue) || (operation === "queue/resume" && caps?.queueResume)
+        || ((operation === "model/list" || operation === "session/configureModel") && caps?.relayModels === true)
+        || (operation === "session/configurePermission" && caps?.relayPermissionMode === true);
       if (!(offered ? this.relayAuthorized(connection) : isRelayDecisionAuthorized())) {
         throw new RacpError("FORBIDDEN", "account operation not authorized");
       }
@@ -522,11 +526,15 @@ export class RacpServer {
       const offer = params.capabilities;
       const control = (offer.relayText === true || offer.relayStop === true) && this.relayAuthorized(connection);
       const relayText = control && offer.relayText === true;
+      const relayModels = control && offer.relayModels === true && this.capabilities.relayModels === true;
+      const relayPermissionMode = control && offer.relayPermissionMode === true && this.capabilities.relayPermissionMode === true;
       const decisions = control && (offer.relayApprovals === true || offer.relayInputs === true) && this.hasDecisionConsent(connection);
       if (control) connection.principal.roles = decisions ? ["controller", "approver", "viewer"] : ["controller", "viewer"];
       connection.accountCapabilities = {
         ...this.capabilities,
         relayText, relayStop: control && offer.relayStop === true,
+        relayModels,
+        relayPermissionMode,
         relayApprovals: decisions && offer.relayApprovals === true,
         relayInputs: decisions && offer.relayInputs === true,
         turnQueue: relayText && offer.turnQueue === true && this.capabilities.turnQueue,

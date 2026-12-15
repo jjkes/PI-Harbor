@@ -2,12 +2,12 @@ import { describe, expect, it } from "vitest";
 
 import { memoryDocuments } from "../../platform/documents";
 import { defaultNotificationPreferences } from "../notifications/preferences";
-import { defaultSettings, parseSettings, SETTINGS_SLOT, settingsStore } from "./settings";
+import { clearAccountScopedSettings, defaultSettings, parseSettings, SETTINGS_SLOT, settingsStore } from "./settings";
 
 /*
- * The phone's own document (android app design §3.4, §4.4): the sharing switch
- * and the theme survive a restart, and a slot this build cannot read never stops
- * the app from launching.
+ * The phone's own document (android app design §3.4, §4.4): the sharing switch,
+ * the language and the theme survive a restart, and a slot this build cannot
+ * read never stops the app from launching.
  */
 
 describe("parsing the stored settings", () => {
@@ -34,11 +34,20 @@ describe("parsing the stored settings", () => {
       sharingConfirmed: false,
       // An unknown mode follows the system rather than pinning something odd.
       theme: "system",
+      // An unknown language follows the phone rather than pinning a catalog.
+      language: "auto",
       // A storage written before A-12 has no notification block: defaults apply.
       notifications: defaultNotificationPreferences,
       // A storage written before the bell follows nothing (§6.1).
       followedSessions: [],
     });
+  });
+
+  it("keeps a pinned language and follows the phone for an unknown one", () => {
+    const base = { v: 1, sharingEnabled: false, sharingConfirmed: false, theme: "system" };
+    expect(parseSettings(JSON.stringify({ ...base, language: "zh-CN" })).language).toBe("zh-CN");
+    expect(parseSettings(JSON.stringify({ ...base, language: "zh_Cn" })).language).toBe("auto");
+    expect(defaultSettings.language).toBe("auto");
   });
 
   it("reads a document written before the bell without dropping its settings", () => {
@@ -54,6 +63,7 @@ describe("parsing the stored settings", () => {
       sharingEnabled: true,
       sharingConfirmed: true,
       theme: "dark",
+      language: "auto",
       notifications: { keepConnected: false, approvalScope: "mine", showOnLockScreen: true },
       followedSessions: [],
     });
@@ -78,6 +88,7 @@ describe("the settings store", () => {
       sharingEnabled: true,
       sharingConfirmed: true,
       theme: "dark",
+      language: "zh-CN",
       notifications,
       followedSessions: ["host-1:s1", "host-2:s2"],
     } as const;
@@ -139,5 +150,24 @@ describe("the settings store", () => {
 
     await expect(store.load()).resolves.toEqual(defaultSettings);
     expect(logged).toEqual([]);
+  });
+});
+
+describe("an account change", () => {
+  it("drops the previous account's follows and sharing consent and keeps language and appearance", () => {
+    const current = {
+      ...defaultSettings,
+      sharingEnabled: true,
+      sharingConfirmed: true,
+      theme: "dark" as const,
+      language: "zh-CN" as const,
+      followedSessions: ["host-1:session-1"],
+    };
+    expect(clearAccountScopedSettings(current)).toEqual({
+      ...current,
+      sharingEnabled: false,
+      sharingConfirmed: false,
+      followedSessions: [],
+    });
   });
 });

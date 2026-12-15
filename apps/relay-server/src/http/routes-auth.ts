@@ -4,6 +4,7 @@ import {
   type LoginDevice,
   LoginRequestSchema,
   PasswordRequestSchema,
+  PasswordResetRequestSchema,
   RELAY_PROTOCOL,
   RefreshRequestSchema,
   RegisterRequestSchema,
@@ -69,6 +70,7 @@ export const AUTH_ROUTES: readonly RouteDefinition<RelayHandler>[] = [
   { method: "POST", path: "/v1/auth/refresh", value: refresh },
   { method: "POST", path: "/v1/auth/logout", value: logout },
   { method: "POST", path: "/v1/auth/password", value: password },
+  { method: "POST", path: "/v1/auth/password/reset", value: resetPassword },
 ];
 
 /** `setup_codes` holds only this digest, never the code itself. */
@@ -257,6 +259,61 @@ async function password(request: RelayRequest, services: RelayServices): Promise
       outcome: "ok",
       accountId: account.id,
       deviceId: auth.deviceId,
+    });
+  });
+  return { status: 204 };
+}
+
+/**
+ * One answer for an unknown account, an expired, used or wrong-purpose code:
+ * a reset must not confirm that an email exists (design §4).
+ */
+const RESET_CODE_INVALID = "the reset code is not valid";
+
+/**
+ * `POST /v1/auth/password/reset` (account and devices design 2026-12-15 §4):
+ * a reset code, a new password and the same device proof a login carries. It
+ * never issues tokens — a reset is not a sign-in — it accepts nothing but an
+ * unexpired, unused `reset` code, it consumes that code once together with the
+ * password change, and it ends every other device's sessions. It writes no
+ * trust entry and no grant.
+ */
+async function resetPassword(request: RelayRequest, services: RelayServices): Promise<RelayResponse> {
+  const body = validate(PasswordResetRequestSchema, request.body, "the password reset request");
+  const email = normalizeEmail(body.email);
+  const key = { account: email, ip: request.clientIp };
+  limitUnauthenticated(services, request);
+  services.limiter.checkLogin(key);
+  const descriptor = verifyDeviceProof(services, body.device);
+  const now = services.now();
+  const account = findAccountByEmail(services.db, email);
+  const resetCode = account === null ? null : findSetupCode(services.db, account.id, body.resetCode, now);
+  if (account === null || account.status === "disabled" || resetCode === null || resetCode.purpose !== "reset") {
+    // One scrypt evaluation either way, so the timing matches a real reset.
+    await hashPassword(body.newPassword);
+    services.limiter.recordLoginFailure(key);
+    recordAudit(services.db.connection, now, {
+      kind: "auth.reset_failed",
+      outcome: "refused",
+      ...(account === null ? {} : { accountId: account.id, deviceId: descriptor.deviceId }),
+    });
+    throw authRequired(RESET_CODE_INVALID);
+  }
+  const passwordHash = await hashPassword(body.newPassword);
+  services.db.tx("immediate", () => {
+    const connection = services.db.connection;
+    // The code goes first: a second reset with the same code finds it used.
+    const consumed = connection
+      .prepare("UPDATE setup_codes SET used_at = ? WHERE code_hash = ? AND used_at IS NULL")
+      .run(now, resetCode.codeHash);
+    if (Number(consumed.changes) !== 1) throw authRequired(RESET_CODE_INVALID);
+    connection.prepare("UPDATE accounts SET password_hash = ? WHERE id = ?").run(passwordHash, account.id);
+    revokeOtherDeviceSessions(services.db, { accountId: account.id, deviceId: descriptor.deviceId, now });
+    recordAudit(connection, now, {
+      kind: "auth.password_reset",
+      outcome: "ok",
+      accountId: account.id,
+      deviceId: descriptor.deviceId,
     });
   });
   return { status: 204 };

@@ -1,28 +1,33 @@
 import type { AgentEvent, UiMessage } from "@pi-harbor/shared";
 
+import type { MessageAttachmentView, ToolImage } from "./media";
+import { attachmentsOf, recordField, resultContentOf, textField } from "./media";
+import { filePathOf, toolArgumentsText, toolSummaryOf } from "./tool-display";
+import { type TokenUsage, usageOfMessage } from "./usage";
+
 /*
  * The conversation reducer (android app design §5.4).
  *
  * It folds the Host's `AgentEvent` stream into the few row kinds A-07 renders:
- * assistant and user text, thinking, tool calls (with progress, output and
- * nesting), and failures. The events are the same ones Desktop's remote bridge
- * forwards to its renderer, so the input vocabulary is shared and this file is the
- * phone's half of T-MC-05.
+ * assistant and user text, thinking, tool calls (with progress, output, images
+ * and nesting), attachments and failures. The events are the same ones
+ * Desktop's remote bridge forwards to its renderer, so the input vocabulary is
+ * shared and this file is the phone's half of T-MC-05.
  *
  * Two rules come straight from the design and are worth stating:
  *
  * 1. `item.delta` frames carry append-only text; a snapshot frame (no `stream:
  *    "delta"`) replaces the row instead of appending. Getting this backwards
  *    duplicates every answer that is delivered twice.
- * 2. Tool output is truncated at 4 KiB here, in the model, so a 40 MB log cannot
- *    reach the renderer at all; `truncated` tells A-08 to offer "show all".
+ * 2. Tool output and inline image data are bounded here, in the model, so a
+ *    40 MB log or a raw base64 blob never reaches the renderer unbounded.
  */
-
-/** Card output cap (§5.4): beyond this the row shows the head and a "show all". */
-export const TOOL_OUTPUT_LIMIT = 4096;
 
 /** Card diff cap: the tool details keep a bounded unified diff (MC-12). */
 export const TOOL_DIFF_LIMIT = 8192;
+
+export type { MessageAttachmentView, ToolImage } from "./media";
+export { TOOL_IMAGE_LIMIT, TOOL_OUTPUT_LIMIT } from "./media";
 
 /** Where a remote turn came from (§4.12 of the sharing design); local turns omit it. */
 export type TurnOrigin = { readonly deviceId: string; readonly label: string };
@@ -42,6 +47,10 @@ export type TranscriptEntry =
       readonly text: string;
       readonly streaming: boolean;
       readonly origin: TurnOrigin | null;
+      readonly attachments: readonly MessageAttachmentView[];
+      readonly modelId: string | null;
+      readonly providerId: string | null;
+      readonly usage: TokenUsage | null;
     }
   | {
       readonly kind: "thinking";
@@ -55,6 +64,12 @@ export type TranscriptEntry =
       readonly toolCallId: string;
       readonly name: string;
       readonly argsPreview: string;
+      /** Bounded pretty arguments for the expanded tool details. */
+      readonly args: string;
+      /** One-line argument summary beside the localized verb. */
+      readonly summary: string;
+      /** Workspace-relative or absolute path named by the call, when any. */
+      readonly filePath: string | null;
       readonly status: "running" | "done" | "failed";
       readonly progress: string | null;
       /** Set when the call belongs to a nested agent run (§5.4). */
@@ -62,6 +77,8 @@ export type TranscriptEntry =
       readonly agentName: string | null;
       readonly output: string | null;
       readonly outputTruncated: boolean;
+      /** Bounded inline images extracted from the tool result. */
+      readonly images: readonly ToolImage[];
       /** Read-only unified diff for write/edit/patch tools (§5.4 A-08, MC-12). */
       readonly diff: string | null;
       readonly diffTruncated: boolean;
@@ -95,25 +112,6 @@ function argsPreviewOf(args: unknown): string {
   return flat.length <= 120 ? flat : `${flat.slice(0, 117)}…`;
 }
 
-function outputOf(result: unknown): { output: string; truncated: boolean } {
-  let text: string;
-  try {
-    text = typeof result === "string" ? result : JSON.stringify(result ?? null);
-  } catch {
-    text = "";
-  }
-  if (text.length <= TOOL_OUTPUT_LIMIT) return { output: text, truncated: false };
-  return { output: text.slice(0, TOOL_OUTPUT_LIMIT), truncated: true };
-}
-
-function textField(value: unknown): string | null {
-  return typeof value === "string" ? value : null;
-}
-
-function recordField(value: unknown): Record<string, unknown> | null {
-  return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : null;
-}
-
 /** §4.12: a user message may carry the remote device that started its turn. */
 function originOf(message: unknown): TurnOrigin | null {
   const origin = recordField(recordField(message)?.origin);
@@ -122,6 +120,16 @@ function originOf(message: unknown): TurnOrigin | null {
   if (deviceId === null || deviceId.length === 0) return null;
   const label = textField(origin.label);
   return { deviceId, label: label !== null && label.length > 0 ? label : deviceId };
+}
+
+function modelFieldsOf(message: unknown): { modelId: string | null; providerId: string | null } {
+  const record = recordField(message);
+  const modelId = textField(record?.modelId);
+  const providerId = textField(record?.providerId);
+  return {
+    modelId: modelId !== null && modelId.length > 0 ? modelId : null,
+    providerId: providerId !== null && providerId.length > 0 ? providerId : null,
+  };
 }
 
 /** Tool names whose arguments change files: write, edit, patch and their plugin variants. */
@@ -196,6 +204,7 @@ function boundedDiff(diff: string | null): { diff: string | null; diffTruncated:
   return { diff: diff.slice(0, TOOL_DIFF_LIMIT), diffTruncated: true };
 }
 
+
 /**
  * Split a unified diff into rendered lines (MC-12). The screen colours added and
  * removed lines; headers and hunk markers stay plain.
@@ -233,9 +242,9 @@ function bodyRole(role: UiMessage["role"]): "user" | "assistant" | "system" {
     case "user":
       return "user";
     case "system":
+      // A `tool` message never reaches this switch: message_* handles it as a
+      // tool card, so the model-facing result is never rendered as a notice.
     case "tool":
-      // A `tool` message is the model-facing result of a call, not a chat row:
-      // the call itself is the row and its output lives on that card.
       return "system";
     case "assistant":
       return "assistant";
@@ -251,26 +260,53 @@ function thinkingId(message: { readonly id: string }): string {
   return `thinking:${message.id}`;
 }
 
+function bodyEntry(
+  id: string,
+  role: "user" | "assistant" | "system",
+  text: string,
+  streaming: boolean,
+  message: unknown,
+  previous?: TranscriptEntry,
+): TranscriptEntry {
+  const previousBody = previous?.kind === "body" ? previous : undefined;
+  const raw = recordField(message);
+  const hasAttachments = raw !== null && Object.hasOwn(raw, "attachments");
+  const model = modelFieldsOf(message);
+  return {
+    kind: "body",
+    id,
+    role,
+    text,
+    streaming,
+    origin: originOf(message) ?? previousBody?.origin ?? null,
+    attachments: hasAttachments ? attachmentsOf(message) : previousBody?.attachments ?? [],
+    modelId: model.modelId ?? previousBody?.modelId ?? null,
+    providerId: model.providerId ?? previousBody?.providerId ?? null,
+    usage: usageOfMessage(message) ?? previousBody?.usage ?? null,
+  };
+}
+
 /** Insert the user's own row before the Host confirms it (optimistic display). */
 export function appendOptimisticUser(transcript: Transcript, input: { id: string; text: string }): Transcript {
-  const entry: TranscriptEntry = {
-    kind: "body",
-    id: bodyId({ id: input.id }),
-    role: "user",
-    text: input.text,
-    streaming: false,
-    origin: null,
-  };
+  const entry = bodyEntry(bodyId({ id: input.id }), "user", input.text, false, null);
   return { entries: upsert(transcript.entries, entry.id, entry) };
 }
 
 /** The seeds a session attach provides: every item already known to the Host. */
-export function seedFromItems(items: readonly { id: string; content: unknown }[]): Transcript {
+export function seedFromItems(items: readonly {
+  id: string;
+  content: unknown;
+  parentToolCallId?: string;
+  agentName?: string;
+}[]): Transcript {
   let transcript = emptyTranscript;
   for (const item of items) {
     const message = item.content as UiMessage | undefined;
     if (message === undefined || typeof message !== "object" || typeof message.id !== "string") continue;
-    transcript = applyAgentEvent(transcript, { type: "message_end", message });
+    transcript = applyAgentEvent(transcript, { type: "message_end", message }, {
+      ...(typeof item.parentToolCallId === "string" ? { parentToolCallId: item.parentToolCallId } : {}),
+      ...(typeof item.agentName === "string" ? { agentName: item.agentName } : {}),
+    });
   }
   return transcript;
 }
@@ -297,15 +333,13 @@ export function applyAgentEvent(
   switch (event.type) {
     case "message_start": {
       const message = event.message;
+      if (message.role === "tool") return transcript;
       const role = bodyRole(message.role);
-      const withBody = upsert(transcript.entries, bodyId(message), {
-        kind: "body",
-        id: bodyId(message),
-        role,
-        text: message.content,
-        streaming: true,
-        origin: originOf(message),
-      });
+      const withBody = upsert(
+        transcript.entries,
+        bodyId(message),
+        bodyEntry(bodyId(message), role, message.content, true, message, transcript.entries.find((entry) => entry.id === bodyId(message))),
+      );
       const thinking = message.thinking ?? "";
       if (thinking.length === 0) return { entries: withBody };
       return {
@@ -319,21 +353,18 @@ export function applyAgentEvent(
     }
     case "message_update": {
       const message = event.message;
+      if (message.role === "tool") return transcript;
       const role = bodyRole(message.role);
       const existing = transcript.entries.find((entry) => entry.id === bodyId(message));
       const currentText = existing?.kind === "body" ? existing.text : message.content;
       const nextText = event.stream === "delta" ? currentText + (event.deltaText ?? "") : message.content;
       const bodyText = event.resetText === true ? (event.deltaText ?? "") : nextText;
-      const origin = originOf(message) ?? (existing?.kind === "body" ? existing.origin : null);
 
-      let entries = upsert(transcript.entries, bodyId(message), {
-        kind: "body",
-        id: bodyId(message),
-        role,
-        text: bodyText,
-        streaming: true,
-        origin,
-      });
+      let entries = upsert(
+        transcript.entries,
+        bodyId(message),
+        bodyEntry(bodyId(message), role, bodyText, true, message, existing),
+      );
 
       const existingThinking = transcript.entries.find((entry) => entry.id === thinkingId(message));
       const currentThinking = existingThinking?.kind === "thinking" ? existingThinking.text : (message.thinking ?? "");
@@ -353,6 +384,7 @@ export function applyAgentEvent(
 
     case "message_end": {
       const message = event.message;
+      if (message.role === "tool") return applyToolMessage(transcript, message, context);
       const finishedId = bodyId(message);
       let entries = transcript.entries;
       // A retried answer replaces the row it supersedes rather than leaving both.
@@ -361,14 +393,11 @@ export function applyAgentEvent(
         entries = entries.filter((entry) => entry.id !== bodyId({ id: replaced }));
       }
       const previous = entries.find((entry) => entry.id === finishedId);
-      entries = upsert(entries, finishedId, {
-        kind: "body",
-        id: finishedId,
-        role: bodyRole(message.role),
-        text: message.content,
-        streaming: false,
-        origin: originOf(message) ?? (previous?.kind === "body" ? previous.origin : null),
-      });
+      entries = upsert(
+        entries,
+        finishedId,
+        bodyEntry(finishedId, bodyRole(message.role), message.content, false, message, previous),
+      );
       const thinking = message.thinking ?? "";
       if (thinking.length > 0) {
         entries = upsert(entries, thinkingId(message), {
@@ -386,14 +415,12 @@ export function applyAgentEvent(
       const confirmed = bodyId(event.message);
       const withoutOptimistic = transcript.entries.filter((entry) => entry.id !== optimistic);
       return {
-        entries: upsert(withoutOptimistic, confirmed, {
-          kind: "body",
-          id: confirmed,
-          role: "user",
-          text: event.message.content,
-          streaming: false,
-          origin: originOf(event.message),
-        }),
+        entries: upsert(
+          withoutOptimistic,
+          confirmed,
+          bodyEntry(confirmed, "user", event.message.content, false, event.message,
+            withoutOptimistic.find((entry) => entry.id === confirmed)),
+        ),
       };
     }
 
@@ -407,12 +434,16 @@ export function applyAgentEvent(
           toolCallId: event.toolCallId,
           name: event.toolName,
           argsPreview: argsPreviewOf(event.args),
+          args: toolArgumentsText(event.args),
+          summary: toolSummaryOf(event.toolName, event.args),
+          filePath: filePathOf(event.args),
           status: "running",
           progress: null,
           parentToolCallId: context.parentToolCallId ?? null,
           agentName: context.agentName ?? null,
           output: null,
           outputTruncated: false,
+          images: [],
           ...boundedDiff(diff),
           isError: false,
         }),
@@ -430,7 +461,7 @@ export function applyAgentEvent(
     case "tool_end": {
       const id = `tool:${event.toolCallId}`;
       const existing = transcript.entries.find((entry) => entry.id === id);
-      const { output, truncated } = outputOf(event.result);
+      const { output, truncated, images } = resultContentOf(event.result);
       const name = existing?.kind === "tool" ? existing.name : event.toolCallId;
       const kept = existing?.kind === "tool" && existing.diff !== null
         ? { diff: existing.diff, diffTruncated: existing.diffTruncated }
@@ -441,12 +472,16 @@ export function applyAgentEvent(
         toolCallId: event.toolCallId,
         name,
         argsPreview: existing?.kind === "tool" ? existing.argsPreview : "",
+        args: existing?.kind === "tool" ? existing.args : "",
+        summary: existing?.kind === "tool" ? existing.summary : "",
+        filePath: existing?.kind === "tool" ? existing.filePath : filePathOf(event.result),
         status: event.isError === true ? "failed" : "done",
         progress: existing?.kind === "tool" ? existing.progress : null,
         parentToolCallId: existing?.kind === "tool" ? existing.parentToolCallId : null,
         agentName: existing?.kind === "tool" ? existing.agentName : null,
         output,
         outputTruncated: truncated,
+        images,
         ...kept,
         isError: event.isError === true,
       };
@@ -464,6 +499,36 @@ export function applyAgentEvent(
     default:
       return transcript;
   }
+}
+
+/**
+ * A persisted tool row (`role: "tool"`) carries the call's name, arguments and
+ * result rather than a chat bubble. Rebuild the same card live tool events
+ * produce, so history never shows the raw result JSON as a system notice.
+ */
+function applyToolMessage(transcript: Transcript, message: UiMessage, context: EventContext): Transcript {
+  const raw = recordField(message);
+  if (raw === null) return transcript;
+  const toolCallId = textField(raw.toolCallId) ?? message.id;
+  if (!toolCallId) return transcript;
+  const id = `tool:${toolCallId}`;
+  const existing = transcript.entries.find((entry) => entry.id === id);
+  const name = textField(raw.toolName) ?? (existing?.kind === "tool" ? existing.name : "");
+  const args = raw.toolArgs;
+  let entries = transcript.entries;
+  if (existing?.kind !== "tool" || args !== undefined) {
+    const parentToolCallId = textField(raw.parentToolCallId) ?? context.parentToolCallId;
+    const agentName = textField(raw.agentName) ?? context.agentName;
+    entries = applyAgentEvent({ entries }, {
+      type: "tool_start", toolCallId, toolName: name || "tool", args,
+    }, {
+      ...(parentToolCallId === undefined ? {} : { parentToolCallId }),
+      ...(agentName === undefined ? {} : { agentName }),
+    }).entries;
+  }
+  const result = raw.toolResult !== undefined ? raw.toolResult : message.content;
+  const isError = raw.isError === true || raw.toolStatus === "error";
+  return applyAgentEvent({ entries }, { type: "tool_end", toolCallId, result, isError }, context);
 }
 
 /**

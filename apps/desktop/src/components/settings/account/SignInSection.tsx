@@ -26,9 +26,9 @@ const EMPTY_FORM: SignInFormState = {
   setupMode: false,
 };
 
-export function SignInSection() {
+export function SignInSection({ initialEmail = "" }: { initialEmail?: string }) {
   const { t } = useTranslation();
-  const [form, setForm] = useState<SignInFormState>(EMPTY_FORM);
+  const [form, setForm] = useState<SignInFormState>({ ...EMPTY_FORM, email: initialEmail });
   const [submitted, setSubmitted] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<AccountFailure | null>(null);

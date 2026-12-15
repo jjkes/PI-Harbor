@@ -52,6 +52,25 @@ import {
   type WrapObject,
   WrapObjectSchema,
   WrapRecipientSchema,
+  type AccountCapabilities,
+  AccountCapabilitiesSchema,
+  type DirectedPairingAuthorizeRequest,
+  DirectedPairingAuthorizeRequestSchema,
+  type DirectedPairingAuthorizeResponse,
+  DirectedPairingAuthorizeResponseSchema,
+  type DirectedPairingCreateRequest,
+  DirectedPairingCreateRequestSchema,
+  type DirectedPairingRespondRequest,
+  DirectedPairingRespondRequestSchema,
+  type DirectedPairingResultRequest,
+  DirectedPairingResultRequestSchema,
+  DirectedRequestIdSchema,
+  type DirectedRequestList,
+  DirectedRequestListSchema,
+  type DirectedResult,
+  DirectedResultSchema,
+  type PasswordResetRequest,
+  PasswordResetRequestSchema,
 } from "@pi-harbor/shared/relay";
 import type { Static, TSchema } from "typebox";
 import * as Value from "typebox/value";
@@ -299,5 +318,82 @@ export class RelayAccountClient {
   async deleteVault(vaultId: string): Promise<void> {
     const id = checked(VaultIdSchema, vaultId, "vaultId");
     await this.transport.void({ method: "DELETE", path: `/v1/vaults/${encodeURIComponent(id)}`, auth: true });
+  }
+
+  /*
+   * Directed pairing and strict password reset (account and devices design
+   * 2026-12-15 §§4-6). Every call below is on its own path, so a relay without
+   * them answers `404` and nothing older changes shape.
+   */
+
+  /** `GET /v1/account/capabilities` — what this relay implements; unauthenticated. */
+  accountCapabilities(): Promise<AccountCapabilities> {
+    return this.transport.json({
+      method: "GET",
+      path: "/v1/account/capabilities",
+      response: AccountCapabilitiesSchema,
+    });
+  }
+
+  /** `POST /v1/directed-pairings` — start, or return the live request for the same pair. */
+  createDirectedPairing(request: DirectedPairingCreateRequest): Promise<DirectedResult> {
+    const body = checked(DirectedPairingCreateRequestSchema, request, "directed pairing request");
+    return this.transport.json({
+      method: "POST",
+      path: "/v1/directed-pairings",
+      body,
+      auth: true,
+      response: DirectedResultSchema,
+    });
+  }
+
+  /** `GET /v1/directed-pairings` — this device's own inbox; it never carries a code. */
+  listDirectedPairings(): Promise<DirectedRequestList> {
+    return this.transport.json({ method: "GET", path: "/v1/directed-pairings", auth: true, response: DirectedRequestListSchema });
+  }
+
+  /** `POST /v1/directed-pairings/{id}/respond` — accept, decline or cancel. */
+  respondDirectedPairing(id: string, request: DirectedPairingRespondRequest): Promise<DirectedResult> {
+    const requestId = checked(DirectedRequestIdSchema, id, "directed request id");
+    const body = checked(DirectedPairingRespondRequestSchema, request, "directed pairing response");
+    return this.transport.json({
+      method: "POST",
+      path: `/v1/directed-pairings/${encodeURIComponent(requestId)}/respond`,
+      body,
+      auth: true,
+      response: DirectedResultSchema,
+    });
+  }
+
+  /** `POST /v1/directed-pairings/{id}/authorize` — the Host consumes the controller's code once. */
+  authorizeDirectedPairing(id: string, request: DirectedPairingAuthorizeRequest): Promise<DirectedPairingAuthorizeResponse> {
+    const requestId = checked(DirectedRequestIdSchema, id, "directed request id");
+    const body = checked(DirectedPairingAuthorizeRequestSchema, request, "directed pairing authorization");
+    return this.transport.json({
+      method: "POST",
+      path: `/v1/directed-pairings/${encodeURIComponent(requestId)}/authorize`,
+      body,
+      auth: true,
+      response: DirectedPairingAuthorizeResponseSchema,
+    });
+  }
+
+  /** `POST /v1/directed-pairings/{id}/result` — what the Host's own confirmation did. */
+  reportDirectedPairing(id: string, request: DirectedPairingResultRequest): Promise<DirectedResult> {
+    const requestId = checked(DirectedRequestIdSchema, id, "directed request id");
+    const body = checked(DirectedPairingResultRequestSchema, request, "directed pairing result");
+    return this.transport.json({
+      method: "POST",
+      path: `/v1/directed-pairings/${encodeURIComponent(requestId)}/result`,
+      body,
+      auth: true,
+      response: DirectedResultSchema,
+    });
+  }
+
+  /** `POST /v1/auth/password/reset` — a reset code and a device proof; it never signs in. */
+  async resetPassword(request: PasswordResetRequest): Promise<void> {
+    const body = checked(PasswordResetRequestSchema, request, "password reset request");
+    await this.transport.void({ method: "POST", path: "/v1/auth/password/reset", body });
   }
 }

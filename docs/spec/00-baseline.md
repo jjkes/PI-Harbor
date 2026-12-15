@@ -126,7 +126,12 @@
 > current exclusion.
 >
 > [ADR 0354](../adr/0354-account-relay-control-consent.md) requires a one-way
-> grant for account relay access to visible, existing local sessions.
+> grant for account relay access to visible, existing local sessions. Its
+> 2026-12-15 amendment issues a six-digit code only inside an explicit pairing
+> flow, binds a directed invitation to one account-scoped request per directed
+> pair, and limits the device directory to the verified same-account ledger
+> projection; the unbound control code stays an explicit fallback for older
+> clients. The amendment records design intent, not verified shipped behavior.
 > [ADR 0356](../adr/0356-relay-turn-controls-and-local-queue-review.md) keeps
 > legacy peers read-only and allows negotiated text, exact active-turn stop
 > and explicit queue resume under the live Host policy, without SSH exemption.

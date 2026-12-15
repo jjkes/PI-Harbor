@@ -621,9 +621,18 @@ it("denies sensitive writes even to an opted-in Android controller and revokes i
   const { pair, runtime } = await sharingPair(onTestFinished, "android");
   const { desktop, controllerId, desktopId, controller } = pair;
   const client = await connectController(pair, onTestFinished);
-  for (const method of ["session/create", "session/configure", "session/delete", "approval/respond", "input/respond",
-    "attachment/create", "terminal/open", "turn/interrupt", "turn/cancel", "turn/prioritize"]) {
-    await expect(client.request(method, { sessionId: session.id }), method).rejects.toMatchObject({ code: "FORBIDDEN" });
+  // `turn/prioritize` is checked against RelayTurnStopParams (sessionId + turnId,
+  // no extras) before any permission decision, so its fixture has to be complete:
+  // a schema failure answers INVALID_ARGUMENT and never reaches the denial.
+  for (const [method, params] of [
+    ["session/create", { sessionId: session.id }], ["session/configure", { sessionId: session.id }],
+    ["session/delete", { sessionId: session.id }], ["approval/respond", { sessionId: session.id }],
+    ["input/respond", { sessionId: session.id }], ["attachment/create", { sessionId: session.id }],
+    ["terminal/open", { sessionId: session.id }], ["turn/interrupt", { sessionId: session.id }],
+    ["turn/cancel", { sessionId: session.id }],
+    ["turn/prioritize", { sessionId: "remote:other:x", turnId: "turn_1" }],
+  ] as const) {
+    await expect(client.request(method, params), method).rejects.toMatchObject({ code: "FORBIDDEN" });
   }
   const start = prompt("invalid");
   for (const request of [

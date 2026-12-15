@@ -305,8 +305,21 @@ export const SETTINGS_NAV: SettingsNavEntry[] = [
       "settings.account.devices.title",
       "settings.account.devices.vaultGranted",
       "settings.account.sharing.title",
+      "settings.account.sharing.advancedTitle",
       "settings.account.pairing.title",
+      "settings.account.recovery.title",
+      "settings.account.controlCode.title",
+      "settings.account.vaultSync.title",
       "settings.account.advanced.title",
+      "settings.account.advanced.passwordTitle",
+      "settings.account.hub.tabs.devices",
+      "settings.account.hub.tabs.sharing",
+      "settings.account.hub.tabs.security",
+      "settings.account.hub.pairDevice",
+      "settings.account.hub.requests.title",
+      "settings.account.hub.manualCode.title",
+      "settings.account.hub.resetPassword.title",
+      "settings.account.hub.revoke.title",
     ],
   },
   {
@@ -429,4 +442,38 @@ export function searchSettings(
     }
   }
   return hits.slice(0, limit);
+}
+
+/**
+ * Which account subview owns a search row. Opening a result selects the
+ * subview and focuses the row; it never starts a pairing or mints a code.
+ */
+export type AccountHubSubview = "devices" | "sharing" | "security";
+
+export const ACCOUNT_ROW_SUBVIEWS: Readonly<Record<string, AccountHubSubview>> = {
+  "settings.account.devices.title": "devices",
+  "settings.account.devices.vaultGranted": "devices",
+  "settings.account.pairing.title": "devices",
+  "settings.account.controlCode.title": "devices",
+  "settings.account.hub.tabs.devices": "devices",
+  "settings.account.hub.pairDevice": "devices",
+  "settings.account.hub.requests.title": "devices",
+  "settings.account.hub.manualCode.title": "devices",
+  "settings.account.sharing.title": "sharing",
+  "settings.account.sharing.advancedTitle": "sharing",
+  "settings.account.hub.tabs.sharing": "sharing",
+  "settings.account.recovery.title": "security",
+  "settings.account.vaultSync.title": "security",
+  "settings.account.advanced.title": "security",
+  "settings.account.advanced.passwordTitle": "security",
+  "settings.account.hub.tabs.security": "security",
+  "settings.account.hub.resetPassword.title": "security",
+  "settings.account.hub.revoke.title": "security",
+};
+
+export function accountSubviewForRowKey(
+  rowKey: string | null | undefined,
+): AccountHubSubview | null {
+  if (!rowKey) return null;
+  return ACCOUNT_ROW_SUBVIEWS[rowKey] ?? null;
 }

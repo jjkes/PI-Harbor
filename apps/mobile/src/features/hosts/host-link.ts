@@ -6,9 +6,11 @@ import type {
   RacpEventKind,
   RacpInputRequest,
   RacpInputResponse,
-  RacpServerCapabilities,
+  RacpModelListResult,
+  RacpPermissionMode,
   RacpPolicy,
   RacpProjectSummary,
+  RacpServerCapabilities,
   RacpSession,
   RacpSessionMode,
   RacpSessionSnapshot,
@@ -56,6 +58,12 @@ export type StartTurnInput = {
   readonly messageId: string;
 };
 
+export type ModelSelectionInput = {
+  readonly providerId: string;
+  readonly modelId: string;
+  readonly thinkingLevel?: string;
+};
+
 /** This object is valid for exactly one verified handshake. */
 export type RelayControls = {
   readonly turnQueue: boolean;
@@ -66,6 +74,13 @@ export type RelayControls = {
   resumeQueue?: (sessionId: string) => Promise<void>;
   respondApproval?: (request: RacpApprovalRequest, decision: PhoneDecision, signal: AbortSignal) => Promise<boolean>;
   respondInput?: (request: RacpInputRequest, answers: RacpInputResponse["answers"], signal: AbortSignal) => Promise<boolean>;
+  /** True only when the Host and this client negotiated remote model selection. */
+  readonly relayModels: boolean;
+  listModels?: () => Promise<RacpModelListResult>;
+  configureModel?: (sessionId: string, input: ModelSelectionInput) => Promise<RacpSession>;
+  /** True only when the Host and this client negotiated permission selection. */
+  readonly relayPermissionMode: boolean;
+  configurePermission?: (sessionId: string, permissionMode: RacpPermissionMode) => Promise<RacpSession>;
 };
 
 export type HostLink = {
@@ -218,6 +233,8 @@ export function createHostLink(options: HostLinkOptions): HostLink & { connect()
     }
     const grant: RelayControls = {
       turnQueue,
+      relayModels: caps.relayModels === true,
+      relayPermissionMode: caps.relayPermissionMode === true,
       async startTurn({ sessionId, admission, text, messageId, idempotencyKey }) {
         assertCurrent(sessionId);
         if (!text.trim() || !messageId.trim() || !idempotencyKey.trim() ||
@@ -249,7 +266,49 @@ export function createHostLink(options: HostLinkOptions): HostLink & { connect()
       assertCurrent(sessionId);
       await client.resumeQueue(sessionId);
     };
-
+    if (caps.relayModels === true) {
+      grant.listModels = async () => {
+        assertCurrent("models");
+        const result = await client.request<{ providers?: unknown }>("model/list", {});
+        if (!result || !Array.isArray(result.providers)) throw new Error("Invalid model catalog");
+        return { providers: result.providers as RacpModelListResult["providers"] };
+      };
+      grant.configureModel = async (sessionId, input) => {
+        assertCurrent(sessionId);
+        const providerId = input.providerId.trim();
+        const modelId = input.modelId.trim();
+        const thinkingLevel = input.thinkingLevel?.trim();
+        if (!providerId || !modelId || (input.thinkingLevel !== undefined && !thinkingLevel)) {
+          throw new Error("Invalid model selection");
+        }
+        const result = await client.request<{ session?: RacpSession }>("session/configureModel", {
+          sessionId,
+          providerId,
+          modelId,
+          ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
+        });
+        if (result?.session?.id !== sessionId || typeof result.session.title !== "string") {
+          throw new Error("Invalid model selection");
+        }
+        return result.session;
+      };
+    }
+    if (caps.relayPermissionMode === true) {
+      grant.configurePermission = async (sessionId, permissionMode) => {
+        assertCurrent(sessionId);
+        if (permissionMode !== "ask" && permissionMode !== "accept-edits" && permissionMode !== "auto") {
+          throw new Error("Invalid permission selection");
+        }
+        const result = await client.request<{ session?: RacpSession }>("session/configurePermission", {
+          sessionId,
+          permissionMode,
+        });
+        if (result?.session?.id !== sessionId || typeof result.session.title !== "string") {
+          throw new Error("Invalid permission selection");
+        }
+        return result.session;
+      };
+    }
     function check(request: RacpApprovalRequest | RacpInputRequest, signal: AbortSignal) {
       assertCurrent(request.sessionId);
       if (signal.aborted || !request.id.trim() || !request.turnId.trim() || !(Date.parse(request.expiresAt) > Date.now())) {

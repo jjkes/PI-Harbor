@@ -7,6 +7,7 @@ import {
   childToolCallIds,
   emptyTranscript,
   seedFromItems,
+  TOOL_IMAGE_LIMIT,
   TOOL_OUTPUT_LIMIT,
   type Transcript,
   type TranscriptEntry,
@@ -140,6 +141,22 @@ describe("tool calls", () => {
     expect(entry.outputTruncated).toBe(true);
   });
 
+  it("unwraps a JSON-encoded tool result envelope into its text blocks", () => {
+    const envelope = {
+      content: [{ type: "text", text: "{\n \"count\": 0,\n \"matches\": [],\n \"truncated\": false\n}" }],
+      details: { count: 0, matches: [], truncated: false },
+      isError: false,
+    };
+    const stream = fold([
+      { type: "tool_start", toolCallId: "t1", toolName: "Grep", args: { pattern: "needle" } },
+      { type: "tool_end", toolCallId: "t1", result: JSON.stringify(envelope) },
+    ]);
+    const entry = entriesOf(stream)[0];
+    if (entry?.kind !== "tool") throw new Error("expected a tool row");
+    expect(entry.output).toBe("{\n \"count\": 0,\n \"matches\": [],\n \"truncated\": false\n}");
+    expect(entry.output).not.toContain("\"content\"");
+  });
+
   it("records the envelope's nesting so A-07 can collapse a sub-agent's calls", () => {
     const stream = fold(
       [
@@ -183,7 +200,138 @@ describe("the rest of the stream", () => {
       { id: "i2", content: message("t1", "tool", "result") },
     ]);
 
-    const roles = entriesOf(seeded).flatMap((entry) => (entry.kind === "body" ? [entry.role] : []));
-    expect(roles).toEqual(["user", "system"]);
+    expect(entriesOf(seeded).map((entry) => entry.kind)).toEqual(["body", "tool"]);
+    expect(entriesOf(seeded)[1]).toMatchObject({ kind: "tool", toolCallId: "t1", output: "result" });
+  });
+
+  it("rebuilds a persisted tool row as a card instead of showing its raw result JSON", () => {
+    const result = {
+      content: [{ type: "text", text: "{\n \"count\": 0,\n \"matches\": [],\n \"truncated\": false\n}" }],
+      details: { count: 0, matches: [], truncated: false },
+      isError: false,
+    };
+    const seeded = seedFromItems([{
+      id: "call-1",
+      content: {
+        ...message("call-1", "tool", JSON.stringify(result)),
+        toolCallId: "call-1",
+        toolName: "Grep",
+        toolArgs: { pattern: "needle", path: "src" },
+        toolStatus: "success",
+        toolResult: result,
+      } as never,
+    }]);
+    expect(entriesOf(seeded).map((entry) => entry.kind)).toEqual(["tool"]);
+    const tool = entriesOf(seeded)[0];
+    if (tool?.kind !== "tool") throw new Error("expected a tool row");
+    expect(tool).toMatchObject({
+      kind: "tool", name: "Grep", status: "done", summary: "needle",
+      output: "{\n \"count\": 0,\n \"matches\": [],\n \"truncated\": false\n}",
+    });
+    expect(tool.output).not.toContain("\"content\"");
+    expect(tool.output).not.toContain("\"details\"");
+  });
+});
+
+describe("attachments, images, files and model metadata", () => {
+  it("keeps tool summaries, bounded arguments and file paths on the call row", () => {
+    const stream = fold([
+      { type: "tool_start", toolCallId: "t1", toolName: "Edit", args: {
+        path: "src/app.ts", oldText: "before", newText: "after",
+      } },
+    ]);
+    const entry = entriesOf(stream)[0];
+    expect(entry).toMatchObject({
+      kind: "tool", argsPreview: expect.any(String), summary: "src/app.ts", filePath: "src/app.ts",
+    });
+    if (entry?.kind !== "tool") throw new Error("expected a tool row");
+    expect(entry.args).toContain("\"oldText\": \"before\"");
+    expect(entry.diff).toContain("-before");
+    expect(entry.diff).toContain("+after");
+  });
+
+  it("extracts inline image blocks and removes raw base64 from the output", () => {
+    const stream = fold([
+      { type: "tool_start", toolCallId: "t1", toolName: "read_image", args: { path: "shot.png" } },
+      { type: "tool_end", toolCallId: "t1", result: {
+        content: [
+          { type: "text", text: "caption" },
+          { type: "image", data: "QUJD", mimeType: "image/png" },
+          { type: "image", data: "QUJD", mimeType: "image/png" },
+        ],
+      } },
+    ]);
+    const entry = entriesOf(stream)[0];
+    if (entry?.kind !== "tool") throw new Error("expected a tool row");
+    expect(entry.images).toEqual([{ dataUrl: "data:image/png;base64,QUJD", mimeType: "image/png", name: null }]);
+    expect(entry.output).toContain("caption");
+    expect(entry.output).not.toContain("QUJD");
+    expect(entry.filePath).toBe("shot.png");
+  });
+
+  it("caps the number of images and ignores non-image mime types", () => {
+    const content = Array.from({ length: TOOL_IMAGE_LIMIT + 2 }, (_, index) => ({
+      type: "image", data: `AAAA${index}`, mimeType: "image/png",
+    }));
+    const stream = fold([
+      { type: "tool_start", toolCallId: "t1", toolName: "read_image", args: {} },
+      { type: "tool_end", toolCallId: "t1", result: { content: [
+        ...content,
+        { type: "image", data: "QUJD", mimeType: "text/plain" },
+        { type: "image_url", image_url: { url: "data:image/jpeg;base64,QUJD" } },
+      ] } },
+    ]);
+    const entry = entriesOf(stream)[0];
+    if (entry?.kind !== "tool") throw new Error("expected a tool row");
+    expect(entry.images).toHaveLength(TOOL_IMAGE_LIMIT);
+    expect(entry.images.every((image) => image.dataUrl.startsWith("data:image/"))).toBe(true);
+  });
+
+  it("keeps bounded attachments and the producing model on a body row", () => {
+    const stream = fold([
+      { type: "message_end", message: {
+        ...message("m1", "assistant", "Here it is"),
+        modelId: "m1", providerId: "p1",
+        attachments: [
+          { kind: "image", name: "pic.png", ref: "pic.png", mimeType: "image/png", size: 4, data: "data:image/png;base64,QUJD" },
+          { kind: "file", name: "notes.txt", ref: "docs/notes.txt" },
+          { kind: "bad", name: "x", ref: "x" },
+        ],
+      } as never },
+    ]);
+    const entry = entriesOf(stream)[0];
+    expect(entry).toMatchObject({
+      kind: "body", modelId: "m1", providerId: "p1",
+      attachments: [
+        { kind: "image", name: "pic.png", ref: "pic.png", mimeType: "image/png", size: 4, dataUrl: "data:image/png;base64,QUJD" },
+        { kind: "file", name: "notes.txt", ref: "docs/notes.txt", mimeType: null, size: null, dataUrl: null },
+      ],
+    });
+  });
+
+  it("keeps attachments when a later snapshot frame omits the field", () => {
+    const start = applyAgentEvent(emptyTranscript, { type: "message_end", message: {
+      ...message("m1", "user", "look"),
+      attachments: [{ kind: "file", name: "a.ts", ref: "src/a.ts" }],
+    } as never });
+    const updated = applyAgentEvent(start, { type: "message_update", message: message("m1", "user", "look again"), stream: "delta", deltaText: " again" });
+    const entry = entriesOf(updated)[0];
+    expect(entry?.kind === "body" ? entry.attachments : []).toHaveLength(1);
+  });
+
+  it("keeps provider token usage on assistant rows and preserves it across deltas", () => {
+    const stream = fold([
+      { type: "message_end", message: {
+        ...message("m1", "assistant", "answer"),
+        providerId: "p1", modelId: "m1",
+        usage: { inputTokens: 120, outputTokens: 30, cacheReadTokens: 40, totalTokens: 190 },
+      } as never },
+      { type: "message_update", message: message("m1", "assistant", "answer more"), stream: "delta", deltaText: " more" },
+    ]);
+    const entry = entriesOf(stream)[0];
+    expect(entry).toMatchObject({
+      kind: "body",
+      usage: { inputTokens: 120, outputTokens: 30, cacheReadTokens: 40, cacheWriteTokens: 0, totalTokens: 190 },
+    });
   });
 });

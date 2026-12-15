@@ -1,4 +1,12 @@
-import type { DeviceDescriptor, LedgerHead, LoginDevice, LoginRequest, RecoveryDescriptor } from "@pi-harbor/shared/relay";
+import type {
+  DeviceDescriptor,
+  DirectedRequest,
+  DirectedResult,
+  LedgerHead,
+  LoginDevice,
+  LoginRequest,
+  RecoveryDescriptor,
+} from "@pi-harbor/shared/relay";
 import type { CryptoProvider, WebSocketFactory } from "../protocol/crypto.js";
 import { type TrustState, entryHash, recoveryAt } from "../protocol/ledger-fold.js";
 import { RelayChannels } from "../e2e/channel.js";
@@ -619,6 +627,9 @@ export class DefaultAccountService {
         const result = await ledger.append(ledger.buildGenesis(descriptorOf(identity), options));
         await this.documents.update((document) => ({ ...document, genesisHash: result.entryHash }));
         this.setState("trusted");
+        // Becoming trusted opens the device list: read the pending rows now so
+        // the account page's pair picker does not stay empty until a later pull.
+        await this.refreshPendingDevices();
       } finally {
         seed?.fill(0);
         recoveryKey?.fill(0);
@@ -760,6 +771,170 @@ export class DefaultAccountService {
         return { ...document, controlGrants: [...others, grant] };
       });
       this.emit();
+    });
+  }
+
+  /**
+   * What this relay implements (design §6). A relay without the endpoints
+   * answers `404`, which means "not supported" rather than a failure.
+   */
+  async accountCapabilities(): Promise<{ directedPairing: boolean; passwordReset: boolean }> {
+    this.assertUsable();
+    try {
+      return await this.client.accountCapabilities();
+    } catch (error) {
+      if (isRelayError(error) && (error.httpStatus === 404 || error.httpStatus === 405)) {
+        return { directedPairing: false, passwordReset: false };
+      }
+      throw error;
+    }
+  }
+
+  /** This device's own inbox: only requests it takes part in, and never a code. */
+  async listDirectedRequests(): Promise<readonly DirectedRequest[]> {
+    return this.queue.run(async () => {
+      this.requireControlSession("listDirectedRequests");
+      const { requests } = await this.client.listDirectedPairings();
+      // The inbox is what refreshes the account page on a timer and on the
+      // manual Refresh; a trusted Host re-reads its pending devices with it so
+      // a phone that just signed in shows up in the pair picker.
+      if (this.state === "trusted") await this.refreshPendingDevices();
+      return requests;
+    });
+  }
+
+  /**
+   * Start a request for one directed pair; `role` is this device's own role.
+   * A second start for the same live pair answers with the same request and
+   * never mints a replacement code (design §5).
+   */
+  async startDirectedPairing(input: { peerDeviceId: string; role: "host" | "controller" }): Promise<DirectedResult> {
+    return this.queue.run(async () => {
+      this.requireControlSession("startDirectedPairing");
+      const result = await this.client.createDirectedPairing({ peerDeviceId: input.peerDeviceId, role: input.role });
+      this.requireControlSession("startDirectedPairing");
+      return result;
+    });
+  }
+
+  /** The peer accepts or declines; the initiator cancels. None of them authorizes. */
+  async respondDirectedPairing(input: { id: string; action: "accept" | "decline" | "cancel" }): Promise<DirectedResult> {
+    return this.queue.run(async () => {
+      this.requireControlSession("respondDirectedPairing");
+      return this.client.respondDirectedPairing(input.id, { action: input.action });
+    });
+  }
+
+  /**
+   * The Host's half of directed pairing (design §5, §6): redeem this request's
+   * code once, revalidate the controller against the relay's own rows and this
+   * chain, admit it with `vaultAccess: false` when it is not on the ledger yet,
+   * save the one-way grant locally and only then report the result. A failure
+   * after redemption reports `failed` and is rethrown: the code is gone, so the
+   * user has to start a new request rather than retry the old one.
+   */
+  async authorizeDirectedPairing(input: { id: string; code: string }): Promise<void> {
+    await this.queue.run(async () => {
+      this.requireControlHost("authorizeDirectedPairing");
+      await this.refreshChain();
+      const { self, hostId } = this.requireControlHost("authorizeDirectedPairing");
+      const { device } = await this.client.authorizeDirectedPairing(input.id, { code: input.code });
+      try {
+        const { devices } = await this.client.devices();
+        verifyController(device, self.deviceId, devices, this.options.crypto);
+        const { trust } = this.requireControlHost("authorizeDirectedPairing");
+        if (!trust.devices.has(device.deviceId)) {
+          const ledger = this.requireLedger();
+          const add = ledger.buildDeviceAdd(device, {
+            via: "pairing",
+            pairingId: encodeBase64Url(this.options.crypto.randomBytes(8)),
+            vaultAccess: false,
+          });
+          await ledger.append((state) => {
+            // Recheck on every conflict retry, before signing another entry.
+            this.requireControlHost("authorizeDirectedPairing");
+            if (!state || state.everSeen.has(device.deviceId)) throw invalidRequest("device already seen");
+            return add(state);
+          });
+        }
+        const current = this.requireControlHost("authorizeDirectedPairing").trust;
+        if (!matchesLedgerIdentity(device, current)) throw invalidRequest("the paired device differs from the ledger");
+        const grant = {
+          accountId: current.account, genesisHash: current.genesisHash,
+          localDeviceId: self.deviceId, hostId,
+          deviceId: device.deviceId, signPub: device.signPub, noisePub: device.noisePub,
+        };
+        await this.documents.update((document) => {
+          this.requireControlHost("authorizeDirectedPairing");
+          const others = (document.controlGrants ?? []).filter((item) =>
+            item.deviceId !== grant.deviceId || item.localDeviceId !== grant.localDeviceId ||
+            item.accountId !== grant.accountId);
+          return { ...document, controlGrants: [...others, grant] };
+        });
+      } catch (error) {
+        await this.reportDirectedResult(input.id, "failed");
+        throw error;
+      }
+      await this.reportDirectedResult(input.id, "granted");
+      this.emit();
+    });
+  }
+
+  /** Best effort: the relay's record of the outcome must never mask the local one. */
+  private async reportDirectedResult(id: string, outcome: "granted" | "failed"): Promise<void> {
+    try {
+      await this.client.reportDirectedPairing(id, { outcome });
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      this.options.log?.(`directed pairing result was not delivered: ${detail}`);
+    }
+  }
+
+  /**
+   * Withdraw one controller's local grant (design §6). The device stays on the
+   * account and on the ledger; only this Host's one-way consent goes, and every
+   * route that depended on it closes now.
+   */
+  async revokeController(deviceId: string): Promise<void> {
+    await this.queue.run(async () => {
+      const host = this.requireControlHost("revokeController");
+      if (deviceId === host.self.deviceId) throw invalidRequest("a Host cannot revoke its own access");
+      await this.documents.update((document) => {
+        const current = this.requireControlHost("revokeController");
+        const grants = (document.controlGrants ?? []).filter((item) =>
+          item.deviceId !== deviceId || item.accountId !== current.trust.account ||
+          item.genesisHash !== current.trust.genesisHash || item.localDeviceId !== current.self.deviceId ||
+          item.hostId !== current.hostId);
+        return { ...document, controlGrants: grants };
+      });
+      this.link?.revalidateInboundControl();
+      this.channels?.revalidate();
+      this.publishSharing();
+      this.emit();
+    });
+  }
+
+  /**
+   * `POST /v1/auth/password/reset` (design §4): an unexpired, unused reset code,
+   * the new password and this device's proof. It never adopts tokens, so the
+   * caller stays signed out and goes back to sign-in with the email filled.
+   */
+  async resetPassword(input: { email: string; resetCode: string; newPassword: string }): Promise<void> {
+    await this.queue.run(async () => {
+      this.assertUsable();
+      await this.loadDocument();
+      const identity = await this.ensureIdentity();
+      const challenge = await this.client.challenge();
+      const device: LoginDevice = loginDevice(identity, this.options.signing, {
+        relayOrigin: this.options.relayOrigin,
+        challenge: challenge.challenge,
+      });
+      await this.client.resetPassword({
+        email: input.email,
+        resetCode: input.resetCode,
+        newPassword: input.newPassword,
+        device,
+      });
     });
   }
 

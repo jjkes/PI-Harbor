@@ -16,6 +16,7 @@ import {
   createHostQueueStore,
   createHostSessionPort,
   listPendingToolRequests,
+  listHostModelCatalog,
   toSessionSummary,
   type HostSessionRecord,
 } from "@pi-harbor/host-runtime";
@@ -426,6 +427,28 @@ export function createAgentHostBridge(options: AgentHostBridgeOptions) {
     },
   };
 
+  async function configureSession(sessionId: string, changes: Record<string, unknown>, idleOnly: boolean) {
+    const current = await sessions.get(sessionId);
+    if (!current) throw new RacpError("NOT_FOUND", `session ${sessionId} is unknown`);
+    if (idleOnly && (options.isSessionBusy?.(sessionId) || agentHost.describeSession(current).activeTurnId)) {
+      throw new RacpError("CONFLICT", "the session has an active turn");
+    }
+    try {
+      await requireHost().call("session.configure", { id: sessionId, mode: current.mode, ...changes });
+    } catch (error) {
+      const code = runtimeErrorCode(error);
+      const message = errorMessage(error);
+      if (code === "NOT_FOUND" || code === "SESSION_NOT_FOUND") throw new RacpError("NOT_FOUND", message);
+      if (code === "CONFLICT" || (code !== undefined && code.startsWith("PLAN_"))) throw new RacpError("CONFLICT", message);
+      if (code === "INVALID_PARAMS" || code === "INVALID_ARGUMENT") throw new RacpError("INVALID_ARGUMENT", message);
+      if (code === "HOST_UNAVAILABLE") throw new RacpError("AGENT_UNAVAILABLE", message, { retriable: true });
+      throw new RacpError("INTERNAL", message);
+    }
+    const updated = await sessions.get(sessionId);
+    if (!updated) throw new RacpError("NOT_FOUND", `session ${sessionId} is unknown`);
+    return updated;
+  }
+
   return {
     agentHost,
     authorizeRelayControl(subject: string): boolean {
@@ -454,6 +477,22 @@ export function createAgentHostBridge(options: AgentHostBridgeOptions) {
       async list() {
         const result = await requireHost().call<{ sessions: HostSessionRecord[] }>("session.list");
         return result.sessions.map(toSessionSummary);
+      },
+      /** RACP relay model selection: change only the model/thinking of an idle session. */
+      async configureModel(sessionId: string, input: { providerId: string; modelId: string; thinkingLevel?: string }) {
+        return configureSession(sessionId, {
+          providerId: input.providerId,
+          modelId: input.modelId,
+          ...(input.thinkingLevel !== undefined ? { thinkingLevel: input.thinkingLevel } : {}),
+        }, true);
+      },
+      /**
+       * RACP relay permission selection: change only the permission mode. The
+       * Host ceiling is rechecked by RACP; a running turn persists the new mode
+       * for its next admission while its pinned ceiling stays in force.
+       */
+      async configurePermission(sessionId: string, input: { permissionMode: string }) {
+        return configureSession(sessionId, { permissionMode: input.permissionMode }, false);
       },
     },
     observeWorkTarget(sessionId: string): string | null {
@@ -644,6 +683,9 @@ export function createAgentHostBridge(options: AgentHostBridgeOptions) {
     },
     markAborting(sessionId: string, turnId: string): void {
       abortingTurns.set(sessionId, turnId);
+    },
+    async listModels() {
+      return listHostModelCatalog(requireHost());
     },
   };
 }

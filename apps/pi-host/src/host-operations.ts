@@ -9,6 +9,7 @@ import { RacpError, type Principal, type SessionSummary } from "@pi-harbor/agent
 import {
   collectWorkspaceDiff,
   listDir,
+  listHostModelCatalog,
   readWorkspaceFile,
   toSessionSummary,
   type HostRpc,
@@ -129,6 +130,33 @@ export function createSessionCatalog(deps: HostOperationsDeps): RacpSessionCatal
           ...(input.modelId !== undefined ? { modelId: input.modelId } : {}),
           ...(input.thinkingLevel !== undefined ? { thinkingLevel: input.thinkingLevel } : {}),
           ...(input.permissionMode !== undefined ? { permissionMode: input.permissionMode } : {}),
+        })
+        .catch(hostError);
+      return get(host, sessionId);
+    },
+    async configureModel(sessionId, input) {
+      const host = requireHost(getHost);
+      if (deps.runtime.isBusy(sessionId)) throw new RacpError("CONFLICT", "the session has an active turn");
+      const current = await get(host, sessionId);
+      await host
+        .call("session.configure", {
+          id: sessionId,
+          mode: current.mode,
+          providerId: input.providerId,
+          modelId: input.modelId,
+          ...(input.thinkingLevel !== undefined ? { thinkingLevel: input.thinkingLevel } : {}),
+        })
+        .catch(hostError);
+      return get(host, sessionId);
+    },
+    async configurePermission(sessionId, input) {
+      const host = requireHost(getHost);
+      const current = await get(host, sessionId);
+      await host
+        .call("session.configure", {
+          id: sessionId,
+          mode: current.mode,
+          permissionMode: input.permissionMode,
         })
         .catch(hostError);
       return get(host, sessionId);
@@ -270,6 +298,11 @@ export function createHostOperations(deps: HostOperationsDeps): Omit<RacpHostOpe
     sessions: createSessionCatalog(deps),
     projects: createProjectCatalog(deps),
     workspace: createWorkspaceAccess(deps),
+    models: {
+      async list() {
+        return listHostModelCatalog(requireHost(deps.getHost));
+      },
+    },
     workspaceTools: createWorkspaceTools(deps.getHost),
     workspaceFiles: createWorkspaceFiles(),
     workspacePluginFiles: createWorkspacePluginFiles({

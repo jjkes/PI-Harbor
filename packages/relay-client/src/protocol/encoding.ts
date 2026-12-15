@@ -56,3 +56,20 @@ export function decodeBase64Url(text: string, bytes?: number): Uint8Array | null
   if (bytes !== undefined && out.length !== bytes) return null;
   return encodeBase64Url(out) === text ? out : null;
 }
+
+/**
+ * Decode UTF-8 bytes to a string. Hermes has no `TextDecoder`, so the phone
+ * takes the URI-decoding path; both paths reject malformed UTF-8 instead of
+ * substituting replacement characters.
+ */
+export function decodeUtf8(bytes: Uint8Array): string {
+  if (typeof TextDecoder !== "undefined") {
+    const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+    if (decoder.fatal && decoder.ignoreBOM) return decoder.decode(bytes);
+  }
+  const chunks: string[] = [];
+  for (let offset = 0; offset < bytes.length; offset += 4096) {
+    chunks.push(String.fromCharCode(...bytes.subarray(offset, offset + 4096)));
+  }
+  return decodeURIComponent(chunks.join("").replace(/[%\x80-\xff]/g, (c) => `%${c.charCodeAt(0).toString(16)}`));
+}

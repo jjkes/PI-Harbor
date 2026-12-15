@@ -12,6 +12,11 @@
 import {
   type AccountAlert,
   type AccountDeviceView,
+  ACCOUNT_DIRECTED_PHASES,
+  type AccountCapabilities,
+  type AccountDirectedPhase,
+  type AccountDirectedRequest,
+  type AccountDirectedResult,
   type AccountDisabledReason,
   type AccountPairingView,
   type AccountPendingDeviceView,
@@ -23,6 +28,7 @@ import {
   deviceFingerprint,
 } from "@pi-harbor/shared";
 import type { ConnectionPath } from "@pi-harbor/shared/relay";
+import type { DefaultAccountService } from "@pi-harbor/relay-client/account";
 import { RECOVERY_PENDING_MS } from "@pi-harbor/relay-client/protocol";
 
 /* The relay client's shape, restated structurally. */
@@ -237,6 +243,9 @@ export function toAccountState(input: AccountStateInput): AccountState {
           fingerprint: deviceFingerprint(selfDeviceId),
           label: snapshot.deviceLabel ?? snapshot.platform ?? "",
           platform: snapshot.platform ?? "",
+          // Only a non-empty ledger Host id makes this device a Host; a pending
+          // device has no ledger row, so the role stays unknown (§3.3).
+          ...(hostRole(snapshot?.trust?.devices.get(selfDeviceId)) ? { isHost: true } : {}),
         };
   return {
     relay: {
@@ -306,6 +315,10 @@ export function toDevices(
       // row keeps no route, however the last connection went.
       ...(path === undefined ? {} : { path }),
       vaultAccess: device.vaultAccess,
+      // The ledger's own Host id decides the role; the platform never does
+      // (§3.3). The key is omitted for a non-Host, so an absent value reads as
+      // "not a Host" and a row that is not one keeps its previous shape.
+      ...(hostRole(device) ? { isHost: true } : {}),
       // `lastSignedSeq` is a sequence number, not a timestamp: a verifiable
       // `lastSignedAt` cannot be derived from the snapshot, so it is omitted.
     });
@@ -569,4 +582,92 @@ function toAlerts(
     });
   }
   return alerts.sort((left, right) => right.at.localeCompare(left.at) || left.id.localeCompare(right.id));
+}
+
+/** The ledger's own Host id decides the role; the platform never does (§3.3). */
+function hostRole(device: SnapshotDevice | undefined): boolean {
+  const hostId = device?.descriptor.hostId;
+  return typeof hostId === "string" && hostId.trim().length > 0;
+}
+
+/*
+ * Directed pairing, strict password reset, controller revocation and
+ * capability advertisement (design 2026-12-15 §4, §5, §6).
+ *
+ * Main executes nothing here: each operation is the account service's own
+ * ordered operation, and this section only
+ *   - narrows every answer to the projection the renderer may see, so no ledger
+ *     record, account id, key or full trust crosses the bridge;
+ *   - never logs, stores or echoes a code, a reset code or a password.
+ *
+ * The service declares all seven operations, so every call is type-checked
+ * against it; an unconfigured build never reaches a service at all and answers
+ * with the existing unavailable state instead.
+ */
+
+/** An unreadable answer; the renderer shows a failure instead of a partial list. */
+function invalidReply(what: string): Error {
+  return Object.assign(new Error(`invalid ${what} reply`), { errorCode: "INTERNAL" });
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function isDeviceId(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= 32;
+}
+
+function isDirectedPhase(value: unknown): value is AccountDirectedPhase {
+  return typeof value === "string" && (ACCOUNT_DIRECTED_PHASES as readonly string[]).includes(value);
+}
+
+/**
+ * Only the six fields the renderer may see. A code, an account id, a key or a
+ * trust record in the service's answer is dropped here, never forwarded.
+ */
+export function toDirectedRequest(raw: unknown): AccountDirectedRequest {
+  if (!isRecord(raw)) throw invalidReply("directed request");
+  const { id, hostDeviceId, controllerDeviceId, initiator, phase, expiresAt } = raw;
+  if (typeof id !== "string" || id.length === 0 || id.length > 64) throw invalidReply("directed request");
+  if (!isDeviceId(hostDeviceId) || !isDeviceId(controllerDeviceId)) throw invalidReply("directed request");
+  if (initiator !== "host" && initiator !== "controller") throw invalidReply("directed request");
+  if (!isDirectedPhase(phase)) throw invalidReply("directed request");
+  if (typeof expiresAt !== "string" || !Number.isFinite(Date.parse(expiresAt))) {
+    throw invalidReply("directed request");
+  }
+  return { id, hostDeviceId, controllerDeviceId, initiator, phase, expiresAt };
+}
+
+/** Every row or nothing: a truncated inbox must not look like an empty one. */
+export function toDirectedRequests(raw: unknown): readonly AccountDirectedRequest[] {
+  if (!Array.isArray(raw)) throw invalidReply("directed request list");
+  return raw.map((row) => toDirectedRequest(row));
+}
+
+/** The code appears only in the reply that has to show it, and only once. */
+export function toDirectedResult(raw: unknown): AccountDirectedResult {
+  if (!isRecord(raw)) throw invalidReply("directed result");
+  const request = toDirectedRequest(isRecord(raw.request) ? raw.request : raw);
+  const code = raw.code;
+  if (code === undefined || code === null) return { request };
+  if (typeof code !== "string" || code.length === 0 || code.length > 64) throw invalidReply("directed result");
+  return { request, code };
+}
+
+function isCapabilities(value: unknown): value is AccountCapabilities {
+  return isRecord(value) && typeof value.directedPairing === "boolean" && typeof value.passwordReset === "boolean";
+}
+
+/**
+ * What this Desktop can actually execute. The service's own advertisement is
+ * the only source: an unreadable answer reports nothing instead of claiming a
+ * capability nobody verified.
+ */
+export async function toAccountCapabilities(
+  service: Pick<DefaultAccountService, "accountCapabilities">,
+): Promise<AccountCapabilities> {
+  const advertised = await service.accountCapabilities();
+  if (!isCapabilities(advertised)) return { directedPairing: false, passwordReset: false };
+  return { directedPairing: advertised.directedPairing, passwordReset: advertised.passwordReset };
 }

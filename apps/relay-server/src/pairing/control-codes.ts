@@ -74,7 +74,11 @@ export function createControlCodeMailbox(db: RelayDb, trust: TrustCache, now: ()
     }
     if (row.relay_state === "pending") return device.wrapPub !== null || device.hostId === null;
     const trusted = trust.state(accountId)?.devices.get(device.deviceId)?.descriptor;
-    return trusted !== undefined && trusted.hostId === device.hostId && trusted.createdAt === device.createdAt &&
+    // Identity is its keys and Host id, not the creation timestamp: the relay
+    // row never stored the descriptor's own `createdAt`, so a device admitted
+    // through pairing carries the relay's row time in the ledger and would
+    // never match its own descriptor again.
+    return trusted !== undefined && trusted.hostId === device.hostId &&
       trusted.signPub === device.signPub && trusted.noisePub === device.noisePub && trusted.wrapPub === device.wrapPub;
   }
 

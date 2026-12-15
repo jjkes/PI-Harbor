@@ -206,7 +206,7 @@ export class RacpClient {
       capabilities: {
         eventReplay: true, approvals: true, inputRequests: true, turnQueue: true, queueResume: true,
         hostEvents: true, history: true, terminal: true,
-        ...(this.options.relayControl === true ? { relayText: true, relayStop: true } : {}),
+        ...(this.options.relayControl === true ? { relayText: true, relayStop: true, relayModels: true, relayPermissionMode: true } : {}),
         ...(this.options.relayDecisions === true ? { relayApprovals: true, relayInputs: true } : {}),
       },
     };

@@ -10,8 +10,8 @@
 import { useCallback, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import type { AccountState } from "@pi-harbor/shared";
-import { Badge, Button, Checkbox, Input } from "../../ui";
-import { SettingsCard, SettingsRow } from "../../../features/settings/primitives";
+import { Button, Checkbox, Input } from "../../ui";
+import { SettingsRow } from "../../../features/settings/primitives";
 import {
   accountClient,
   toAccountFailure,
@@ -131,22 +131,23 @@ export function RecoverySection({ state }: { state: AccountState }) {
   }[state.recovery.state];
 
   return (
-    <SettingsCard
-      title={t("settings.account.recovery.title")}
-      description={t("settings.account.recovery.description")}
-    >
-      <SettingsRow title={stateLabel} detail={t("settings.account.recovery.keyHint")}>
-        <Badge>{t(`settings.account.recovery.badge.${state.recovery.state}`)}</Badge>
+    <>
+      <SettingsRow
+        title={stateLabel}
+        description={t("settings.account.recovery.keyHint")}
+      >
+        {null}
       </SettingsRow>
 
       {state.recovery.state === "pending" && state.recovery.effectiveAt !== undefined ? (
-        <SettingsRow title={t("settings.account.recovery.pendingTitle")}>
-          <p className="settings-row-detail">
-            {t("settings.account.recovery.pendingDetail", {
-              at: state.recovery.effectiveAt,
-              by: state.recovery.initiatedBy ?? state.self?.label ?? "",
-            })}
-          </p>
+        <SettingsRow
+          title={t("settings.account.recovery.pendingTitle")}
+          detail={t("settings.account.recovery.pendingDetail", {
+            at: state.recovery.effectiveAt,
+            by: state.recovery.initiatedBy ?? state.self?.label ?? "",
+          })}
+        >
+          {null}
         </SettingsRow>
       ) : null}
 
@@ -301,6 +302,6 @@ export function RecoverySection({ state }: { state: AccountState }) {
           <span className="settings-row-detail">{failure.code ?? ""}</span>
         </SettingsRow>
       ) : null}
-    </SettingsCard>
+    </>
   );
 }

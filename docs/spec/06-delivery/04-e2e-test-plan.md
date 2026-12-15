@@ -16239,20 +16239,52 @@ browser milestones are scheduled.
   2. On first setup, generate a recovery key. Setup remains disabled until the
      user confirms saving it. Complete setup and verify the genesis record
      includes the recovery recipient. A discarded draft must not be included.
-  3. Sign in on Android with the same account. While pending, the phone
-     automatically displays six digits, including leading zeros where present.
-     It offers neither QR scanning nor code entry. Sign-in alone grants nothing.
-  4. Enter the code on the target Desktop. Verify no grant before local
-     confirmation. Confirm and check its authorized-controller list after a
-     restart. The phone joins the ledger without a Host ID or vault access.
-     Another trusted Host can see the phone but has not authorized it.
+  3. Sign in on Android with the same account. Verify the phone lists this
+     account's joined computers plus itself, and no other pending device. It
+     MUST NOT mint a code: sign-in, a pending state, opening the account page
+     and a Settings search result all leave the device code-free. It offers
+     neither QR scanning nor code entry. Sign-in alone grants nothing.
+  4. Start a directed request from the phone to the target Desktop, and
+     separately invite the phone from the target Desktop. Each request names
+     the initiator, the exact direction and a deadline of at most five
+     minutes; concurrent starts for the same pair return the same request and
+     request rows carry no digits. Accept on the phone and show six digits
+     there, including leading zeros. Enter the code on the target Desktop and
+     confirm locally. Verify no grant before that local confirmation, then
+     check its authorized-controller list after a restart. The phone joins the
+     ledger without a Host ID or vault access. Another trusted Host can see
+     the phone but has not authorized it. Verify the unbound **Use a control
+     code** fallback still works with an older peer, and that a directed
+     request never downgrades to it silently.
+     With the phone in the foreground and idle, let a new invitation from the
+     target Desktop arrive: the phone shows it without opening a session, and a
+     request that reaches its deadline is queried one last time and then left
+     alone — no automatic session and no retry that assumes authorization.
+     After an already trusted phone receives a new Host grant, use **Check
+     connection** to retry the real connection.
+     Answer rules: only a waiting or ready request can be answered; the side
+     that started it can only cancel it, the invited side can decline it (the
+     Host a phone asked first may refuse that ready request), and only the
+     invited controller of a Host invitation can accept. After the Host redeems
+     the code the request is confirming: no accept, decline, cancel or second
+     redemption, only the Host's completion report or a state query, for at
+     least 60 seconds and never as an extension of the five-minute code; a
+     redemption that is never reported must not be shown as granted or canceled.
   5. Pair two Desktops through the separate account-trust flow. Neither gains
-     control. Display a control code on one Desktop and confirm it on the other.
-     Only the displaying Desktop gains permission to control the confirming one.
-     A legacy null-ID Desktop cannot authorize a controller as a Host.
+     control. Then run the same directed flow with one Desktop as controller
+     and the other as Host: only the controller Desktop gains permission to
+     control the confirming one, and the reverse direction needs its own
+     request and confirmation. A legacy null-ID Desktop cannot authorize a
+     controller as a Host.
   6. Reject expired, replayed, self-issued and cross-account codes without
-     adding grants. Separately verify account pairing rejects a forced vault
-     grant for a device without a wrapping key, without admitting that device.
+     adding grants. Separately submit another pair's valid code, a code from a
+     removed or wrong-account device, and a stale-session redemption: none may
+     create membership or a grant. Verify a lost reply leads to a status
+     check, not a retry or an assumed authorization, and that a failed local
+     grant write after admission reports the partial state and requires a
+     fresh confirmation. Separately verify account pairing rejects a forced
+     vault grant for a device without a wrapping key, without admitting that
+     device.
   7. Enable sharing on both devices. Verify the phone initiates an outbound
      Noise IK route to the granting Desktop only. A sharing Host without a
      matching grant must refuse access even on the same ledger.
@@ -16343,11 +16375,14 @@ browser milestones are scheduled.
       same-key retry cannot duplicate it. Check renderer summaries, RACP
       snapshots, events and errors for absence of private subjects, scope,
       identity evidence and tokens. An unrelated session still drains.
-  22. On Android and the controller Desktop, explicitly negotiate `relayText`
-      and `relayStop` with a consenting Host. Verify non-exempt `controller`
-      and `viewer` roles. Omit each capability in turn, then omit the trusted
-      Host callback, scope or policy readiness. No corresponding action is
-      available. Losing sharing or the grant prevents further control.
+  22. On Android and the controller Desktop, explicitly negotiate `relayText`,
+      `relayStop`, `relayModels` and `relayPermissionMode` with a consenting
+      Host. Verify non-exempt `controller` and `viewer` roles. Omit each
+      capability in turn, then omit the trusted Host callback, scope or policy
+      readiness. No corresponding action is available; omitting `relayModels`
+      leaves the model and thinking choices read-only, and omitting
+      `relayPermissionMode` leaves the permission choices read-only. Losing
+      sharing or the grant prevents further control.
   23. Send nonblank text with an idempotency key, with and without a message
       ID. Verify one turn per send and the live ceiling. Reject blank text, a
       missing key, `sessionMessageId`, attachments, hidden or nonlocal sessions,
@@ -16394,7 +16429,23 @@ browser milestones are scheduled.
       status and computer, grouped mode and permissions, refresh, offline retry
       and a genuinely empty list. Open a conversation. Check messages, tools,
       multiline draft retention on failure and no composer for viewers. Unknown
-      errors must not show raw diagnostics. Change appearance and restart.
+      errors must not show raw diagnostics. Swipe left (and use the header button)
+      to open the half-screen settings menu. With a `relayModels` Host, verify
+      the model and thinking choices, switch both and verify the session updates
+      for other clients; verify the process starts folded, tool calls stay
+      inside their own collapsible group, a tool row expands to show arguments,
+      output, read-only diff and inline image preview, and thinking text stays
+      hidden until opened. With a `relayPermissionMode` Host, verify the menu
+      lists only modes at or below `policy.remoteMaxPermissionMode`, works
+      while a turn is active without widening its pinned ceiling, rejects a
+      higher ceiling from the Host, and updates the session. Verify the
+      context ring beside the input has no visible text, opens a bottom sheet
+      with used/remaining and input/output/cache/reasoning tokens from the
+      newest assistant `usage` and a `contextWindow` catalog entry, and shows an
+      empty state before any usage. While running with an empty draft verify
+      stop occupies the send button slot; with a draft verify send/queue is
+      shown instead. Verify pending approvals and questions stay docked above
+      the composer. Change appearance and restart.
   30. Test sign-out from Settings and while waiting for authorization. Check the
       account shown in the sheet. Cancel and Android Back must not sign out.
       Confirm once and verify the sign-in screen and signed-out notice, with
