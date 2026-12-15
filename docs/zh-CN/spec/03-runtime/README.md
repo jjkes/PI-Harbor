@@ -29,3 +29,5 @@
 
 - [图片生成与编辑](/zh-CN/spec/03-runtime/21-image-generation)
 - [本地 Dictation（听写）](/zh-CN/spec/03-runtime/23-local-dictation)
+- [Computer Use](/zh-CN/spec/03-runtime/24-computer-use)
+- [浏览器 Agent](/zh-CN/spec/03-runtime/25-browser-agent)

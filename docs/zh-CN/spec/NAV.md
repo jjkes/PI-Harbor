@@ -51,6 +51,8 @@
 - [21-image-generation.md](/zh-CN/spec/03-runtime/21-image-generation)
 - [22-config-sync.md](/zh-CN/spec/03-runtime/22-config-sync)
 - [23-local-dictation.md](/zh-CN/spec/03-runtime/23-local-dictation)
+- [24-computer-use.md](/zh-CN/spec/03-runtime/24-computer-use)
+- [25-browser-agent.md](/zh-CN/spec/03-runtime/25-browser-agent)
 - [svg-attachment-input.md](/zh-CN/spec/03-runtime/svg-attachment-input)
 
 ## 4. 用户体验
