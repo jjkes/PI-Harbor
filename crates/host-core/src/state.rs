@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 
+use crate::config_sync::AccountCredentialSlot;
 use crate::db::Database;
 use crate::mcp_servers::McpServerRegistry;
 use crate::permissions::PermissionManager;
@@ -79,6 +80,10 @@ pub struct AppState {
     /// Process-local status for the single active sync worker. It is never
     /// persisted and only drives the renderer's transient "syncing" state.
     pub config_sync_in_progress: Arc<AtomicBool>,
+    /// Relay access token for the account sync backend plus its epoch
+    /// (detailed design §6.6). Memory only: never persisted, so a restart
+    /// starts empty and waits for Main to push again.
+    pub config_sync_credentials: Arc<AccountCredentialSlot>,
     pub started_at: Instant,
     pub handshook: bool,
     pub shutting_down: bool,
@@ -192,6 +197,7 @@ impl AppState {
             user_subagents,
             config_sync_lock: Arc::new(tokio::sync::Mutex::new(())),
             config_sync_in_progress: Arc::new(AtomicBool::new(false)),
+            config_sync_credentials: Arc::new(AccountCredentialSlot::new()),
             background_tasks: crate::background_tasks::BackgroundTaskRegistry::default(),
             started_at: Instant::now(),
             handshook: false,

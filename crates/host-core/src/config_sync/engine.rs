@@ -2,7 +2,9 @@ use super::domains::{self, CategorySelection, LocalSnapshot, PortableEntity, Rev
 use super::merge::{self, MergeConflict};
 use super::{
     create_vault, decrypt_object, encrypt_object, rewrap_vault, unlock_vault, vault_key_b64,
-    vault_key_from_b64, S3Config, S3Transport, VaultHeader, VaultKey,
+    vault_key_from_b64, AccountCredentialSlot, ConfigTransport, DeviceWrapHeader, ObjectStore,
+    RelayTransport, S3Config, S3Transport, StoredVaultHeader, VaultHeader, VaultKey,
+    HEADER_VERSION_DEVICE_WRAP, KEY_SOURCE_DEVICE_WRAP,
 };
 use crate::agent_capabilities::CapabilityLevel;
 use crate::mcp_servers::McpServerInput;
@@ -33,6 +35,15 @@ use connection::{
     config_from_input, configured_transport, connection_credentials, credential_ref,
     transport_with_credentials, S3Connection,
 };
+#[path = "backend.rs"]
+mod backend;
+pub(crate) use backend::{
+    account_categories, account_local_path, account_vault_key_ref, activate_account_backend,
+    activate_s3_backend, backend_kind, clear_account_namespace, device_wrap_header,
+    ensure_s3_backend_active, load_account_config, load_rotation, remove_account_cache,
+    rotation_record_present, save_account_config, AccountConfigRecord, AccountConnection,
+    AccountFork, AccountRollback, AccountRotation, AccountSyncState, BackendKind, SyncConnection,
+};
 #[path = "apply.rs"]
 mod apply;
 #[path = "coordinator.rs"]
@@ -45,13 +56,22 @@ mod history;
 mod progress;
 #[path = "engine_remote.rs"]
 mod remote;
+#[path = "rollback.rs"]
+mod rollback;
+pub(crate) use rollback::{observe_peer_head, resolve_rollback};
+#[path = "rotation.rs"]
+mod rotation;
+pub(crate) use rotation::{
+    carry_baseline_across_vaults, mark_rotation_pending, reconcile_rotation, rotation_vault_ids,
+    settle_rotation_for_configure, stage_rotation,
+};
 #[cfg(test)]
 #[path = "engine_s3_tests.rs"]
 mod s3_tests;
 #[cfg(test)]
 pub(crate) use apply::validate_application_references;
 pub(crate) use apply::{apply_bundle, recover_import_journal};
-pub(crate) use coordinator::{sync_if_enabled, sync_now};
+pub(crate) use coordinator::{run_account_sync, sync_if_enabled, sync_now};
 pub(crate) use handlers::{
     approve, change_password, configure, disconnect, get_state, list_history, map_project, pause,
     reject, restore, test, unlock,
@@ -65,7 +85,7 @@ use remote::{
 
 const CONFIG_NS: &str = "configSyncS3";
 const CONFIG_KEY: &str = "config";
-const FORMAT: &str = "pi-harbor-config-sync-s3";
+pub(super) const FORMAT: &str = "pi-harbor-config-sync-s3";
 const REVISION_FORMAT: &str = "pi-harbor-config-revision";
 const MAX_ENTITIES: usize = 4096;
 const MAX_RESOURCES: usize = 4096;
@@ -84,13 +104,31 @@ fn new_device_id() -> String {
     Uuid::new_v4().to_string()
 }
 
+/// `configure { mode: "join" }` pre-check (§6.8): a join needs an existing
+/// remote head to merge against; without one there is nothing to join.
+pub(crate) async fn require_account_remote_head(state: &Arc<Mutex<AppState>>) -> Result<()> {
+    let (config, key, transport) = {
+        let st = state.lock().await;
+        let config = load_config(&st)?
+            .ok_or_else(|| anyhow!("CONFIG_SYNC_INVALID: sync is not configured"))?;
+        let key = local_vault_key(&st, &config)?
+            .ok_or_else(|| anyhow!("CONFIG_SYNC_LOCKED: backup vault is locked"))?;
+        let transport = configured_transport(&st, &config)?;
+        (config, key, transport)
+    };
+    if read_remote_head(&transport, &config, &key).await?.is_none() {
+        bail!("CONFIG_SYNC_REMOTE: the account vault has no head to join");
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct StoredConfig {
     pub format: String,
     pub version: u32,
     #[serde(flatten)]
-    pub connection: S3Connection,
+    pub connection: SyncConnection,
     pub mode: SyncMode,
     pub state_id: String,
     pub device_label: String,
@@ -102,7 +140,7 @@ pub(crate) struct StoredConfig {
     pub enabled: bool,
     pub paused: bool,
     pub vault_id: String,
-    pub vault_header: VaultHeader,
+    pub vault_header: StoredVaultHeader,
     #[serde(default)]
     pub last_run_at: Option<String>,
     #[serde(default)]
@@ -134,6 +172,21 @@ pub(crate) struct StoredConfig {
     pub plugin_intents: BTreeMap<String, Value>,
     #[serde(default)]
     pub recovery_points: Vec<String>,
+    /// §6.5: account-backend sync state kept beside the account connection.
+    /// Empty for an S3 configuration, and then not serialized, so the stored
+    /// S3 record stays byte-for-byte identical.
+    #[serde(default, skip_serializing_if = "AccountSyncState::is_empty")]
+    pub account: AccountSyncState,
+}
+
+impl StoredConfig {
+    /// The S3 connection of an S3-backed configuration. Account-backed
+    /// configurations never reach S3-only code paths (§6.5).
+    pub(crate) fn s3_connection(&self) -> Result<&S3Connection> {
+        self.connection
+            .as_s3()
+            .ok_or_else(|| anyhow!("CONFIG_SYNC_UNSUPPORTED: this operation needs the S3 backend"))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -222,6 +275,21 @@ struct RecoveryPoint {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+struct PublicAccountState {
+    vault_id: String,
+    generation: u64,
+    auth_required: bool,
+    credentials_expiring: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rotation: Option<AccountRotation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rollback: Option<AccountRollback>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fork: Option<AccountFork>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct PublicState {
     configured: bool,
     enabled: bool,
@@ -258,6 +326,12 @@ struct PublicState {
     mappings: Vec<PublicProjectMapping>,
     #[serde(skip_serializing_if = "Option::is_none")]
     preview: Option<domains::PreviewCounts>,
+    /// §6.5, §6.8 (HC-11): which backend is configured; `null` when none is.
+    /// Always present so a client can tell "not configured" from an older host.
+    backend: Option<&'static str>,
+    /// The account vault detail when the account backend is configured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    account: Option<PublicAccountState>,
 }
 
 fn default_categories() -> BTreeMap<String, bool> {
@@ -287,20 +361,23 @@ fn identity_overrides(config: &StoredConfig) -> domains::ProjectIdentityOverride
     )
 }
 
-fn config_dir(st: &AppState) -> Result<PathBuf> {
-    let config =
-        load_config(st)?.ok_or_else(|| anyhow!("CONFIG_SYNC_LOCKED: S3 sync is not configured"))?;
-    Uuid::parse_str(&config.state_id)
+/// The S3 cache directory (`config-sync/s3/{stateId}`), unchanged.
+fn s3_config_dir(st: &AppState, state_id: &str) -> Result<PathBuf> {
+    Uuid::parse_str(state_id)
         .map_err(|_| anyhow!("CONFIG_SYNC_INVALID: invalid local S3 state identity"))?;
-    Ok(st
-        .data_dir
-        .join("config-sync")
-        .join("s3")
-        .join(config.state_id))
+    Ok(st.data_dir.join("config-sync").join("s3").join(state_id))
 }
 
+/// The local cache file of the active backend (§6.5): S3 keeps its
+/// `config-sync/s3/{stateId}` directory byte-for-byte; the account backend
+/// uses a vaultId-scoped directory (`config-sync/account/{vaultId}`).
 fn local_path(st: &AppState, name: &str) -> Result<PathBuf> {
-    Ok(config_dir(st)?.join(name))
+    let config =
+        load_config(st)?.ok_or_else(|| anyhow!("CONFIG_SYNC_LOCKED: S3 sync is not configured"))?;
+    match &config.connection {
+        SyncConnection::S3(_) => Ok(s3_config_dir(st, &config.state_id)?.join(name)),
+        SyncConnection::Account(connection) => account_local_path(st, &connection.vault_id, name),
+    }
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -325,14 +402,36 @@ fn persist_encrypted<T: Serialize>(
     path: &Path,
     value: &T,
 ) -> Result<()> {
+    persist_encrypted_for(key, &keyed_vault_id(st)?, purpose, path, value)
+}
+
+/// The same as `persist_encrypted`, with the vault id the object key and AAD
+/// are derived from named explicitly. The account backend's cache files use
+/// this with the account vault id (§6.5).
+fn persist_encrypted_for<T: Serialize>(
+    key: &VaultKey,
+    vault_id: &str,
+    purpose: &str,
+    path: &Path,
+    value: &T,
+) -> Result<()> {
     let plain = serde_json::to_vec(value)?;
-    let encrypted = encrypt_object(key, purpose, &keyed_vault_id(st)?, &plain)?;
+    let encrypted = encrypt_object(key, purpose, vault_id, &plain)?;
     atomic_write(path, &encrypted)
 }
 
 fn load_encrypted<T: for<'de> Deserialize<'de>>(
     st: &AppState,
     key: &VaultKey,
+    purpose: &str,
+    path: &Path,
+) -> Result<Option<T>> {
+    load_encrypted_for(key, &keyed_vault_id(st)?, purpose, path)
+}
+
+fn load_encrypted_for<T: for<'de> Deserialize<'de>>(
+    key: &VaultKey,
+    vault_id: &str,
     purpose: &str,
     path: &Path,
 ) -> Result<Option<T>> {
@@ -343,7 +442,7 @@ fn load_encrypted<T: for<'de> Deserialize<'de>>(
     if bytes.len() > 64 * 1024 * 1024 {
         bail!("CONFIG_SYNC_LIMIT_EXCEEDED: local sync state is too large");
     }
-    let plain = decrypt_object(key, purpose, &keyed_vault_id(st)?, &bytes)?;
+    let plain = decrypt_object(key, purpose, vault_id, &bytes)?;
     Ok(Some(
         serde_json::from_slice(&plain).context("decode local sync state")?,
     ))
@@ -355,7 +454,17 @@ fn keyed_vault_id(st: &AppState) -> Result<String> {
     Ok(config.vault_id)
 }
 
+/// The active configuration (§6.5): with no active-backend record (or one that
+/// names S3) the S3 record in `configSyncS3/config`; while the account backend
+/// is active, the account record in `configSyncAccount/config`.
 fn load_config(st: &AppState) -> Result<Option<StoredConfig>> {
+    match backend_kind(st)? {
+        BackendKind::S3 => load_s3_config(st),
+        BackendKind::Account => Ok(load_account_config(st)?.map(account_config_from_record)),
+    }
+}
+
+fn load_s3_config(st: &AppState) -> Result<Option<StoredConfig>> {
     let Some(value) = st.db.kv_get(CONFIG_NS, CONFIG_KEY)? else {
         return Ok(None);
     };
@@ -370,9 +479,91 @@ fn load_config(st: &AppState) -> Result<Option<StoredConfig>> {
     Ok(Some(config))
 }
 
+/// The in-memory configuration of the active account backend (§6.5, §6.11).
+///
+/// The account record holds the connection and `AccountSyncState`; the sync
+/// bookkeeping the S3 record keeps in `StoredConfig` lives in that state, and
+/// the fixed policy fields (mode `sync`, provider categories plus
+/// `credentials`, automatic sync on) are not read from any stored choice.
+fn account_config_from_record(record: AccountConfigRecord) -> StoredConfig {
+    let AccountConfigRecord { connection, state } = record;
+    StoredConfig {
+        format: FORMAT.into(),
+        version: 1,
+        state_id: connection.vault_id.clone(),
+        device_label: "This device".into(),
+        device_id: connection.device_id.clone(),
+        vault_id: connection.vault_id.clone(),
+        vault_header: connection.header.clone(),
+        connection: SyncConnection::Account(connection),
+        mode: SyncMode::Sync,
+        categories: account_categories(),
+        include_secrets: true,
+        include_memory: false,
+        automatic_sync: true,
+        enabled: true,
+        paused: state.paused,
+        last_run_at: state.last_run_at.clone(),
+        last_success_at: state.last_success_at.clone(),
+        last_revision_id: state.last_revision_id.clone(),
+        last_error: state.last_error.clone(),
+        last_error_code: state.last_error_code.clone(),
+        last_local_digest: state.last_local_digest.clone(),
+        local_change_seen_at: state.local_change_seen_at.clone(),
+        retry_count: state.retry_count,
+        next_retry_at: state.next_retry_at.clone(),
+        project_mappings: state.project_mappings.clone(),
+        project_group_mappings: state.project_group_mappings.clone(),
+        dismissed: state.dismissed.clone(),
+        resolved_conflicts: state.resolved_conflicts.clone(),
+        plugin_intents: state.plugin_intents.clone(),
+        recovery_points: state.recovery_points.clone(),
+        account: state,
+    }
+}
+
+/// The account record written back from the in-memory configuration: the
+/// connection plus every sync bookkeeping field the coordinator changed.
+fn account_record_from_config(config: &StoredConfig) -> Result<AccountConfigRecord> {
+    let Some(connection) = config.connection.as_account() else {
+        bail!("CONFIG_SYNC_INVALID: the configuration is not an account connection");
+    };
+    Ok(AccountConfigRecord {
+        connection: connection.clone(),
+        state: AccountSyncState {
+            rollback: config.account.rollback.clone(),
+            fork: config.account.fork.clone(),
+            last_revision_id: config.last_revision_id.clone(),
+            last_run_at: config.last_run_at.clone(),
+            last_success_at: config.last_success_at.clone(),
+            last_local_digest: config.last_local_digest.clone(),
+            last_error: config.last_error.clone(),
+            last_error_code: config.last_error_code.clone(),
+            local_change_seen_at: config.local_change_seen_at.clone(),
+            retry_count: config.retry_count,
+            next_retry_at: config.next_retry_at.clone(),
+            paused: config.paused,
+            project_mappings: config.project_mappings.clone(),
+            project_group_mappings: config.project_group_mappings.clone(),
+            dismissed: config.dismissed.clone(),
+            resolved_conflicts: config.resolved_conflicts.clone(),
+            plugin_intents: config.plugin_intents.clone(),
+            recovery_points: config.recovery_points.clone(),
+        },
+    })
+}
+
+/// Stores a configuration in its backend's namespace (§6.5): the S3 record
+/// stays in `configSyncS3/config` unchanged, an account connection goes to
+/// `configSyncAccount/config`.
 fn save_config(st: &AppState, config: &StoredConfig) -> Result<()> {
-    st.db
-        .kv_set(CONFIG_NS, CONFIG_KEY, &serde_json::to_value(config)?)
+    match &config.connection {
+        SyncConnection::S3(_) => {
+            st.db
+                .kv_set(CONFIG_NS, CONFIG_KEY, &serde_json::to_value(config)?)
+        }
+        SyncConnection::Account(_) => save_account_config(st, &account_record_from_config(config)?),
+    }
 }
 
 fn secret_ref_for_vault(vault_id: &str) -> String {
@@ -671,6 +862,8 @@ pub fn public_state(st: &mut AppState) -> Result<Value> {
             pending_approvals: vec![],
             mappings: vec![],
             preview: None,
+            backend: None,
+            account: None,
         })?);
     };
     let key = local_vault_key(st, initial_config)?;
@@ -695,6 +888,28 @@ pub fn public_state(st: &mut AppState) -> Result<Value> {
     let config_ref = config
         .as_ref()
         .ok_or_else(|| anyhow!("CONFIG_SYNC_INVALID: sync configuration disappeared"))?;
+    let s3_connection = config_ref.connection.as_s3();
+    let backend = match &config_ref.connection {
+        SyncConnection::S3(_) => "s3",
+        SyncConnection::Account(_) => "account",
+    };
+    let credentials = st.config_sync_credentials.clone();
+    let rotation = match &config_ref.connection {
+        SyncConnection::Account(_) => load_rotation(st)?,
+        SyncConnection::S3(_) => None,
+    };
+    let account = config_ref
+        .connection
+        .as_account()
+        .map(|connection| PublicAccountState {
+            vault_id: connection.vault_id.clone(),
+            generation: connection.generation,
+            auth_required: credentials.schedule_blocked(),
+            credentials_expiring: credentials.credentials_expiring(Utc::now().timestamp()),
+            rotation,
+            rollback: config_ref.account.rollback.clone(),
+            fork: config_ref.account.fork.clone(),
+        });
     let syncing = st.config_sync_in_progress.load(Ordering::Relaxed);
     let preview = if let Some(bundle) = pending.as_ref() {
         let snapshot = LocalSnapshot {
@@ -749,14 +964,14 @@ pub fn public_state(st: &mut AppState) -> Result<Value> {
             syncing,
             local_changes_pending,
         ),
-        endpoint: Some(config_ref.connection.endpoint.clone()),
-        region: Some(config_ref.connection.region.clone()),
-        bucket: Some(config_ref.connection.bucket.clone()),
-        prefix: Some(config_ref.connection.prefix.clone()),
-        access_key_id: Some(config_ref.connection.access_key_id.clone()),
+        endpoint: s3_connection.map(|connection| connection.endpoint.clone()),
+        region: s3_connection.map(|connection| connection.region.clone()),
+        bucket: s3_connection.map(|connection| connection.bucket.clone()),
+        prefix: s3_connection.map(|connection| connection.prefix.clone()),
+        access_key_id: s3_connection.map(|connection| connection.access_key_id.clone()),
         device_label: Some(config_ref.device_label.clone()),
         mode: config_ref.mode,
-        path_style: config_ref.connection.path_style,
+        path_style: s3_connection.is_some_and(|connection| connection.path_style),
         categories: config_ref.categories.clone(),
         include_secrets: config_ref.include_secrets,
         include_memory: config_ref.include_memory,
@@ -768,10 +983,26 @@ pub fn public_state(st: &mut AppState) -> Result<Value> {
         pending_approvals: public_pending(pending.as_ref()),
         mappings: public_mappings(config_ref),
         preview,
+        backend: Some(backend),
+        account,
     })?)
 }
 
+/// Records the failure classification of §6.3/§6.6. The backend is read from
+/// the configuration itself, so the coordinator, `public_state`'s journal
+/// recovery and the account RPCs all apply the same account rule.
 fn mark_error(config: &mut StoredConfig, error: &anyhow::Error) {
+    let account_backend = config.connection.as_account().is_some();
+    mark_error_for_backend(config, error, account_backend);
+}
+
+/// `account_backend` selects the §6.6 rule for the account backend: there is
+/// no passphrase to re-enter, so a `CONFIG_SYNC_CRYPTO` failure (a wrapped key
+/// or object that will not decrypt) is an ordinary error with backoff instead
+/// of `AUTH_REQUIRED`. `AUTH_REQUIRED` stops the scheduler and asks the user
+/// to sign in again, which cannot fix decryption. `authRequired` for that
+/// backend comes only from the credential slot.
+fn mark_error_for_backend(config: &mut StoredConfig, error: &anyhow::Error, account_backend: bool) {
     let message = error.to_string();
     config.last_error_code = if message.starts_with("CONFIG_SYNC_UNSUPPORTED")
         || message.starts_with("CONFIG_SYNC_REDIRECT")
@@ -779,6 +1010,17 @@ fn mark_error(config: &mut StoredConfig, error: &anyhow::Error) {
         Some("UNSUPPORTED_SERVER".into())
     } else if message.starts_with("CONFIG_SYNC_CONFLICT") {
         Some("CONFLICT".into())
+    } else if message.starts_with("CONFIG_SYNC_ROLLBACK_SUSPECTED") {
+        // §6.3: recorded as its own code so the interface shows the rollback
+        // prompt instead of a generic error.
+        Some("ROLLBACK_SUSPECTED".into())
+    } else if super::remote_error_requires_auth(error) {
+        // §6.3: before the `CONFIG_SYNC_AUTH` prefix branch, or a rejected
+        // relay token would become `AUTH_REQUIRED` and enter the skip list.
+        // Scheduling follows the credential epoch instead.
+        Some("TOKEN_REJECTED".into())
+    } else if account_backend && message.starts_with("CONFIG_SYNC_CRYPTO") {
+        Some("ERROR".into())
     } else if message.starts_with("CONFIG_SYNC_AUTH")
         || message.starts_with("CONFIG_SYNC_PERMISSION")
         || message.starts_with("CONFIG_SYNC_CRYPTO")
@@ -1503,3 +1745,19 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "relay_error_tests.rs"]
+mod relay_error_tests;
+
+#[cfg(test)]
+#[path = "backend_tests.rs"]
+mod backend_tests;
+
+#[cfg(test)]
+#[path = "account_sync_tests.rs"]
+mod account_sync_tests;
+
+#[cfg(test)]
+#[path = "rotation_tests.rs"]
+mod rotation_tests;

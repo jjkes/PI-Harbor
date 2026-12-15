@@ -4,12 +4,16 @@ use anyhow::{anyhow, bail, Context, Result};
 use argon2::{Algorithm, Argon2, Params, Version};
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use rand::{rng, RngExt};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
 const KEY_BYTES: usize = 32;
 const NONCE_BYTES: usize = 12;
 const FORMAT_VERSION: u32 = 2;
+/// §6.5: version of the device-wrap vault header used by the account backend.
+pub(crate) const HEADER_VERSION_DEVICE_WRAP: u32 = 3;
+/// `keySource` of a v3 header: the vault key comes from a device wrap object.
+pub(crate) const KEY_SOURCE_DEVICE_WRAP: &str = "device-wrap";
 const MIN_MEMORY_KIB: u32 = 19_456;
 const MAX_MEMORY_KIB: u32 = 1_048_576;
 const MIN_ITERATIONS: u32 = 2;
@@ -20,7 +24,7 @@ const MAX_PARALLELISM: u32 = 8;
 /// Parameters are part of the authenticated vault header, but are bounded
 /// before Argon2 is invoked so an attacker-controlled remote header cannot
 /// turn unlocking into an unbounded memory or CPU allocation.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct KdfParameters {
     pub algorithm: String,
@@ -30,7 +34,7 @@ pub struct KdfParameters {
     pub salt: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct VaultHeader {
     pub format: String,
@@ -40,6 +44,127 @@ pub struct VaultHeader {
     pub kdf: KdfParameters,
     pub wrap_nonce: String,
     pub wrapped_key: String,
+}
+
+/// The v3 vault header of the account backend (§6.5). The vault key is
+/// wrapped for devices (§6.7), so there is no passphrase to derive and no KDF
+/// parameters; `unlock_vault` never opens one of these.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DeviceWrapHeader {
+    /// Reuses the sync `FORMAT` constant so a remote format check needs no
+    /// branch (§6.5).
+    pub format: String,
+    pub version: u32,
+    pub vault_id: String,
+    /// Always `KEY_SOURCE_DEVICE_WRAP`.
+    pub key_source: String,
+    /// Matches the `vault.set` generation on the relay chain.
+    pub generation: u64,
+    pub created_at: String,
+}
+
+impl DeviceWrapHeader {
+    #[allow(dead_code)] // the account backend (HC-06) builds v3 headers through this.
+    pub(crate) fn new(
+        format: &str,
+        vault_id: &str,
+        generation: u64,
+        created_at: String,
+    ) -> Result<Self> {
+        validate_vault_id(vault_id)?;
+        Ok(Self {
+            format: format.to_string(),
+            version: HEADER_VERSION_DEVICE_WRAP,
+            vault_id: vault_id.to_string(),
+            key_source: KEY_SOURCE_DEVICE_WRAP.to_string(),
+            generation,
+            created_at,
+        })
+    }
+}
+
+/// A vault header as read from local storage or from a remote object (§6.5).
+///
+/// A passphrase header serializes and deserializes exactly as before: the v3
+/// variant adds a header shape, not a new envelope. Object encryption and the
+/// object key and AAD derived from `vault_id` (`aad`, `domain_key`) do not
+/// depend on the header, so the account backend only changes where the vault
+/// key comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum StoredVaultHeader {
+    Passphrase(VaultHeader),
+    DeviceWrap(DeviceWrapHeader),
+}
+
+impl StoredVaultHeader {
+    pub(crate) fn vault_id(&self) -> &str {
+        match self {
+            StoredVaultHeader::Passphrase(header) => &header.vault_id,
+            StoredVaultHeader::DeviceWrap(header) => &header.vault_id,
+        }
+    }
+
+    /// The passphrase header of an S3 vault. A v3 device-wrap header has no
+    /// backup password to open it, and S3 code never handles one (§6.5).
+    pub(crate) fn passphrase(&self) -> Result<&VaultHeader> {
+        match self {
+            StoredVaultHeader::Passphrase(header) => Ok(header),
+            StoredVaultHeader::DeviceWrap(_) => bail!(
+                "CONFIG_SYNC_UNSUPPORTED: this vault is opened with a device key, not a backup password"
+            ),
+        }
+    }
+
+    pub(crate) fn into_passphrase(self) -> Result<VaultHeader> {
+        match self {
+            StoredVaultHeader::Passphrase(header) => Ok(header),
+            StoredVaultHeader::DeviceWrap(_) => bail!(
+                "CONFIG_SYNC_UNSUPPORTED: this vault is opened with a device key, not a backup password"
+            ),
+        }
+    }
+
+    pub(crate) fn device_wrap(&self) -> Option<&DeviceWrapHeader> {
+        match self {
+            StoredVaultHeader::DeviceWrap(header) => Some(header),
+            StoredVaultHeader::Passphrase(_) => None,
+        }
+    }
+}
+
+impl Serialize for StoredVaultHeader {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        match self {
+            StoredVaultHeader::Passphrase(header) => header.serialize(serializer),
+            StoredVaultHeader::DeviceWrap(header) => header.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for StoredVaultHeader {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        // §6.5: read `version` first. Existing versions stay passphrase
+        // headers, 3 is the device-wrap header, and any other version is
+        // refused instead of being guessed at.
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let Some(version) = value.get("version").and_then(serde_json::Value::as_u64) else {
+            return Err(serde::de::Error::custom(
+                "CONFIG_SYNC_INVALID: vault header is missing a version",
+            ));
+        };
+        match u32::try_from(version) {
+            Ok(FORMAT_VERSION) => serde_json::from_value(value)
+                .map(StoredVaultHeader::Passphrase)
+                .map_err(serde::de::Error::custom),
+            Ok(HEADER_VERSION_DEVICE_WRAP) => serde_json::from_value(value)
+                .map(StoredVaultHeader::DeviceWrap)
+                .map_err(serde::de::Error::custom),
+            _ => Err(serde::de::Error::custom(format!(
+                "CONFIG_SYNC_UNSUPPORTED: unsupported vault header version {version}"
+            ))),
+        }
+    }
 }
 
 /// The 32-byte vault key. `Debug` is written by hand below: the derived one would
@@ -130,7 +255,7 @@ fn domain_key(key: &[u8; KEY_BYTES], purpose: &str, vault_id: &str) -> [u8; KEY_
     hasher.finalize().into()
 }
 
-fn validate_vault_id(vault_id: &str) -> Result<()> {
+pub(crate) fn validate_vault_id(vault_id: &str) -> Result<()> {
     if vault_id.is_empty()
         || vault_id.len() > 128
         || vault_id.contains('/')
@@ -378,5 +503,109 @@ mod tests {
         let mut unsafe_header = header;
         unsafe_header.vault_id = "vault/other".into();
         assert!(unlock_vault(&unsafe_header, "password").is_err());
+    }
+
+    /// The vault header an existing S3 vault stores today, both in
+    /// `configSyncS3/config` and in the remote `header` object (§6.5).
+    const PASSPHRASE_HEADER_SAMPLE: &str = r#"{"format":"pi-harbor-config-vault","version":2,"vaultId":"vault-sample","cipher":"AES-256-GCM","kdf":{"algorithm":"argon2id","memoryKib":65536,"iterations":3,"parallelism":1,"salt":"c2FsdC1zYW1wbGU"},"wrapNonce":"bm9uY2Utc2FtcGxl","wrappedKey":"d3JhcHBlZC1rZXktc2FtcGxl"}"#;
+
+    #[test]
+    fn t_hc_06_existing_passphrase_header_still_reads_and_writes_unchanged() -> Result<()> {
+        let header: StoredVaultHeader = serde_json::from_str(PASSPHRASE_HEADER_SAMPLE)?;
+        let StoredVaultHeader::Passphrase(passphrase) = &header else {
+            panic!("existing header must stay a passphrase header");
+        };
+        assert_eq!(passphrase.version, FORMAT_VERSION);
+        assert_eq!(header.vault_id(), "vault-sample");
+        assert!(header.device_wrap().is_none());
+        assert_eq!(serde_json::to_string(&header)?, PASSPHRASE_HEADER_SAMPLE);
+
+        // A header created by the current code round-trips through the wrapper
+        // without changing a byte and still unlocks with its password.
+        let (created, key) = create_vault("correct horse battery staple", "vault-created")?;
+        let stored = StoredVaultHeader::Passphrase(created.clone());
+        let encoded = serde_json::to_vec(&stored)?;
+        assert_eq!(encoded, serde_json::to_vec(&created)?);
+        let read: StoredVaultHeader = serde_json::from_slice(&encoded)?;
+        assert_eq!(read, stored);
+        let unlocked = unlock_vault(read.passphrase()?, "correct horse battery staple")?;
+        assert_eq!(unlocked.as_bytes(), key.as_bytes());
+        Ok(())
+    }
+
+    #[test]
+    fn t_hc_06_device_wrap_header_round_trips_and_keeps_object_encryption() -> Result<()> {
+        let header = DeviceWrapHeader::new(
+            crate::config_sync::engine::FORMAT,
+            "vault-device",
+            7,
+            "2026-12-02T00:00:00+00:00".into(),
+        )?;
+        let stored = StoredVaultHeader::DeviceWrap(header.clone());
+        let encoded = serde_json::to_vec(&stored)?;
+        let value: serde_json::Value = serde_json::from_slice(&encoded)?;
+        assert_eq!(value["format"], crate::config_sync::engine::FORMAT);
+        assert_eq!(
+            value["version"].as_u64(),
+            Some(u64::from(HEADER_VERSION_DEVICE_WRAP))
+        );
+        assert_eq!(value["vaultId"], "vault-device");
+        assert_eq!(value["keySource"], "device-wrap");
+        assert_eq!(value["generation"].as_u64(), Some(7));
+        assert_eq!(value["createdAt"], "2026-12-02T00:00:00+00:00");
+        assert!(value.get("kdf").is_none());
+        let read: StoredVaultHeader = serde_json::from_slice(&encoded)?;
+        assert_eq!(read, stored);
+        assert_eq!(read.device_wrap(), Some(&header));
+        assert_eq!(read.vault_id(), "vault-device");
+        // A v3 header has no backup password: the passphrase paths refuse it
+        // instead of deriving a key from absent KDF parameters.
+        assert!(read.passphrase().is_err());
+        assert!(read.clone().into_passphrase().is_err());
+
+        // Object encryption only depends on the vault key and the vault_id:
+        // a key that came from a device wrap encrypts and decrypts exactly
+        // like one unlocked with a backup password.
+        let key = VaultKey([0x11; KEY_BYTES]);
+        let ciphertext = encrypt_object(&key, "manifest/revision", "vault-device", b"payload")?;
+        assert_eq!(
+            decrypt_object(&key, "manifest/revision", "vault-device", &ciphertext)?,
+            b"payload"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn t_hc_06_unknown_header_versions_are_rejected() -> Result<()> {
+        for version in [0u32, 1, 4, u32::MAX] {
+            let sample = PASSPHRASE_HEADER_SAMPLE
+                .replace("\"version\":2", &format!("\"version\":{version}"));
+            let error = serde_json::from_str::<StoredVaultHeader>(&sample)
+                .expect_err("unknown version must be refused");
+            assert!(
+                error.to_string().contains("CONFIG_SYNC_UNSUPPORTED"),
+                "version {version}: {error}"
+            );
+        }
+        // No version at all is invalid, not an old passphrase header.
+        let missing = serde_json::from_str::<StoredVaultHeader>(
+            r#"{"format":"pi-harbor-config-vault","vaultId":"vault-sample"}"#,
+        )
+        .expect_err("missing version must be refused");
+        assert!(
+            missing.to_string().contains("CONFIG_SYNC_INVALID"),
+            "{missing}"
+        );
+        // A v3 header that is not a complete device-wrap header is refused.
+        assert!(serde_json::from_str::<StoredVaultHeader>(
+            r#"{"format":"pi-harbor-config-sync-s3","version":3,"vaultId":"vault-device"}"#,
+        )
+        .is_err());
+        // A passphrase header still requires its KDF parameters.
+        assert!(serde_json::from_str::<StoredVaultHeader>(
+            r#"{"format":"pi-harbor-config-vault","version":2,"vaultId":"vault-sample","cipher":"AES-256-GCM","wrapNonce":"bm9uY2U","wrappedKey":"d3JhcA"}"#,
+        )
+        .is_err());
+        Ok(())
     }
 }

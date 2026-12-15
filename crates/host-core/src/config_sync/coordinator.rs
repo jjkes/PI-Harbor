@@ -37,11 +37,16 @@ pub(super) async fn sync_once(
         send_state_notification(tx, &mut st);
     }
     for _attempt in 0..MAX_RETRIES {
-        let (config, key, base, local, local_before, local_digest) = {
+        let (mut config, key, base, local, local_before, local_digest) = {
             let mut st = state.lock().await;
             let mut config = load_config(&st)?
                 .ok_or_else(|| anyhow!("CONFIG_SYNC_INVALID: sync is not configured"))?;
             if config.paused {
+                return Ok(());
+            }
+            if config.connection.as_account().is_some() && config.account.rollback.is_some() {
+                // §6.9: a suspected rollback pauses the account backend until
+                // `resolveRollback`; local changes stay where they are.
                 return Ok(());
             }
             let key = local_vault_key(&st, &config)?
@@ -98,6 +103,14 @@ pub(super) async fn sync_once(
             configured_transport(&st, &config)?
         };
         let remote_head = read_remote_head(&transport, &config, &key).await?;
+        // §6.9: the account backend checks the head for a rollback and clears a
+        // resolved fork before reading or uploading anything.
+        rollback::check_remote_head(
+            state,
+            &mut config,
+            remote_head.as_ref().map(|(head, _)| head),
+        )
+        .await?;
         if remote_head.is_none() && config.last_revision_id.is_some() {
             bail!(
                 "CONFIG_SYNC_REMOTE: configured remote head is missing; refusing to overwrite recovery history"
@@ -177,6 +190,16 @@ pub(super) async fn sync_once(
                     send_state_notification(tx, &mut st);
                     return Ok(());
                 }
+            }
+        }
+
+        {
+            let st = state.lock().await;
+            if config.connection.as_account().is_some() && rotation_record_present(&st)? {
+                // §6.10: a pending rotation closes the upload gate; the pull and
+                // merge above still ran, and nothing is uploaded or applied. The
+                // staged vault's first head is written by `stageRotation` itself.
+                return Ok(());
             }
         }
         let mut resources = local.resources.clone();
@@ -319,6 +342,49 @@ pub(crate) async fn sync_now_with(
     }
     get_state(state).await
 }
+
+/// Error codes that stop the background scheduler until the user intervenes.
+/// `TOKEN_REJECTED` is deliberately absent: §6.6 schedules the account
+/// backend by credential epoch instead of a skip list.
+pub(super) fn schedule_skipped_by_error(config: &StoredConfig) -> bool {
+    matches!(
+        config.last_error_code.as_deref(),
+        Some("LOCKED" | "AUTH_REQUIRED" | "UNSUPPORTED_SERVER")
+    )
+}
+
+/// One account-backend run started by `configure` or `resolveRollback`
+/// (§6.8, §6.9): the same failure bookkeeping as a manual sync, without
+/// progress reports to the renderer.
+pub(crate) async fn run_account_sync(
+    state: Arc<Mutex<AppState>>,
+    tx: mpsc::UnboundedSender<String>,
+) -> Result<()> {
+    sync_now_with(state, tx, &NoSyncProgress).await.map(|_| ())
+}
+
+/// §6.6: what the scheduler does with the account backend right now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AccountSchedule {
+    /// Credentials for the current epoch are available; the run may proceed.
+    Run,
+    /// The slot is empty or the current epoch was rejected: skip the account
+    /// backend and report `TOKEN_REJECTED` in the state.
+    SkipTokenRejected,
+}
+
+/// §6.6: the account backend is skipped while the credential slot is empty or
+/// the current epoch was rejected. Main pushing a new token makes the slot
+/// usable again (and triggers an immediate run). The S3 backend never
+/// consults the slot.
+pub(super) fn account_schedule(slot: &AccountCredentialSlot) -> AccountSchedule {
+    if slot.schedule_blocked() {
+        AccountSchedule::SkipTokenRejected
+    } else {
+        AccountSchedule::Run
+    }
+}
+
 /// Run the configured foreground/background poll. The host process owns this
 /// task so the renderer and Electron main never become a second scheduler.
 pub(crate) async fn sync_if_enabled(
@@ -335,11 +401,15 @@ pub(crate) async fn sync_if_enabled(
         if !config.enabled
             || !config.automatic_sync
             || config.paused
-            || matches!(
-                config.last_error_code.as_deref(),
-                Some("LOCKED" | "AUTH_REQUIRED" | "UNSUPPORTED_SERVER")
-            )
+            || schedule_skipped_by_error(&config)
         {
+            return Ok(());
+        }
+        if config.connection.as_account().is_some()
+            && account_schedule(&st.config_sync_credentials) == AccountSchedule::SkipTokenRejected
+        {
+            // §6.6: skip the account backend while the slot is empty or the
+            // current epoch was rejected; the next token push runs at once.
             return Ok(());
         }
         if retry_deadline(&config).is_some_and(|deadline| deadline > Utc::now()) {

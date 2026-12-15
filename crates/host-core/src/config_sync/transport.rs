@@ -11,7 +11,7 @@ mod signing;
 #[path = "transport_tests.rs"]
 pub(crate) mod tests;
 
-const MAX_REMOTE_OBJECT_BYTES: usize = 64 * 1024 * 1024;
+pub(super) const MAX_REMOTE_OBJECT_BYTES: usize = 64 * 1024 * 1024;
 
 // Deliberately not Debug: connection credentials must never enter logs.
 pub struct S3Config {
@@ -26,9 +26,18 @@ pub struct S3Config {
     pub allow_insecure_http: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ProbeResult {
     pub conditional_writes: bool,
+    /// Relay vault caps from `GET /v1/vault/probe` (§2.9). S3 does not report
+    /// quotas, so they stay `None` there. The account configure path (HC-04)
+    /// records `max_object_bytes`; the quota fields are informational.
+    #[allow(dead_code)]
+    pub max_object_bytes: Option<u64>,
+    #[allow(dead_code)]
+    pub max_account_bytes: Option<u64>,
+    #[allow(dead_code)]
+    pub used_bytes: Option<u64>,
 }
 
 pub struct S3Transport {
@@ -77,8 +86,16 @@ fn is_lan_http_host(host: &str) -> bool {
 }
 
 fn validate_endpoint(raw: &str, allow_insecure_http: bool) -> Result<Url> {
-    let url =
-        Url::parse(raw.trim()).map_err(|_| anyhow!("CONFIG_SYNC_INVALID: invalid S3 endpoint"))?;
+    origin_allowed(raw, allow_insecure_http, "S3")
+}
+
+/// The endpoint rules both transports share (§6.2, §6.3): an HTTP(S) origin
+/// with no userinfo, path, query or fragment; plaintext HTTP only with the
+/// relaxed network policy and a private LAN host. `label` names the service in
+/// the message so the S3 wording stays unchanged.
+pub(super) fn origin_allowed(raw: &str, allow_insecure_http: bool, label: &str) -> Result<Url> {
+    let url = Url::parse(raw.trim())
+        .map_err(|_| anyhow!("CONFIG_SYNC_INVALID: invalid {label} endpoint"))?;
     if !matches!(url.scheme(), "https" | "http")
         || url.host_str().is_none()
         || !url.username().is_empty()
@@ -88,7 +105,7 @@ fn validate_endpoint(raw: &str, allow_insecure_http: bool) -> Result<Url> {
         || !matches!(url.path(), "" | "/")
     {
         bail!(
-            "CONFIG_SYNC_INVALID: S3 endpoint must be an HTTP(S) origin without userinfo, path, query or fragment"
+            "CONFIG_SYNC_INVALID: {label} endpoint must be an HTTP(S) origin without userinfo, path, query or fragment"
         );
     }
     if url.scheme() == "http"
@@ -99,6 +116,17 @@ fn validate_endpoint(raw: &str, allow_insecure_http: bool) -> Result<Url> {
         );
     }
     Ok(url)
+}
+
+/// The HTTP client both transports share (§6.2): redirects are never followed
+/// and a request cannot hang the sync worker forever.
+pub(super) fn http_client(label: &str) -> Result<Client> {
+    Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(60))
+        .build()
+        .map_err(|_| anyhow!("CONFIG_SYNC_NETWORK: could not create {label} client"))
 }
 
 impl S3Transport {
@@ -165,12 +193,7 @@ impl S3Transport {
         } else {
             format!("{bucket_path}{}/", config.prefix)
         };
-        let client = Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(60))
-            .build()
-            .map_err(|_| anyhow!("CONFIG_SYNC_NETWORK: could not create S3 client"))?;
+        let client = http_client("S3")?;
         Ok(Self {
             client,
             base,
@@ -232,21 +255,8 @@ impl S3Transport {
         Ok(response)
     }
 
-    async fn limited_bytes(mut response: reqwest::Response) -> Result<Vec<u8>> {
-        if response
-            .content_length()
-            .is_some_and(|size| size > MAX_REMOTE_OBJECT_BYTES as u64)
-        {
-            bail!("CONFIG_SYNC_LIMIT_EXCEEDED: remote object is too large");
-        }
-        let mut result = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(request_error)? {
-            if result.len().saturating_add(chunk.len()) > MAX_REMOTE_OBJECT_BYTES {
-                bail!("CONFIG_SYNC_LIMIT_EXCEEDED: remote object is too large");
-            }
-            result.extend_from_slice(&chunk);
-        }
-        Ok(result)
+    async fn limited_bytes(response: reqwest::Response) -> Result<Vec<u8>> {
+        limited_body(response, MAX_REMOTE_OBJECT_BYTES, "S3").await
     }
 
     pub async fn get(&self, relative: &str) -> Result<Option<(Vec<u8>, Option<String>)>> {
@@ -320,6 +330,7 @@ impl S3Transport {
             // A collision did not create an object owned by this probe.
             return Ok(ProbeResult {
                 conditional_writes: false,
+                ..ProbeResult::default()
             });
         }
         let result = async {
@@ -363,7 +374,10 @@ impl S3Transport {
         }
         .await;
         match (result, cleanup) {
-            (Ok(conditional_writes), Ok(())) => Ok(ProbeResult { conditional_writes }),
+            (Ok(conditional_writes), Ok(())) => Ok(ProbeResult {
+                conditional_writes,
+                ..ProbeResult::default()
+            }),
             (Err(error), Ok(())) | (Ok(_), Err(error)) => Err(error),
             (Err(error), Err(cleanup)) => {
                 Err(anyhow!("{error}; probe cleanup also failed: {cleanup}"))
@@ -383,11 +397,46 @@ fn valid_etag(value: &str) -> bool {
 }
 
 fn request_error(error: reqwest::Error) -> anyhow::Error {
+    request_error_for("S3", error)
+}
+
+/// Connection failures and timeouts share one mapping so `remote_error_is_offline`
+/// keeps recognising both transports' errors (§6.4). `label` names the service.
+pub(super) fn request_error_for(label: &str, error: reqwest::Error) -> anyhow::Error {
     if error.is_timeout() {
-        anyhow!("CONFIG_SYNC_TIMEOUT: S3 request timed out")
+        anyhow!("CONFIG_SYNC_TIMEOUT: {label} request timed out")
     } else {
-        anyhow!("CONFIG_SYNC_NETWORK: S3 connection failed; check the network and TLS certificate")
+        anyhow!(
+            "CONFIG_SYNC_NETWORK: {label} connection failed; check the network and TLS certificate"
+        )
     }
+}
+
+/// Read a response body up to `limit` bytes; a larger body is refused with the
+/// same code S3 has always used.
+pub(super) async fn limited_body(
+    mut response: reqwest::Response,
+    limit: usize,
+    label: &str,
+) -> Result<Vec<u8>> {
+    if response
+        .content_length()
+        .is_some_and(|size| size > limit as u64)
+    {
+        bail!("CONFIG_SYNC_LIMIT_EXCEEDED: remote object is too large");
+    }
+    let mut result = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| request_error_for(label, error))?
+    {
+        if result.len().saturating_add(chunk.len()) > limit {
+            bail!("CONFIG_SYNC_LIMIT_EXCEEDED: remote object is too large");
+        }
+        result.extend_from_slice(&chunk);
+    }
+    Ok(result)
 }
 
 // Only fixed service error names are returned; XML messages may echo secrets.
@@ -431,6 +480,17 @@ async fn response_error(operation: &str, mut response: reqwest::Response) -> any
 }
 
 fn status_error(operation: &str, status: StatusCode) -> anyhow::Error {
+    status_error_for("S3", operation, status)
+}
+
+/// The unexpected-status mapping S3 has always had. The relay transport uses
+/// it for every status the relay contract does not give a dedicated code
+/// (§6.4), so 429 and 5xx stay recognisable to `remote_error_is_offline`.
+pub(super) fn status_error_for(
+    service: &str,
+    operation: &str,
+    status: StatusCode,
+) -> anyhow::Error {
     let code = match status.as_u16() {
         401 => "AUTH",
         403 => "PERMISSION",
@@ -442,7 +502,7 @@ fn status_error(operation: &str, status: StatusCode) -> anyhow::Error {
         _ => "REMOTE",
     };
     anyhow!(
-        "CONFIG_SYNC_{code}: S3 {operation} returned HTTP {}",
+        "CONFIG_SYNC_{code}: {service} {operation} returned HTTP {}",
         status.as_u16()
     )
 }
@@ -457,4 +517,12 @@ pub fn remote_error_is_offline(error: &anyhow::Error) -> bool {
     ]
     .iter()
     .any(|prefix| text.starts_with(prefix))
+}
+
+/// A rejected relay credential (§6.3): the relay answered 401, or no token
+/// matches the current configuration. `mark_error` records this as
+/// `TOKEN_REJECTED`, which is scheduled by credential epoch instead of the
+/// `AUTH_REQUIRED` skip list.
+pub fn remote_error_requires_auth(error: &anyhow::Error) -> bool {
+    error.to_string().starts_with("CONFIG_SYNC_AUTH_REQUIRED")
 }

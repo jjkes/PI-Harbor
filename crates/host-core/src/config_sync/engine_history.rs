@@ -86,15 +86,18 @@ pub(super) async fn change_password(state: Arc<Mutex<AppState>>, params: Value) 
         let st = state.lock().await;
         let config = load_config(&st)?
             .ok_or_else(|| anyhow!("CONFIG_SYNC_INVALID: S3 backup is not configured"))?;
-        let key = unlock_vault(&config.vault_header, current_password)?;
+        let key = unlock_vault(config.vault_header.passphrase()?, current_password)?;
         let transport = configured_transport(&st, &config)?;
         (config, key, transport)
     };
     let Some((bytes, etag)) = transport.get("header").await? else {
         bail!("CONFIG_SYNC_REMOTE: remote vault header is missing");
     };
-    let remote: VaultHeader =
+    let remote: StoredVaultHeader =
         serde_json::from_slice(&bytes).context("decode remote vault header")?;
+    // A v3 device-wrap header belongs to the account backend; S3 restores
+    // always work from a passphrase header (§6.5).
+    let remote = remote.into_passphrase()?;
     if remote.vault_id != config.vault_id {
         bail!("CONFIG_SYNC_CONFLICT: selected S3 prefix belongs to another vault");
     }
@@ -114,13 +117,14 @@ pub(super) async fn change_password(state: Arc<Mutex<AppState>>, params: Value) 
     let Some((stored, _)) = transport.get("header").await? else {
         bail!("CONFIG_SYNC_REMOTE: remote vault header disappeared after password change");
     };
-    let stored: VaultHeader = serde_json::from_slice(&stored)?;
+    let stored: StoredVaultHeader = serde_json::from_slice(&stored)?;
+    let stored = stored.into_passphrase()?;
     if stored.vault_id != config.vault_id
         || unlock_vault(&stored, new_password)?.as_bytes() != key.as_bytes()
     {
         bail!("CONFIG_SYNC_CONFLICT: remote vault changed while changing password");
     }
-    config.vault_header = next_header;
+    config.vault_header = StoredVaultHeader::Passphrase(next_header);
     let mut st = state.lock().await;
     save_config(&st, &config)?;
     public_state(&mut st)
@@ -142,6 +146,11 @@ pub(super) async fn restore(
         let mut st = state.lock().await;
         let config = load_config(&st)?
             .ok_or_else(|| anyhow!("CONFIG_SYNC_INVALID: S3 backup is not configured"))?;
+        if config.connection.as_account().is_some() && rotation_record_present(&st)? {
+            // §6.3: a rotation holds the upload gate closed; a restore writes a
+            // revision the rotation must not see.
+            bail!("VAULT_ROTATION_PENDING: restore is unavailable during a vault rotation");
+        }
         if config.mode == SyncMode::Sync
             && !params
                 .get("acknowledgePropagation")

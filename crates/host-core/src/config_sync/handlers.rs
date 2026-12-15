@@ -25,8 +25,10 @@ pub(crate) async fn test(state: Arc<Mutex<AppState>>, params: Value) -> Result<V
     let transport = {
         let st = state.lock().await;
         let existing = load_config(&st)?;
-        let connection =
-            S3Connection::from_input(existing.as_ref().map(|v| &v.connection), &params)?;
+        let connection = S3Connection::from_input(
+            existing.as_ref().and_then(|v| v.connection.as_s3()),
+            &params,
+        )?;
         let credentials = connection_credentials(&st, existing.as_ref(), &connection, &params)?;
         transport_with_credentials(&connection, credentials)?
     };
@@ -50,15 +52,16 @@ pub(crate) async fn configure(state: Arc<Mutex<AppState>>, params: Value) -> Res
     }
     let (mut config, mut key, credentials, previous) = {
         let st = state.lock().await;
+        ensure_s3_backend_active(&st)?;
         let existing = load_config(&st)?;
         let (header, key) = if let Some(saved) = existing.as_ref() {
             let key = if backup_password.is_empty() {
                 local_vault_key(&st, saved)?
                     .ok_or_else(|| anyhow!("CONFIG_SYNC_LOCKED: backup vault is locked"))?
             } else {
-                unlock_vault(&saved.vault_header, backup_password)?
+                unlock_vault(saved.vault_header.passphrase()?, backup_password)?
             };
-            (saved.vault_header.clone(), key)
+            (saved.vault_header.passphrase()?.clone(), key)
         } else {
             if backup_password.is_empty() {
                 bail!("CONFIG_SYNC_LOCKED: enter the vault password to set up S3 backup");
@@ -74,24 +77,24 @@ pub(crate) async fn configure(state: Arc<Mutex<AppState>>, params: Value) -> Res
             bail!("CONFIG_SYNC_CONFLICT: resolve pending changes before changing the destination or mode");
         }
         let credentials =
-            connection_credentials(&st, existing.as_ref(), &config.connection, &params)?;
+            connection_credentials(&st, existing.as_ref(), config.s3_connection()?, &params)?;
         (config, key, credentials, existing)
     };
-    let transport = transport_with_credentials(&config.connection, credentials.clone())?;
+    let transport = transport_with_credentials(config.s3_connection()?, credentials.clone())?;
     if !transport.probe().await?.conditional_writes {
         bail!("CONFIG_SYNC_UNSUPPORTED: S3 storage did not prove reliable conditional writes");
     }
     if let Some((bytes, _)) = transport.get("header").await? {
-        let remote: VaultHeader =
+        let remote: StoredVaultHeader =
             serde_json::from_slice(&bytes).context("decode remote vault header")?;
-        if previous.is_some() && config.vault_id != remote.vault_id {
+        if previous.is_some() && config.vault_id != remote.vault_id() {
             bail!("CONFIG_SYNC_CONFLICT: selected S3 prefix belongs to another vault; disconnect first");
         }
         adopt_remote_vault(&mut key, &mut config, remote, backup_password)?;
     } else {
         if previous
             .as_ref()
-            .is_some_and(|saved| saved.connection == config.connection)
+            .is_some_and(|saved| saved.connection.as_s3() == config.connection.as_s3())
         {
             bail!("CONFIG_SYNC_REMOTE: configured vault header is missing; refusing to reinitialize it");
         }
@@ -102,7 +105,7 @@ pub(crate) async fn configure(state: Arc<Mutex<AppState>>, params: Value) -> Res
             let Some((bytes, _)) = transport.get("header").await? else {
                 bail!("CONFIG_SYNC_REMOTE: vault header disappeared during initialization");
             };
-            let remote: VaultHeader =
+            let remote: StoredVaultHeader =
                 serde_json::from_slice(&bytes).context("decode remote vault header")?;
             adopt_remote_vault(&mut key, &mut config, remote, backup_password)?;
         }
@@ -150,7 +153,7 @@ pub(crate) async fn unlock(state: Arc<Mutex<AppState>>, params: Value) -> Result
     let mut st = state.lock().await;
     let config =
         load_config(&st)?.ok_or_else(|| anyhow!("CONFIG_SYNC_INVALID: sync is not configured"))?;
-    let key = unlock_vault(&config.vault_header, password)?;
+    let key = unlock_vault(config.vault_header.passphrase()?, password)?;
     st.secrets.set(
         &secret_ref_for_vault(&config.vault_id),
         &vault_key_b64(&key),
@@ -386,6 +389,10 @@ pub(crate) async fn disconnect(state: Arc<Mutex<AppState>>) -> Result<Value> {
     };
     let _sync_guard = sync_lock.lock().await;
     let mut st = state.lock().await;
+    // §6.5: `disconnect` is the S3 backend's; while the account backend is
+    // active it would delete that account's vault key and leave `configSyncS3`
+    // records behind. Report the same conflict as S3's `configure`.
+    ensure_s3_backend_active(&st)?;
     if let Some(config) = load_config(&st)? {
         st.secrets.delete(&credential_ref(&config))?;
         st.secrets.delete(&secret_ref_for_vault(&config.vault_id))?;
@@ -403,18 +410,21 @@ pub(crate) async fn disconnect(state: Arc<Mutex<AppState>>) -> Result<Value> {
 fn adopt_remote_vault(
     key: &mut VaultKey,
     config: &mut StoredConfig,
-    remote: VaultHeader,
+    remote: StoredVaultHeader,
     password: &str,
 ) -> Result<()> {
+    // S3 vaults are opened with the backup password; a v3 device-wrap header
+    // belongs to the account backend (§6.5).
+    let remote = remote.into_passphrase()?;
     if password.is_empty() {
         if config.vault_id != remote.vault_id {
             bail!("CONFIG_SYNC_LOCKED: enter the vault password to open this backup");
         }
-        config.vault_header = remote;
+        config.vault_header = StoredVaultHeader::Passphrase(remote);
         return Ok(());
     }
     *key = unlock_vault(&remote, password)?;
     config.vault_id = remote.vault_id.clone();
-    config.vault_header = remote;
+    config.vault_header = StoredVaultHeader::Passphrase(remote);
     Ok(())
 }

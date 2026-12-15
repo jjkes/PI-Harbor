@@ -1,7 +1,7 @@
 //! Explicit conflict choices are scoped to the exact pair the user approved.
 use super::*;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ConflictResolution {
     domain: String,

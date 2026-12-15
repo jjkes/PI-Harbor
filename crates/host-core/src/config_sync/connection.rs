@@ -96,7 +96,7 @@ pub(super) fn connection_credentials(
     let needs_saved = input.get("secretAccessKey").is_none() || input.get("sessionToken").is_none();
     let saved = if needs_saved {
         existing
-            .filter(|saved| saved.connection == *connection)
+            .filter(|saved| saved.connection.as_s3() == Some(connection))
             .map(|saved| stored_credentials(st, saved))
             .transpose()?
     } else {
@@ -140,8 +140,31 @@ pub(super) fn transport_with_credentials(
     })
 }
 
-pub(super) fn configured_transport(st: &AppState, config: &StoredConfig) -> Result<S3Transport> {
-    transport_with_credentials(&config.connection, stored_credentials(st, config)?)
+/// The object store of the active configuration: S3 uses its own transport
+/// with the stored credentials; the account backend talks to the relay with
+/// the in-memory credential slot and the object limit `configure` recorded
+/// from the probe (§6.4, §6.5).
+pub(super) fn configured_transport(
+    st: &AppState,
+    config: &StoredConfig,
+) -> Result<ConfigTransport> {
+    match &config.connection {
+        SyncConnection::S3(_) => Ok(ConfigTransport::S3(transport_with_credentials(
+            config.s3_connection()?,
+            stored_credentials(st, config)?,
+        )?)),
+        SyncConnection::Account(connection) => {
+            let origin = reqwest::Url::parse(&connection.relay_origin).map_err(|_| {
+                anyhow!("CONFIG_SYNC_INVALID: the account relay origin is not a URL")
+            })?;
+            Ok(ConfigTransport::Relay(RelayTransport::new(
+                origin,
+                connection.vault_id.clone(),
+                st.config_sync_credentials.clone(),
+                connection.max_object_bytes,
+            )?))
+        }
+    }
 }
 
 pub(super) fn config_from_input(
@@ -157,7 +180,8 @@ pub(super) fn config_from_input(
             bail!("CONFIG_SYNC_INVALID: legacy connection fields are no longer supported");
         }
     }
-    let connection = S3Connection::from_input(existing.map(|value| &value.connection), input)?;
+    let connection =
+        S3Connection::from_input(existing.and_then(|value| value.connection.as_s3()), input)?;
     let device_label = input_text(
         input,
         "deviceLabel",
@@ -172,7 +196,8 @@ pub(super) fn config_from_input(
         Some(Value::String(value)) if value == "backup" => SyncMode::Backup,
         _ => bail!("CONFIG_SYNC_INVALID: unsupported configuration mode"),
     };
-    let same_state = existing.filter(|saved| saved.connection == connection && saved.mode == mode);
+    let same_state = existing
+        .filter(|saved| saved.connection.as_s3() == Some(&connection) && saved.mode == mode);
     let include_memory = input_bool(
         input,
         "includeMemory",
@@ -207,7 +232,7 @@ pub(super) fn config_from_input(
     Ok(StoredConfig {
         format: FORMAT.into(),
         version: 1,
-        connection,
+        connection: SyncConnection::S3(connection),
         mode,
         state_id: same_state
             .map(|value| value.state_id.clone())
@@ -227,7 +252,7 @@ pub(super) fn config_from_input(
         enabled: true,
         paused: existing.is_some_and(|value| value.paused),
         vault_id: header.vault_id.clone(),
-        vault_header: header,
+        vault_header: StoredVaultHeader::Passphrase(header),
         last_run_at: same_state.and_then(|v| v.last_run_at.clone()),
         last_success_at: same_state.and_then(|v| v.last_success_at.clone()),
         last_revision_id: same_state.and_then(|v| v.last_revision_id.clone()),
@@ -253,6 +278,7 @@ pub(super) fn config_from_input(
         recovery_points: same_state
             .map(|v| v.recovery_points.clone())
             .unwrap_or_default(),
+        account: AccountSyncState::default(),
     })
 }
 
@@ -278,7 +304,8 @@ mod tests {
                 session_token: Some("fixture-session".into()),
             })?,
         )?;
-        let reused = connection_credentials(&state, Some(&config), &config.connection, &json!({}))?;
+        let reused =
+            connection_credentials(&state, Some(&config), config.s3_connection()?, &json!({}))?;
         assert_eq!(reused.secret_access_key, "fixture-secret");
         for (name, value) in [
             ("endpoint", "https://other.example.test"),
@@ -288,16 +315,16 @@ mod tests {
             ("accessKeyId", "other-access"),
         ] {
             let changed =
-                S3Connection::from_input(Some(&config.connection), &json!({(name):value}))?;
+                S3Connection::from_input(Some(config.s3_connection()?), &json!({(name):value}))?;
             assert!(connection_credentials(&state, Some(&config), &changed, &json!({})).is_err());
         }
         let changed =
-            S3Connection::from_input(Some(&config.connection), &json!({"pathStyle":false}))?;
+            S3Connection::from_input(Some(config.s3_connection()?), &json!({"pathStyle":false}))?;
         assert!(connection_credentials(&state, Some(&config), &changed, &json!({})).is_err());
         let cleared = connection_credentials(
             &state,
             Some(&config),
-            &config.connection,
+            config.s3_connection()?,
             &json!({"sessionToken":""}),
         )?;
         assert!(cleared.session_token.is_none());
@@ -317,15 +344,18 @@ mod tests {
             let replaced = connection_credentials(
                 &state,
                 Some(&config),
-                &config.connection,
+                config.s3_connection()?,
                 &json!({"secretAccessKey":"replacement", "sessionToken":""}),
             )?;
             assert_eq!(replaced.secret_access_key, "replacement");
             assert!(replaced.session_token.is_none());
-            assert!(
-                connection_credentials(&state, Some(&config), &config.connection, &json!({}))
-                    .is_err()
-            );
+            assert!(connection_credentials(
+                &state,
+                Some(&config),
+                config.s3_connection()?,
+                &json!({})
+            )
+            .is_err());
         }
         Ok(())
     }
