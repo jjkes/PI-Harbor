@@ -15,6 +15,7 @@
     { "path": "../../packages/agent-runtime" },
     { "path": "../../packages/host-runtime" },
     { "path": "../../packages/plugin-sdk" },
-    { "path": "../../packages/racp" }
+    { "path": "../../packages/racp" },
+    { "path": "../../packages/relay-client" }
   ]
 }

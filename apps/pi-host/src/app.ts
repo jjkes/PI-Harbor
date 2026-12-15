@@ -126,7 +126,7 @@ export async function startPiHost(config: PiHostConfig, options: { log?: HostLog
     }
   };
 
-  const startHost = async () => {
+  const startHost = async (phase: "initial" | "restart") => {
     const host = new HostProcess({ binaryPath: config.hostCoreBinary, dataDir: config.dataDir, onStderr: log.child("host") });
     host.onExit(({ intentional }) => {
       if (state.host !== host) return;
@@ -140,6 +140,9 @@ export async function startPiHost(config: PiHostConfig, options: { log?: HostLog
       await host.handshake();
       await host.call("session.recoverInflightMessages").catch((error: unknown) => log("warn", "in-flight recovery failed", { error: String(error) }));
     } catch (error) {
+      // Initial boot unwinds through stop(); a supervised restart owns only
+      // its failed process and must leave the shared Agent Host running.
+      if (phase === "initial") throw error;
       if (state.host === host) state.host = null;
       await host.dispose();
       throw error;
@@ -198,7 +201,7 @@ export async function startPiHost(config: PiHostConfig, options: { log?: HostLog
     log("info", "agent sidecar configured");
   };
   const supervisor = new RuntimeSupervisor({
-    start: { host: startHost, sidecar: startSidecar },
+    start: { host: () => startHost("restart"), sidecar: startSidecar },
     afterRestart: () => plans.drainApprovedPlanExecutions(),
     isShuttingDown: () => state.stopping,
     onEvent: (event) => {
@@ -208,68 +211,65 @@ export async function startPiHost(config: PiHostConfig, options: { log?: HostLog
     },
   });
 
-  // Claim the owner-only channel before spawning the sole SQLite writer.
-  const admin = process.platform === "win32" ? undefined : await startAdminSocket({ dataDir: config.dataDir, getHost, log });
-  try {
-    await startHost();
-    await startSidecar();
-    await agentHost.start();
-    await plans.drainApprovedPlanExecutions().catch((error: unknown) => log("warn", "queued approved plan drain failed", { error: String(error) }));
-  } catch (error) {
+  let admin: Awaited<ReturnType<typeof startAdminSocket>> | undefined;
+  let terminal: TerminalService | undefined;
+  let server: RacpServer | undefined;
+  let binding: WsBinding | undefined;
+  const stop = async () => {
+    if (state.stopping) return;
     state.stopping = true;
+    agentHost.dispose();
+    if (binding) log("info", "pi-host stopping");
     await admin?.close();
-    plans.dispose();
-    await runtime.dispose();
-    await state.sidecar?.dispose();
-    await state.host?.dispose();
-    throw error;
-  }
-
-  const pty = loadPty();
-  const terminal = pty
-    ? new TerminalService({
-        pty,
-        log,
-        sessionRoot: validatedSessionRoot(getHost),
-      })
-    : undefined;
-  if (!pty) log("warn", "node-pty is not installed; terminals are disabled");
-
-  const operations: RacpHostOperations = {
-    ...createHostOperations({
-      getHost,
-      runtime,
-      browseRoot: config.browseRoot,
-      dataDir: config.dataDir,
-      disposeSession: async (sessionId) => {
-        await terminal?.closeAllForSession(sessionId).catch((error: unknown) =>
-          log("warn", "terminal cleanup for deleted session failed", { sessionId, error: String(error) })
-        );
-        const sidecar = getSidecar();
-        if (!sidecar) return;
-        sidecar.clearProjectInstructionRoot(sessionId);
-        await sidecar.call("agent.disposeSession", { sessionId }).catch(() => undefined);
-      },
-      revokeDevice: (deviceId) => store.revokeDevice(deviceId, new Date().toISOString()),
-    }),
-    ...(terminal ? { terminal } : {}),
-  };
-  const server = new RacpServer({ agentHost, operations, authenticator, hostId, serverVersion: APP_VERSION, log });
-  let binding: WsBinding;
-  try {
-    binding = await bindRacpWebSocket({ server: server, authenticator, host: config.host, port: config.port, log });
-  } catch (error) {
-    state.stopping = true;
-    await admin?.close();
-    server.close();
+    server?.close();
+    await binding?.close();
     await terminal?.closeAll();
     plans.dispose();
     await runtime.dispose();
     await state.sidecar?.dispose();
     await state.host?.dispose();
+    state.sidecar = null;
+    state.host = null;
+  };
+
+  try {
+    // Claim the owner-only channel before spawning the sole SQLite writer.
+    if (process.platform !== "win32") admin = await startAdminSocket({ dataDir: config.dataDir, getHost, log });
+    await startHost("initial");
+    await startSidecar();
+    await agentHost.start();
+    await plans.drainApprovedPlanExecutions().catch((error: unknown) => log("warn", "queued approved plan drain failed", { error: String(error) }));
+
+    const pty = loadPty();
+    if (pty) terminal = new TerminalService({ pty, log, sessionRoot: validatedSessionRoot(getHost) });
+    else log("warn", "node-pty is not installed; terminals are disabled");
+
+    const operations: RacpHostOperations = {
+      ...createHostOperations({
+        getHost,
+        runtime,
+        browseRoot: config.browseRoot,
+        dataDir: config.dataDir,
+        disposeSession: async (sessionId) => {
+          await terminal?.closeAllForSession(sessionId).catch((error: unknown) =>
+            log("warn", "terminal cleanup for deleted session failed", { sessionId, error: String(error) })
+          );
+          const sidecar = getSidecar();
+          if (!sidecar) return;
+          sidecar.clearProjectInstructionRoot(sessionId);
+          await sidecar.call("agent.disposeSession", { sessionId }).catch(() => undefined);
+        },
+        revokeDevice: (deviceId) => store.revokeDevice(deviceId, new Date().toISOString()),
+      }),
+      ...(terminal ? { terminal } : {}),
+    };
+    server = new RacpServer({ agentHost, operations, authenticator, hostId, serverVersion: APP_VERSION, log });
+    binding = await bindRacpWebSocket({ server, authenticator, host: config.host, port: config.port, log });
+    log("info", "pi-host ready", { hostId, host: binding.address.host, port: binding.address.port, version: APP_VERSION, terminal: Boolean(terminal) });
+  } catch (error) {
+    await stop();
     throw error;
   }
-  log("info", "pi-host ready", { hostId, host: binding.address.host, port: binding.address.port, version: APP_VERSION, terminal: Boolean(terminal) });
 
   return {
     hostId,
@@ -280,20 +280,6 @@ export async function startPiHost(config: PiHostConfig, options: { log?: HostLog
     server,
     log,
     issuePairingToken: (lifetimeMs) => authenticator.issuePairingToken(lifetimeMs),
-    async stop() {
-      if (state.stopping) return;
-      state.stopping = true;
-      log("info", "pi-host stopping");
-      await admin?.close();
-      server.close();
-      await binding.close();
-      await terminal?.closeAll();
-      plans.dispose();
-      await runtime.dispose();
-      await state.sidecar?.dispose();
-      await state.host?.dispose();
-      state.sidecar = null;
-      state.host = null;
-    },
+    stop,
   };
 }

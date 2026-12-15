@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { accountInvocationArgv } from "./account-argv.js";
 import { parseArgs, resolveConfig } from "./config.js";
 
 /**
@@ -15,13 +16,21 @@ async function main(): Promise<void> {
     process.exitCode = await runProviderImport(process.argv.slice(3));
     return;
   }
+  // `pi-host [--data-dir <dir>] account <subcommand> ...`: the account branch
+  // is selected before the host start path and loads relay-client lazily.
+  const accountArgv = accountInvocationArgv(process.argv.slice(2));
+  if (accountArgv !== null) {
+    const { runAccountCli } = await import("./account-cli.js");
+    process.exitCode = await runAccountCli(accountArgv);
+    return;
+  }
   const args = parseArgs(process.argv.slice(2));
   if (args.help === true) {
     process.stdout.write(
       [
         "pi-host — headless PI Agent Host (RACP-WS on loopback)",
         "  provider-import          import selected providers from SSH stdin",
-        "",
+        "  account <command>        account, pairing, sharing and devices (see `pi-host account --help`)",
         "  --data-dir <dir>          host data directory (default ~/.pi-harbor)",
         "  --port <n>                loopback port (default 0 = pick free)",
         "  --host <addr>             bind address; loopback only",
