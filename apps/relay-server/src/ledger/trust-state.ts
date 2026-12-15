@@ -1,3 +1,4 @@
+import { nodeCrypto } from "@pi-harbor/relay-client/node";
 import { applyRecord, type TrustState } from "@pi-harbor/relay-client/protocol";
 import { type LedgerEntry, LedgerEntrySchema } from "@pi-harbor/shared/relay";
 import * as Value from "typebox/value";
@@ -44,10 +45,14 @@ export function createTrustCache(db: RelayDb): TrustCache {
       .all(accountId);
     let state: TrustState | null = null;
     for (const row of rows) {
-      const result = applyRecord(state, {
-        entry: parseStoredEntry(row.body_json),
-        relayAppendedAt: isoTimestamp(Number(row.relay_appended_at)),
-      });
+      const result = applyRecord(
+        state,
+        {
+          entry: parseStoredEntry(row.body_json),
+          relayAppendedAt: isoTimestamp(Number(row.relay_appended_at)),
+        },
+        { crypto: nodeCrypto },
+      );
       if (!result.ok) {
         // A stored chain that no longer folds means the relay's own rows are
         // broken; refusing loudly beats serving a state nobody can verify.
@@ -67,7 +72,11 @@ export function createTrustCache(db: RelayDb): TrustCache {
   return {
     state: (accountId) => load(accountId),
     next(accountId, entry, relayAppendedAt) {
-      const result = applyRecord(load(accountId), { entry, relayAppendedAt: isoTimestamp(relayAppendedAt) });
+      const result = applyRecord(
+        load(accountId),
+        { entry, relayAppendedAt: isoTimestamp(relayAppendedAt) },
+        { crypto: nodeCrypto },
+      );
       if (!result.ok) {
         throw forbidden("LEDGER_INVALID", `the ledger refuses seq ${result.seq}: ${result.reason}`);
       }

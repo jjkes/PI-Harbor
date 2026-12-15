@@ -10,14 +10,13 @@ and [detailed design §2](../../docs/superpowers/specs/2026-12-01-account-relay-
 ## Status
 
 Implemented: configuration validation, the SQLite data layer and migrations, the
-HTTP API (`/v1/auth/*`, `/v1/devices`, `/v1/ledger`, `/v1/pairings`, `/v1/health`),
-the device long connection with presence and routes, the pairing mailbox, the
-admin pages under `RELAY_ADMIN_PATH`, graceful shutdown on `SIGINT`/`SIGTERM`, and
-the deployment files (detailed design §2.11, tasks RS-01 to RS-08 and RS-10 to
-RS-12).
-
-Not implemented yet: the vault object store (RS-09). Nothing serves `/v1/vaults`
-until it lands.
+HTTP API (`/v1/auth/*`, `/v1/devices`, `/v1/ledger`, `/v1/pairings`, `/v1/vaults`,
+`/v1/health`), the device long connection with presence and routes, the pairing
+mailbox, the vault object store with its quota checks and isolated-vault sweep,
+audit events with retention, structured logs, the admin socket and
+`pi-relay-admin`, the admin pages under `RELAY_ADMIN_PATH`, graceful shutdown on
+`SIGINT`/`SIGTERM`, and the deployment files (detailed design §2.10 to §2.12,
+tasks RS-01 to RS-12).
 
 ## Deployment
 
@@ -81,6 +80,38 @@ Commands: `create-account <email>`, `issue-setup-code <email>`,
 exactly once; the database holds only its digest, so an operator must hand it to
 the user immediately. `backup` keeps the newest seven copies under
 `$RELAY_DATA_DIR/backups/`.
+
+## Admin pages
+
+Setting `RELAY_ADMIN_SECRET` publishes hand-written HTML pages under
+`RELAY_ADMIN_PATH` (default `/admin`); with the variable unset the path falls
+through to the ordinary 404. `RELAY_ADMIN_USERNAME` selects the single
+administrator account and defaults to `admin`; the secret is its password and
+must be at least 16 characters:
+
+```sh
+RELAY_ADMIN_USERNAME=admin
+RELAY_ADMIN_SECRET=replace-with-a-long-random-password
+```
+
+Open `/admin` (or `/admin/login`) and submit that account and password. A
+successful form login creates an eight-hour, in-memory session cookie with
+`HttpOnly` and `SameSite=Strict`; it also has `Secure` when the public relay URL
+uses HTTPS. Restarting the relay ends all form sessions, and the page's logout
+action revokes the current one. Existing HTTP Basic clients remain supported
+with the same user name and password.
+
+The pages cover what the CLI does — create an account and show its one-time
+activation code, manually issue an activation or reset code, disable or delete
+an account, reset the trust chain, block a device, and take an online backup —
+and they notify the running relay exactly as the socket does: the folded trust
+cache is dropped and live long connections close, so an operator action means
+the same thing whichever surface runs it. Every action writes its own
+`audit_events` row, and a code is shown once and never stored in plaintext. Its
+redirect carries only an opaque one-time handoff ID, not the code itself.
+Deleting an account asks the operator to type its address back first; a POST
+from another origin is refused, and repeated bad passwords are throttled by IP.
+
 ## Configuration
 
 Environment variables are validated once at start (`src/config.ts`); the

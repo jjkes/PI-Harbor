@@ -8,7 +8,7 @@
  * here inspects a plaintext, and nothing here leaks a body into a message.
  */
 import { createHash } from "node:crypto";
-import { type VaultProbe, SIGNING_CONTEXTS, WrapObjectSchema } from "@pi-harbor/shared/relay";
+import { type VaultProbe, SIGNING_CONTEXTS, type WrapContent, WrapObjectSchema } from "@pi-harbor/shared/relay";
 import { recordAudit } from "../audit/events.js";
 import type { AuthContext } from "../auth/tokens.js";
 import { verifySignature } from "../auth/verify.js";
@@ -223,10 +223,19 @@ function putWrap(request: RelayRequest, services: RelayServices): RelayResponse 
   if (wrap.vaultId !== vaultId || wrap.recipient !== recipient) {
     throw forbidden("VAULT_KEY_UNTRUSTED", "the wrapped key belongs to another vault or recipient");
   }
-  const unsigned = { ...wrap } as Record<string, unknown>;
-  delete unsigned.sig;
+  // Appendix D: `sig` covers the wrap content `{ account, vaultId, generation,
+  // recipient, enc, ctHash }`, not the whole object: `v`, `ct` and `wrapper`
+  // stay out of the signed bytes.
+  const content: WrapContent = {
+    account: wrap.account,
+    vaultId: wrap.vaultId,
+    generation: wrap.generation,
+    recipient: wrap.recipient,
+    enc: wrap.enc,
+    ctHash: wrap.ctHash,
+  };
   const signPub = deviceSignPubOf(services.db, auth.accountId, auth.deviceId);
-  if (!verifySignature(SIGNING_CONTEXTS.wrap, signPub, jcs(unsigned), wrap.sig)) {
+  if (!verifySignature(SIGNING_CONTEXTS.wrap, signPub, jcs(content), wrap.sig)) {
     throw forbidden("VAULT_KEY_UNTRUSTED", "the wrapped key is not signed by this device");
   }
   checkWriteRate(services, auth.accountId);

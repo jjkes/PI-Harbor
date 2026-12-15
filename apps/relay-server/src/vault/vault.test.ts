@@ -1,9 +1,11 @@
-import type { LedgerEntry, TokenResponse } from "@pi-harbor/shared/relay";
+import type { LedgerEntry, TokenResponse, WrapObject } from "@pi-harbor/shared/relay";
 import { afterEach, describe, expect, it } from "vitest";
+import { nodeCrypto } from "@pi-harbor/relay-client/node";
+import { signWrapObject } from "@pi-harbor/relay-client/vault-keys";
 import { encodeBase64Url } from "../base64url.js";
 import { errorOf, openChain, parse, registerAccount, startTestRelay, type TestRelay } from "../http/test-harness.js";
 import { entryHashOf } from "../http/routes-ledger.js";
-import { createTestDevice, signContent, signEntry } from "../http/test-harness.js";
+import { createTestDevice, signContent, signEntry, signWrap, wrapSigningContent } from "../http/test-harness.js";
 import { SIGNING_CONTEXTS } from "@pi-harbor/shared/relay";
 
 /*
@@ -164,65 +166,110 @@ describe("vault objects", () => {
 });
 
 describe("vault wrapped keys", () => {
-  function wrapFor(
+  /** The sealed key fields; the relay checks the signature and never opens `ct`. */
+  const ENC = encodeBase64Url(new Uint8Array(32).fill(7));
+  const CT = encodeBase64Url(new Uint8Array(48).fill(9));
+  const CT_HASH = encodeBase64Url(new Uint8Array(32).fill(11));
+
+  function unsignedFor(
     device: ReturnType<typeof createTestDevice>,
     accountId: string,
     vaultId: string,
     recipient: string,
     generation = 1,
-  ): Record<string, unknown> {
-    const unsigned = {
+  ): Omit<WrapObject, "sig"> {
+    return {
       v: 1,
       account: accountId,
       vaultId,
       generation,
       recipient,
-      enc: encodeBase64Url(new Uint8Array(32).fill(7)),
-      ct: encodeBase64Url(new Uint8Array(48).fill(9)),
-      ctHash: encodeBase64Url(new Uint8Array(32).fill(11)),
+      enc: ENC,
+      ct: CT,
+      ctHash: CT_HASH,
       wrapper: device.deviceId,
     };
-    return {
-      ...unsigned,
-      sig: signEntrySignature(device, unsigned),
-    };
   }
 
-  function signEntrySignature(device: ReturnType<typeof createTestDevice>, unsigned: object): string {
-    return signContent(device.privateKey, SIGNING_CONTEXTS.wrap, unsigned as never);
+  function putWrap(relay: TestRelay, token: string, vaultId: string, recipient: string, body: unknown) {
+    return relay.request(`/v1/vaults/${vaultId}/keys/${recipient}`, { method: "PUT", token, body });
   }
 
-  it("accepts a wrapped key signed by the wrapper and serves it back", async () => {
+  it("accepts a wrapped key signed over the appendix D content and serves it back", async () => {
     const { relay, device, tokens } = await ownerWithVault();
     const recipient = device.deviceId;
-    const wrap = wrapFor(device, tokens.account.accountId, VAULT, recipient);
+    const wrap = signWrap(device, unsignedFor(device, tokens.account.accountId, VAULT, recipient));
 
-    const put = await relay.request(`/v1/vaults/${VAULT}/keys/${recipient}`, {
-      method: "PUT",
-      token: tokens.accessToken,
-      body: wrap,
-    });
+    const put = await putWrap(relay, tokens.accessToken, VAULT, recipient, wrap);
     expect(put.status).toBe(204);
 
     const got = await relay.request(`/v1/vaults/${VAULT}/keys/${recipient}`, { token: tokens.accessToken });
     expect(got.status).toBe(200);
-    expect(parse<{ recipient: string }>(got).recipient).toBe(recipient);
+    expect(parse<WrapObject>(got)).toEqual(wrap);
+  });
+
+  it("accepts a wrap object that relay-client's signWrapObject produced", async () => {
+    const { relay, device, tokens } = await ownerWithVault();
+    const recipient = device.deviceId;
+    // The client signs `pi-relay.wrap.v1` over `{ account, vaultId, generation,
+    // recipient, enc, ctHash }` (appendix D); the relay has to agree byte for byte.
+    const wrap = signWrapObject(
+      nodeCrypto,
+      { deviceId: device.deviceId, signSeed: device.signSeed },
+      { account: tokens.account.accountId, vaultId: VAULT, generation: 1, recipient, enc: ENC, ct: CT },
+    );
+
+    const put = await putWrap(relay, tokens.accessToken, VAULT, recipient, wrap);
+    expect(put.status).toBe(204);
+
+    const got = await relay.request(`/v1/vaults/${VAULT}/keys/${recipient}`, { token: tokens.accessToken });
+    expect(got.status).toBe(200);
+    expect(parse<WrapObject>(got)).toEqual(wrap);
   });
 
   it("refuses a wrapped key another device signed", async () => {
     const { relay, device, tokens } = await ownerWithVault();
     const impostor = createTestDevice();
-    const wrap = wrapFor(device, tokens.account.accountId, VAULT, device.deviceId);
-    const tampered = { ...wrap, sig: signEntry(impostor, wrap as never).sig };
+    const wrap = signWrap(device, unsignedFor(device, tokens.account.accountId, VAULT, device.deviceId));
+    const forged = { ...wrap, sig: signContent(impostor.privateKey, SIGNING_CONTEXTS.wrap, wrapSigningContent(wrap)) };
 
-    const put = await relay.request(`/v1/vaults/${VAULT}/keys/${device.deviceId}`, {
-      method: "PUT",
-      token: tokens.accessToken,
-      body: tampered,
-    });
+    const put = await putWrap(relay, tokens.accessToken, VAULT, device.deviceId, forged);
 
     expect(put.status).toBe(403);
     expect(errorOf(put).code).toBe("VAULT_KEY_UNTRUSTED");
+  });
+
+  it("refuses the nine-field content and any tampered signed field", async () => {
+    const { relay, device, tokens } = await ownerWithVault();
+    const recipient = device.deviceId;
+    const unsigned = unsignedFor(device, tokens.account.accountId, VAULT, recipient);
+
+    // Signing everything but `sig` (`v`, `ct` and `wrapper` included) is not the
+    // content appendix D names, so it must not verify.
+    const nineFields = {
+      ...unsigned,
+      sig: signContent(device.privateKey, SIGNING_CONTEXTS.wrap, unsigned as never),
+    };
+    const legacy = await putWrap(relay, tokens.accessToken, VAULT, recipient, nineFields);
+    expect(legacy.status).toBe(403);
+    expect(errorOf(legacy).code).toBe("VAULT_KEY_UNTRUSTED");
+
+    const signed = signWrap(device, unsigned);
+    const tampered: Array<[string, Partial<WrapObject>]> = [
+      ["generation", { generation: 2 }],
+      ["account", { account: encodeBase64Url(new Uint8Array(16).fill(3)) }],
+      ["enc", { enc: encodeBase64Url(new Uint8Array(32).fill(13)) }],
+      ["ctHash", { ctHash: encodeBase64Url(new Uint8Array(32).fill(12)) }],
+    ];
+    for (const [field, change] of tampered) {
+      const put = await putWrap(relay, tokens.accessToken, VAULT, recipient, { ...signed, ...change });
+      expect(put.status, field).toBe(403);
+      expect(errorOf(put).code, field).toBe("VAULT_KEY_UNTRUSTED");
+    }
+
+    // Nothing a refused write carried was stored.
+    const got = await relay.request(`/v1/vaults/${VAULT}/keys/${recipient}`, { token: tokens.accessToken });
+    expect(got.status).toBe(404);
   });
 });
 

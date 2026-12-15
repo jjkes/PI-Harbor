@@ -7,6 +7,7 @@ import { createAdminSurface, type AdminResponse } from "../admin/surface.js";
 import { AUDIT_SWEEP_INTERVAL_MS, sweepAuditRetention } from "../audit/events.js";
 import { createRelayLogger, type RelayLogger } from "../audit/log.js";
 import { type LinkHub, createLinkHub } from "../link/hub.js";
+import { createControlCodeMailbox } from "../pairing/control-codes.js";
 import { createPairingMailbox } from "../pairing/mailbox.js";
 import { createChallengeStore } from "../auth/challenge.js";
 import { createRateLimiter } from "../auth/limiter.js";
@@ -19,6 +20,7 @@ import { createRouter, type RouteDefinition } from "./router.js";
 import { AUTH_ROUTES } from "./routes-auth.js";
 import { DEVICE_ROUTES } from "./routes-devices.js";
 import { LEDGER_ROUTES } from "./routes-ledger.js";
+import { CONTROL_CODE_ROUTES } from "./routes-control-codes.js";
 import { PAIRING_ROUTES } from "./routes-pairing.js";
 import { VAULT_ROUTES, sweepIsolatedVaults } from "../vault/routes.js";
 
@@ -28,6 +30,7 @@ export const RELAY_ROUTES: readonly RouteDefinition<RelayHandler>[] = [
   ...DEVICE_ROUTES,
   ...LEDGER_ROUTES,
   ...PAIRING_ROUTES,
+  ...CONTROL_CODE_ROUTES,
   ...VAULT_ROUTES,
 ];
 
@@ -108,6 +111,7 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
    * frames over the device long connection, so it needs a hub to notify.
    */
   const link: LinkHub = createLinkHub({ config: options.config, db: options.db, now });
+  const trust = options.trust ?? createTrustCache(options.db);
   const services: RelayServices = {
     config: options.config,
     db: options.db,
@@ -119,10 +123,27 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
       now,
       notify: (accountId, deviceId, frame) => link.notifyDevice(accountId, deviceId, frame),
     }),
-    trust: options.trust ?? createTrustCache(options.db),
+    controlCodes: createControlCodeMailbox(options.db, trust, now),
+    trust,
     vaultWrites: new Map<string, number[]>(),
   };
   const router = createRouter<RelayHandler>(RELAY_ROUTES);
+  /*
+   * One set of hooks for both admin surfaces (detailed design §2.10): a command
+   * run over the socket and the same action taken on the admin pages must mean
+   * the same thing to the trust cache and to live long connections.
+   */
+  const adminSync: AdminSync = {
+    invalidateTrust: (accountId) => {
+      services.trust.invalidate(accountId);
+    },
+    closeLinks: (accountId, reason) => {
+      link.closeAccount(accountId, reason);
+    },
+    blockLinks: (target, code) => {
+      link.block(code, target);
+    },
+  };
   /*
    * `null` when RELAY_ADMIN_SECRET is unset: the admin pages then do not exist
    * at all, and their path falls through to the ordinary 404 (admin/surface.ts).
@@ -131,6 +152,7 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
     config: options.config,
     db: options.db,
     now,
+    sync: adminSync,
     ...(options.dbPath === undefined ? {} : { dbPath: options.dbPath }),
   });
   /*
@@ -143,11 +165,7 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
       db: options.db,
       now,
       dataDir: options.config.dataDir,
-      sync: {
-        invalidateTrust: (accountId) => services.trust.invalidate(accountId),
-        closeLinks: (accountId, reason) => link.closeAccount(accountId, reason),
-        blockLinks: (target, code) => link.block(code, target),
-      } satisfies AdminSync,
+      sync: adminSync,
     },
   });
   let address: RelayAddress | null = null;
@@ -195,6 +213,7 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
    */
   const pairingSweep = setInterval(() => {
     try {
+      services.controlCodes.sweep();
       services.pairings.sweep();
     } catch (error) {
       process.emitWarning(`the pairing mailbox sweep failed: ${String(error)}`);

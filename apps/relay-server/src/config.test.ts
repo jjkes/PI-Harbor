@@ -27,6 +27,7 @@ describe("loadRelayConfig", () => {
       vaultMaxAccountBytes: 67108864,
       dev: false,
       logLevel: "info",
+      adminUsername: "admin",
       adminSecret: null,
       adminPath: "/admin",
     });
@@ -136,6 +137,21 @@ describe("loadRelayConfig", () => {
     ]);
   });
 
+  it("validates the administrator account", () => {
+    expect(
+      loadRelayConfig({ ...BASE, RELAY_ADMIN_USERNAME: "operator@example.com", RELAY_ADMIN_SECRET: "a-safe-password-1234" }),
+    ).toMatchObject({ adminUsername: "operator@example.com", adminSecret: "a-safe-password-1234" });
+    expect(issuesOf({ ...BASE, RELAY_ADMIN_USERNAME: "bad user" })).toEqual([
+      "RELAY_ADMIN_USERNAME must be 1 to 64 characters from [A-Za-z0-9._@-]",
+    ]);
+    expect(loadRelayConfig({ ...BASE, RELAY_ADMIN_SECRET: "" }).adminSecret).toBeNull();
+    expect(issuesOf({ ...BASE, RELAY_ADMIN_SECRET: "too-short" })).toEqual([
+      "RELAY_ADMIN_SECRET must be at least 16 characters",
+    ]);
+    expect(issuesOf({ ...BASE, RELAY_ADMIN_PATH: "/v1/admin" })).toEqual([
+      "RELAY_ADMIN_PATH must not start with /v1",
+    ]);
+  });
   it("checks the log level", () => {
     expect(loadRelayConfig({ ...BASE, RELAY_LOG_LEVEL: "debug" }).logLevel).toBe("debug");
     expect(issuesOf({ ...BASE, RELAY_LOG_LEVEL: "verbose" })).toEqual([

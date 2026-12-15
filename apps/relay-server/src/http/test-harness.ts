@@ -1,6 +1,7 @@
 import { generateKeyPairSync, type KeyObject, randomBytes, sign } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { rawPrivateKey } from "@pi-harbor/relay-client/node";
 import { type RelayLogger, SILENT_LOGGER } from "../audit/log.js";
 import {
   type DeviceDescriptor,
@@ -8,6 +9,8 @@ import {
   SIGNING_CONTEXTS,
   type SigningContext,
   type TokenResponse,
+  type WrapContent,
+  type WrapObject,
 } from "@pi-harbor/shared/relay";
 import { signingBytes } from "../auth/verify.js";
 import { encodeBase64Url } from "../base64url.js";
@@ -34,6 +37,8 @@ export interface TestDevice {
   readonly deviceId: string;
   readonly signPub: string;
   readonly privateKey: KeyObject;
+  /** The Ed25519 seed behind `privateKey`, for signers that take a raw seed. */
+  readonly signSeed: Uint8Array;
   readonly descriptor: DeviceDescriptor;
 }
 
@@ -88,6 +93,7 @@ export async function startTestRelay(
     openSignup?: boolean;
     trustProxy?: boolean;
     adminSecret?: string;
+    adminUsername?: string;
     adminPath?: string;
     /** The SQLite file behind the database, so the admin overview can size it. */
     withDbPath?: boolean;
@@ -110,6 +116,7 @@ export async function startTestRelay(
     // A test client talks to an ephemeral port while signing the configured origin.
     RELAY_TRUST_PROXY: options.trustProxy === true ? "1" : "0",
     ...(options.adminSecret === undefined ? {} : { RELAY_ADMIN_SECRET: options.adminSecret }),
+    ...(options.adminUsername === undefined ? {} : { RELAY_ADMIN_USERNAME: options.adminUsername }),
     ...(options.adminPath === undefined ? {} : { RELAY_ADMIN_PATH: options.adminPath }),
     ...options.env,
   };
@@ -201,7 +208,7 @@ export function createTestDevice(
     hostId: options.hostId ?? null,
     createdAt: TEST_CREATED_AT,
   };
-  return { deviceId: descriptor.deviceId, signPub, privateKey, descriptor };
+  return { deviceId: descriptor.deviceId, signPub, privateKey, signSeed: rawPrivateKey(privateKey), descriptor };
 }
 
 /** `signingBytes` over `content`, signed with the device's Ed25519 key. */
@@ -227,6 +234,27 @@ export function signEntry(device: TestDevice, unsigned: JcsValue): LedgerEntry {
   const sig = signContent(device.privateKey, SIGNING_CONTEXTS.ledger, unsigned);
   const entry = { ...(unsigned as Record<string, JcsValue>), sig };
   return entry as unknown as LedgerEntry;
+}
+
+/**
+ * The content `pi-relay.wrap.v1` signs (appendix D): the wrap without `v`,
+ * `ct`, `wrapper` and `sig`.
+ */
+export function wrapSigningContent(wrap: Omit<WrapObject, "sig">): WrapContent {
+  return {
+    account: wrap.account,
+    vaultId: wrap.vaultId,
+    generation: wrap.generation,
+    recipient: wrap.recipient,
+    enc: wrap.enc,
+    ctHash: wrap.ctHash,
+  };
+}
+
+/** A wrap object whose `sig` covers the appendix D content, signed with the wrapper's key. */
+export function signWrap(device: TestDevice, wrap: Omit<WrapObject, "sig">): WrapObject {
+  const sig = signContent(device.privateKey, SIGNING_CONTEXTS.wrap, wrapSigningContent(wrap));
+  return { ...wrap, sig };
 }
 
 export interface Credentials {

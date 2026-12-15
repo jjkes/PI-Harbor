@@ -6,6 +6,7 @@ import { type AuthContext, verifyAccessToken } from "../auth/tokens.js";
 import type { RelayConfig } from "../config.js";
 import type { RelayDb } from "../db/relay-db.js";
 import type { TrustCache } from "../ledger/trust-state.js";
+import type { ControlCodeMailbox } from "../pairing/control-codes.js";
 import type { PairingMailbox } from "../pairing/mailbox.js";
 import { authRequired, forbidden } from "./errors.js";
 import type { RouteParams } from "./router.js";
@@ -47,6 +48,7 @@ export interface RelayServices {
    * notifier instead of the hub itself.
    */
   readonly pairings: PairingMailbox;
+  readonly controlCodes: ControlCodeMailbox;
   /**
    * The folded trust chain, per account (detailed design §2.6 step 6). Every
    * append is checked against it before it is written, and the recovery key in

@@ -30,10 +30,12 @@ export interface RelayConfig {
   /** Development mode: allows a non-loopback listen address and `http://`. */
   readonly dev: boolean;
   readonly logLevel: RelayLogLevel;
+  /** The one operator account allowed to sign in to the admin pages. */
+  readonly adminUsername: string;
   /**
-   * `RELAY_ADMIN_SECRET`. `null` — the variable unset or empty — leaves the
-   * whole admin surface answering 404, so a relay deployed without it is never
-   * exposed by accident.
+   * `RELAY_ADMIN_SECRET`, the administrator password. `null` — the variable
+   * unset or empty — leaves the whole admin surface answering 404, so a relay
+   * deployed without it is never exposed by accident.
    */
   readonly adminSecret: string | null;
   /** Where the admin pages live: `RELAY_ADMIN_PATH`, `/admin` by default. */
@@ -101,6 +103,7 @@ type RelayEnvName =
   | "RELAY_VAULT_MAX_ACCOUNT_BYTES"
   | "RELAY_DEV"
   | "RELAY_LOG_LEVEL"
+  | "RELAY_ADMIN_USERNAME"
   | "RELAY_ADMIN_SECRET"
   | "RELAY_ADMIN_PATH";
 
@@ -115,6 +118,10 @@ const FORMATS = {
   // The rule never repeats the value: a secret pasted by mistake must not
   // reach the log through a configuration error.
   secret: { schema: Type.String({ minLength: 16, maxLength: 4096 }), rule: "must be at least 16 characters" },
+  username: {
+    schema: Type.String({ pattern: "^[A-Za-z0-9._@-]{1,64}$" }),
+    rule: "must be 1 to 64 characters from [A-Za-z0-9._@-]",
+  },
   path: {
     schema: Type.String({ pattern: "^(?:/[A-Za-z0-9._~-]+)+$" }),
     rule: "must be an absolute path of segments from [A-Za-z0-9._~-] and must not end with a slash",
@@ -140,6 +147,7 @@ const VARIABLES: { readonly [Name in RelayEnvName]: VariableSpec } = {
   RELAY_VAULT_MAX_ACCOUNT_BYTES: { format: "integer", fallback: String(64 * MIB) },
   RELAY_DEV: { format: "flag", fallback: "0" },
   RELAY_LOG_LEVEL: { format: "logLevel", fallback: "info" },
+  RELAY_ADMIN_USERNAME: { format: "username", fallback: "admin" },
   RELAY_ADMIN_SECRET: { format: "secret", optional: true },
   RELAY_ADMIN_PATH: { format: "path", fallback: "/admin" },
 };
@@ -177,6 +185,7 @@ export function loadRelayConfig(env: NodeJS.ProcessEnv = process.env): RelayConf
   }
   const logLevelValue = read("RELAY_LOG_LEVEL");
   const logLevel = LOG_LEVELS.find((level) => level === logLevelValue);
+  const adminUsername = read("RELAY_ADMIN_USERNAME");
   const adminSecret = read("RELAY_ADMIN_SECRET");
   const adminPath = read("RELAY_ADMIN_PATH");
   // The admin path is dispatched before the API router, so the two cannot overlap.
@@ -193,6 +202,7 @@ export function loadRelayConfig(env: NodeJS.ProcessEnv = process.env): RelayConf
     vaultMaxObjectBytes === undefined ||
     vaultMaxAccountBytes === undefined ||
     logLevel === undefined ||
+    adminUsername === undefined ||
     adminPath === undefined
   ) {
     throw new RelayConfigError(issues);
@@ -208,6 +218,7 @@ export function loadRelayConfig(env: NodeJS.ProcessEnv = process.env): RelayConf
     vaultMaxAccountBytes,
     dev,
     logLevel,
+    adminUsername,
     adminSecret: adminSecret ?? null,
     adminPath,
   };

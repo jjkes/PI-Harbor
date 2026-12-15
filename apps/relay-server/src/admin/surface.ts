@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { statSync } from "node:fs";
 import type { IncomingHttpHeaders } from "node:http";
 import { RELAY_PROTOCOL } from "@pi-harbor/shared/relay";
@@ -7,15 +8,21 @@ import { ledgerHead } from "../http/context.js";
 import {
   type ActionContext,
   type ActionResult,
+  accountByEmail,
+  blockDevice,
   clearPendingDevice,
+  createAccount,
+  deleteAccount,
+  devicesOf,
   disableAccount,
   enableAccount,
-  isSetupCode,
   issueSetupCode,
+  resetTrust,
   revokeSessions,
   type SetupCodePurpose,
 } from "./actions.js";
 import { createAdminAuth } from "./auth.js";
+import { type AdminSync, backupRelay } from "./commands.js";
 import { type AdminResponse, htmlResponse, redirectResponse } from "./html.js";
 import {
   type AccountRowView,
@@ -24,10 +31,12 @@ import {
   accountsPage,
   type AuditRowView,
   auditPage,
+  deleteAccountPage,
   type DeviceRowView,
   type DeviceState,
   errorPage,
   type Flash,
+  loginPage,
   overviewPage,
 } from "./pages.js";
 
@@ -54,6 +63,9 @@ const AUDIT_KIND_LIMIT = 50;
 const HEAD_HASH_PREFIX = 12;
 const SEARCH_MAX_LENGTH = 254;
 const FLASH_MAX_LENGTH = 200;
+/** Issued codes wait in memory for one redirect, never in its URL or browser history. */
+const ISSUED_CODE_HANDOFF_TTL_MS = 5 * 60_000;
+const MAX_PENDING_ISSUED_CODES = 32;
 
 export interface AdminSurfaceOptions {
   readonly config: RelayConfig;
@@ -62,6 +74,14 @@ export interface AdminSurfaceOptions {
   readonly now: () => number;
   /** The SQLite file behind `db`; the overview shows its size when it is known. */
   readonly dbPath?: string;
+  /**
+   * What a state change tells the running relay (admin/commands.ts `AdminSync`):
+   * the trust cache drops a chain that no longer exists, and live long
+   * connections are closed. The admin socket and the admin pages share one
+   * instance, so a command means the same thing whichever way it is run. Absent
+   * only where there is no running relay to tell.
+   */
+  readonly sync?: AdminSync;
 }
 
 export interface AdminRequestInput {
@@ -87,20 +107,76 @@ export function createAdminSurface(options: AdminSurfaceOptions): AdminSurface |
   const secret = options.config.adminSecret;
   if (secret === null) return null;
   const path = options.config.adminPath;
-  const auth = createAdminAuth({ secret, now: options.now });
+  const auth = createAdminAuth({
+    username: options.config.adminUsername,
+    secret,
+    adminPath: path,
+    secureCookie: new URL(options.config.publicOrigin).protocol === "https:",
+    now: options.now,
+  });
   const startedAt = options.now();
   const context: ActionContext = { db: options.db, now: options.now };
+  /*
+   * Everything a state change tells the running relay, and nothing when there is
+   * no running relay to tell (a surface built on its own): the rows are the
+   * record either way.
+   */
+  const sync = options.sync;
+  const issuedCodes = new Map<string, { accountId: string; code: string; expiresAt: number }>();
+
+  function pruneIssuedCodes(at: number): void {
+    for (const [id, pending] of issuedCodes) {
+      if (pending.expiresAt <= at) issuedCodes.delete(id);
+    }
+  }
 
   function errorResponse(status: number, title: string, message: string, headers?: Record<string, string>): AdminResponse {
     return htmlResponse(status, errorPage({ path, status, title, message }), headers);
   }
 
+  function withCookie(response: AdminResponse, cookie: string): AdminResponse {
+    return { ...response, headers: { ...response.headers, "set-cookie": cookie } };
+  }
+
   function redirectToAccount(accountId: string, result: ActionResult): AdminResponse {
     const parameters = new URLSearchParams({ flash: result.flash, ok: result.ok ? "1" : "0" });
-    // The code rides in the redirect and is shown once; it is never stored in
-    // plaintext, never audited and never logged.
-    if (result.code !== undefined) parameters.set("code", result.code);
+    if (result.code !== undefined) {
+      // Only an opaque, single-use handoff id reaches the URL. The plaintext
+      // stays in this bounded in-memory map until the landing page consumes it.
+      const at = options.now();
+      pruneIssuedCodes(at);
+      while (issuedCodes.size >= MAX_PENDING_ISSUED_CODES) {
+        const oldest = issuedCodes.keys().next();
+        if (oldest.done === true) break;
+        issuedCodes.delete(oldest.value);
+      }
+      const handoffId = randomUUID();
+      issuedCodes.set(handoffId, { accountId, code: result.code, expiresAt: at + ISSUED_CODE_HANDOFF_TTL_MS });
+      parameters.set("issued", handoffId);
+    }
     return redirectResponse(`${path}/accounts/${encodeURIComponent(accountId)}?${parameters.toString()}`);
+  }
+
+  function redirectToOverview(result: ActionResult): AdminResponse {
+    const parameters = new URLSearchParams({ flash: result.flash, ok: result.ok ? "1" : "0" });
+    return redirectResponse(`${path}?${parameters.toString()}`);
+  }
+
+  function redirectToAccounts(result: ActionResult): AdminResponse {
+    const parameters = new URLSearchParams({ flash: result.flash, ok: result.ok ? "1" : "0" });
+    // A code on a list page has no place to be shown once, so it never rides here.
+    return redirectResponse(`${path}/accounts?${parameters.toString()}`);
+  }
+
+  function takeIssuedCode(accountId: string, query: URLSearchParams): string | null {
+    const handoffId = query.get("issued");
+    if (handoffId === null) return null;
+    // Consume even an unknown, expired or wrong-account id. Replaying the URL or
+    // supplying a well-formed code directly cannot make the page reveal one.
+    const pending = issuedCodes.get(handoffId);
+    issuedCodes.delete(handoffId);
+    if (pending === undefined || pending.accountId !== accountId || pending.expiresAt <= options.now()) return null;
+    return pending.code;
   }
 
   function readOverview(query: URLSearchParams): AdminResponse {
@@ -190,7 +266,7 @@ export function createAdminSurface(options: AdminSurfaceOptions): AdminSurface |
       )
       .get(accountId);
     const head = ledgerHead(options.db, accountId);
-    const code = query.get("code");
+    const code = takeIssuedCode(accountId, query);
     return htmlResponse(
       200,
       accountPage({
@@ -207,7 +283,7 @@ export function createAdminSurface(options: AdminSurfaceOptions): AdminSurface |
         ledger: head === null ? null : { seq: head.seq, headHashPrefix: head.headHash.slice(0, HEAD_HASH_PREFIX) },
         sessions: { live: numberOf(sessions?.live), total: numberOf(sessions?.total) },
         flash: flashOfQuery(query),
-        issuedCode: code !== null && isSetupCode(code) ? code : null,
+        issuedCode: code,
       }),
     );
   }
@@ -240,13 +316,32 @@ export function createAdminSurface(options: AdminSurfaceOptions): AdminSurface |
     return errorResponse(404, "没有这个页面", "这个管理界面没有这个地址。");
   }
 
-  /** A `POST` action, after the cross-origin check and the form parse. */
-  function apply(segments: readonly string[], form: URLSearchParams): AdminResponse {
+  /**
+   * A `POST` action, after the cross-origin check and the form parse. Every
+   * branch either changes rows through `actions.ts` — the same functions
+   * `pi-relay-admin` runs — and then tells the running relay, or explains why
+   * nothing changed. A destructive action needs a form field of its own; no GET
+   * and no bare link can reach one.
+   */
+  function apply(segments: readonly string[], form: URLSearchParams, headers: IncomingHttpHeaders): AdminResponse {
+    if (segments.length === 1 && segments[0] === "logout") {
+      return withCookie(redirectResponse(`${path}/login`), auth.logout(headers));
+    }
+    if (segments.length === 1 && segments[0] === "accounts") {
+      const email = (form.get("email") ?? "").trim();
+      const result = createAccount(context, email);
+      const created = result.ok ? accountByEmail(context, email) : null;
+      // A fresh account opens on its own page, where its code is shown once.
+      return created === null ? redirectToAccounts(result) : redirectToAccount(created.id, result);
+    }
+    if (segments.length === 1 && segments[0] === "backup") return backup();
     const accountId = segments[1] ?? "";
     if (segments.length === 3) {
       const action = segments[2];
-      if (action === "disable") return redirectToAccount(accountId, disableAccount(context, accountId));
+      if (action === "delete") return applyDelete(accountId, form);
+      if (action === "disable") return applyDisable(accountId);
       if (action === "enable") return redirectToAccount(accountId, enableAccount(context, accountId));
+      if (action === "reset-trust") return applyResetTrust(accountId);
       if (action === "revoke-sessions") return redirectToAccount(accountId, revokeSessions(context, accountId));
       if (action === "issue-code") {
         const purpose = form.get("purpose");
@@ -256,10 +351,87 @@ export function createAdminSurface(options: AdminSurfaceOptions): AdminSurface |
         return redirectToAccount(accountId, issueSetupCode(context, accountId, purpose as SetupCodePurpose));
       }
     }
-    if (segments.length === 5 && segments[2] === "devices" && segments[4] === "clear") {
-      return redirectToAccount(accountId, clearPendingDevice(context, accountId, segments[3] ?? ""));
+    if (segments.length === 5 && segments[2] === "devices") {
+      const deviceId = segments[3] ?? "";
+      if (segments[4] === "block") return applyBlockDevice(accountId, deviceId);
+      if (segments[4] === "clear") return redirectToAccount(accountId, clearPendingDevice(context, accountId, deviceId));
     }
     return errorResponse(404, "没有这个操作", "这个管理界面没有这个操作。");
+  }
+
+  /**
+   * The one row a confirmation needs before it destroys something, and the check
+   * that the operator typed the address back.
+   */
+  function accountRow(accountId: string): { readonly id: string; readonly email: string } | null {
+    const row = options.db.connection.prepare("SELECT id, email FROM accounts WHERE id = ?").get(accountId);
+    if (row === undefined) return null;
+    return { id: String(row.id), email: String(row.email) };
+  }
+
+  /** A disabled account may not hold a link either, exactly as the CLI has it. */
+  function applyDisable(accountId: string): AdminResponse {
+    const result = disableAccount(context, accountId);
+    if (result.ok) sync?.blockLinks({ accountId }, "RELAY_ACCOUNT_DISABLED");
+    return redirectToAccount(accountId, result);
+  }
+
+  /** The old chain is gone: the folded cache and every live link go with it. */
+  function applyResetTrust(accountId: string): AdminResponse {
+    const result = resetTrust(context, accountId);
+    if (!result.ok) return redirectToAccounts(result);
+    sync?.invalidateTrust(accountId);
+    sync?.closeLinks(accountId, "the account trust was reset");
+    return redirectToAccount(accountId, result);
+  }
+
+  /**
+   * Deleting takes the devices, the chain and the vault with it and cannot be
+   * undone, so the operator has to type the address back: a stray click posts an
+   * empty field and only gets the confirmation page.
+   */
+  function applyDelete(accountId: string, form: URLSearchParams): AdminResponse {
+    const account = accountRow(accountId);
+    if (account === null) return errorResponse(404, "没有这个账号", "数据库中没有这个账号 ID。");
+    const typed = (form.get("confirm") ?? "").trim();
+    if (typed !== account.email) {
+      return htmlResponse(
+        200,
+        deleteAccountPage({
+          path,
+          id: account.id,
+          email: account.email,
+          typed,
+          error: typed === "" ? null : "输入的邮箱和这个账号不一致，还没有删除。",
+        }),
+      );
+    }
+    const result = deleteAccount(context, accountId);
+    sync?.invalidateTrust(accountId);
+    sync?.closeLinks(accountId, "the account was deleted");
+    return redirectToAccounts(result);
+  }
+
+  /** `block-device` for one device of the page's own account. */
+  function applyBlockDevice(accountId: string, deviceId: string): AdminResponse {
+    const target = devicesOf(context, deviceId).find((candidate) => candidate.accountId === accountId);
+    if (target === undefined) {
+      return redirectToAccount(accountId, { ok: false, flash: `这个账号下没有设备 ${deviceId}` });
+    }
+    const result = blockDevice(context, target);
+    if (result.ok) sync?.blockLinks(target, "DEVICE_BLOCKED");
+    return redirectToAccount(accountId, result);
+  }
+
+  /** `backup`: the same online copy `pi-relay-admin backup` makes. */
+  function backup(): AdminResponse {
+    try {
+      const file = backupRelay({ db: options.db, dataDir: options.config.dataDir, now: options.now });
+      return redirectToOverview({ ok: true, flash: `已备份到 ${file}` });
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      return redirectToOverview({ ok: false, flash: `备份失败：${detail}` });
+    }
   }
 
   return {
@@ -268,6 +440,37 @@ export function createAdminSurface(options: AdminSurfaceOptions): AdminSurface |
       return pathname === path || pathname.startsWith(`${path}/`);
     },
     async handle(input: AdminRequestInput): Promise<AdminResponse> {
+      const segments = segmentsOf(input.pathname, path);
+      if (segments === null) return errorResponse(404, "没有这个页面", "这个管理界面没有这个地址。");
+      const method = input.method.toUpperCase();
+
+      // The login form is the only unauthenticated action. It uses the same
+      // same-origin rule as every other POST before reading the submitted form.
+      if (segments.length === 1 && segments[0] === "login") {
+        if (method === "GET" || method === "HEAD") {
+          return htmlResponse(200, loginPage({ path, username: options.config.adminUsername, error: null }));
+        }
+        if (method !== "POST") {
+          return errorResponse(405, "方法不被允许", "登录页只接受 GET 和 POST。", { allow: "GET, POST" });
+        }
+        if (isCrossOrigin(input.headers, options.config.publicOrigin, options.config.dev)) {
+          return errorResponse(403, "拒绝跨站请求", "这个请求来自另一个站点，已被拒绝。");
+        }
+        const form = await input.form();
+        const username = (form.get("username") ?? "").trim();
+        const result = auth.login(username, form.get("password") ?? "", input.clientIp);
+        if (result.allowed) return withCookie(redirectResponse(path), result.cookie);
+        if (result.reason === "throttled") {
+          const seconds = Math.max(1, Math.ceil((result.retryAfterMs ?? 1000) / 1000));
+          return htmlResponse(
+            429,
+            loginPage({ path, username, error: `尝试过于频繁，请 ${seconds} 秒后再试。` }),
+            { "retry-after": String(seconds) },
+          );
+        }
+        return htmlResponse(401, loginPage({ path, username, error: "管理员账号或密码错误。" }));
+      }
+
       const gate = auth.check(input.headers, input.clientIp);
       if (!gate.allowed) {
         if (gate.reason === "throttled") {
@@ -279,15 +482,19 @@ export function createAdminSurface(options: AdminSurfaceOptions): AdminSurface |
             { "retry-after": String(seconds) },
           );
         }
-        return errorResponse(401, "需要管理凭据", "这个管理界面需要 HTTP Basic 凭据。", {
-          "www-authenticate": 'Basic realm="relay admin", charset="UTF-8"',
-        });
+        // Existing Basic clients keep their native challenge. A browser that
+        // did not send Basic gets the real HTML login form instead.
+        if (input.headers.authorization !== undefined) {
+          return errorResponse(401, "需要管理凭据", "管理员账号或密码错误。", {
+            "www-authenticate": 'Basic realm="relay admin", charset="UTF-8"',
+          });
+        }
+        return htmlResponse(
+          401,
+          loginPage({ path, username: options.config.adminUsername, error: "请使用管理员账号和密码登录。" }),
+        );
       }
 
-      const segments = segmentsOf(input.pathname, path);
-      if (segments === null) return errorResponse(404, "没有这个页面", "这个管理界面没有这个地址。");
-
-      const method = input.method.toUpperCase();
       if (method === "GET" || method === "HEAD") {
         if (!isGetRoute(segments) && isPostRoute(segments)) {
           return errorResponse(405, "方法不被允许", "这个地址只接受 POST。", { allow: "POST" });
@@ -302,12 +509,12 @@ export function createAdminSurface(options: AdminSurfaceOptions): AdminSurface |
         }
         // CSRF: a browser sends Origin (or at least Referer) on a form POST, and
         // a same-site form carries this relay's own host. Absent both, the
-        // caller is not a browser form and the Basic credential is the gate.
-        if (isCrossOrigin(input.headers, options.config.publicOrigin)) {
+        // caller is not a browser form and the credential is the gate.
+        if (isCrossOrigin(input.headers, options.config.publicOrigin, options.config.dev)) {
           return errorResponse(403, "拒绝跨站请求", "这个请求来自另一个站点，已被拒绝。");
         }
         const form = await input.form();
-        return apply(segments, form);
+        return apply(segments, form, input.headers);
       }
       return errorResponse(405, "方法不被允许", "这个管理界面只接受 GET 和 POST。", { allow: "GET, POST" });
     },
@@ -331,37 +538,71 @@ function segmentsOf(pathname: string, adminPath: string): string[] | null {
 
 function isGetRoute(segments: readonly string[]): boolean {
   if (segments.length === 0) return true;
+  if (segments[0] === "login") return segments.length === 1;
   if (segments[0] === "audit") return segments.length === 1;
   if (segments[0] === "accounts") return segments.length === 1 || segments.length === 2;
   return false;
 }
 
 function isPostRoute(segments: readonly string[]): boolean {
+  if (segments.length === 1) {
+    return segments[0] === "accounts" || segments[0] === "backup" || segments[0] === "login" || segments[0] === "logout";
+  }
   if (segments[0] !== "accounts") return false;
   if (segments.length === 3) {
     return (
+      segments[2] === "delete" ||
       segments[2] === "disable" ||
       segments[2] === "enable" ||
       segments[2] === "issue-code" ||
+      segments[2] === "reset-trust" ||
       segments[2] === "revoke-sessions"
     );
   }
-  return segments.length === 5 && segments[2] === "devices" && segments[4] === "clear";
+  return (
+    segments.length === 5 &&
+    segments[2] === "devices" &&
+    (segments[4] === "block" || segments[4] === "clear")
+  );
 }
 
 /**
- * True when a `POST` says it came from another site. Only an origin the relay
- * can compare is accepted; `Origin: null` and an unparsable value are refused.
+ * True when a `POST` comes from another origin. Production accepts only the
+ * configured public origin. Development additionally accepts same-protocol,
+ * same-port aliases when both the configured and supplied hosts are loopback.
+ * A local development browser may send `Origin: null`; it is accepted only
+ * when the configured public host and request Host are both loopback.
  */
-function isCrossOrigin(headers: IncomingHttpHeaders, fallbackOrigin: string): boolean {
+function isCrossOrigin(headers: IncomingHttpHeaders, publicOrigin: string, allowLoopbackAliases: boolean): boolean {
   const source = firstHeader(headers.origin) ?? firstHeader(headers.referer);
   if (source === undefined) return false;
-  const host = firstHeader(headers.host) ?? new URL(fallbackOrigin).host;
   try {
-    return new URL(source).host !== host;
+    // The request Host is never an authority in production. The narrow local
+    // exception covers browser runtimes that use a null Origin for local pages.
+    const expectedUrl = new URL(publicOrigin);
+    if (source === "null") {
+      const host = firstHeader(headers.host);
+      if (!allowLoopbackAliases || host === undefined || !isLoopbackHost(expectedUrl.hostname)) return true;
+      const hostUrl = new URL(`${expectedUrl.protocol}//${host}`);
+      return !isLoopbackHost(hostUrl.hostname);
+    }
+    const sourceUrl = new URL(source);
+    if (sourceUrl.origin === expectedUrl.origin) return false;
+    return !(
+      allowLoopbackAliases &&
+      sourceUrl.protocol === expectedUrl.protocol &&
+      sourceUrl.port === expectedUrl.port &&
+      isLoopbackHost(sourceUrl.hostname) &&
+      isLoopbackHost(expectedUrl.hostname)
+    );
   } catch {
     return true;
   }
+}
+
+function isLoopbackHost(host: string): boolean {
+  const bare = (host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host).toLowerCase();
+  return bare === "localhost" || bare === "::1" || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(bare);
 }
 
 function firstHeader(value: string | string[] | undefined): string | undefined {

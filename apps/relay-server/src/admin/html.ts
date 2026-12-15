@@ -1,3 +1,5 @@
+import { ADMIN_STYLES } from "./styles.js";
+
 /**
  * The admin surface's HTML layer: escaping, the document shell, the response
  * shape and the few formatters the pages share. There is no framework, no build
@@ -62,8 +64,8 @@ export function htmlResponse(
 }
 
 /**
- * The `303` an action answers with. The browser follows it with `GET`, and the
- * flash message (and, for an issued code, the code itself) rides in its query.
+ * The `303` an action answers with. The browser follows it with `GET`; flash
+ * text and an opaque one-time handoff id ride in its query, never a code.
  */
 export function redirectResponse(location: string): AdminResponse {
   return { status: 303, body: "", headers: { ...SECURITY_HEADERS, location } };
@@ -79,34 +81,11 @@ export interface DocumentOptions {
   readonly active: NavSection;
   /** Already-escaped HTML. */
   readonly body: string;
+  /** Authenticated pages offer navigation and POST logout; login does not. */
+  readonly logout: boolean;
 }
 
-const STYLES = `
-:root { color-scheme: light dark; }
-body { margin: 0 auto; max-width: 72rem; padding: 1.5rem; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; line-height: 1.5; }
-header { border-bottom: 1px solid #8884; margin-bottom: 1.25rem; padding-bottom: .75rem; }
-nav { display: flex; gap: 1.25rem; }
-nav a { text-decoration: none; }
-nav a[aria-current="page"] { font-weight: 600; text-decoration: underline; }
-h1 { font-size: 1.4rem; margin: 0 0 1rem; }
-h2 { font-size: 1.1rem; margin: 1.75rem 0 .5rem; }
-table { border-collapse: collapse; width: 100%; }
-th, td { border-bottom: 1px solid #8884; padding: .35rem .6rem; text-align: left; vertical-align: top; }
-th { font-weight: 600; }
-form { display: inline-block; margin: 0 .25rem .25rem 0; }
-button, input[type="submit"] { font: inherit; padding: .15rem .55rem; cursor: pointer; }
-input[type="search"], input[type="text"] { font: inherit; padding: .2rem .4rem; }
-.flash { border-left: 3px solid #2a7; padding: .5rem .75rem; margin-bottom: 1rem; background: #2a72; }
-.flash.warn { border-left-color: #b30; background: #b302; }
-.code { display: inline-block; padding: .5rem .75rem; border: 1px dashed #888; font-family: ui-monospace, monospace; font-size: 1.1rem; letter-spacing: .05em; }
-.muted { opacity: .7; }
-.warn { color: #b30; }
-dl { display: grid; grid-template-columns: max-content auto; gap: .2rem 1.25rem; margin: 0; }
-dt { font-weight: 600; }
-.counts { display: flex; flex-wrap: wrap; gap: 1.5rem; }
-.counts div { min-width: 7rem; }
-.counts .value { font-size: 1.5rem; font-variant-numeric: tabular-nums; }
-`;
+export const BRAND_MARK = `<svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 3.25 19.25 6v5.35c0 4.15-2.67 7.57-7.25 9.4-4.58-1.83-7.25-5.25-7.25-9.4V6L12 3.25Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="m8.4 12.05 2.35 2.35 4.85-5.05" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 
 const NAV: readonly { readonly section: NavSection; readonly href: (path: string) => string; readonly label: string }[] = [
   { section: "overview", href: (path) => path, label: "概览" },
@@ -116,10 +95,19 @@ const NAV: readonly { readonly section: NavSection; readonly href: (path: string
 
 /** The one document shell every page uses. */
 export function document(options: DocumentOptions): string {
-  const nav = NAV.map((entry) => {
-    const current = entry.section === options.active ? ' aria-current="page"' : "";
-    return `<a href="${escapeHtml(entry.href(options.path))}"${current}>${escapeHtml(entry.label)}</a>`;
-  }).join("");
+  const authenticated = options.logout;
+  const brand = `<a class="brand" href="${escapeHtml(options.path)}" aria-label="pi-relay 管理控制台首页"><span class="brand-mark" aria-hidden="true">${BRAND_MARK}</span><span class="brand-copy"><strong>pi-relay</strong><small>管理控制台</small></span></a>`;
+  const nav = authenticated
+    ? `<nav class="main-nav" aria-label="管理导航">${NAV.map((entry) => {
+        const current = entry.section === options.active ? ' aria-current="page"' : "";
+        return `<a class="nav-link" href="${escapeHtml(entry.href(options.path))}"${current}>${escapeHtml(entry.label)}</a>`;
+      }).join("")}</nav>`
+    : "";
+  const logout = authenticated
+    ? `<div class="logout"><form method="post" action="${escapeHtml(`${options.path}/logout`)}"><button class="btn ghost small" type="submit">退出登录</button></form></div>`
+    : "";
+  const bodyClass = authenticated ? "" : ' class="login-body"';
+  const mainClass = authenticated ? "shell" : "login-shell";
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -127,11 +115,11 @@ export function document(options: DocumentOptions): string {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
 <title>pi-relay 管理 · ${escapeHtml(options.title)}</title>
-<style>${STYLES}</style>
+<style>${ADMIN_STYLES}</style>
 </head>
-<body>
-<header><nav>${nav}</nav></header>
-<main>
+<body${bodyClass}>
+<header class="topbar"><div class="topbar-inner">${brand}${nav}${logout}</div></header>
+<main class="${mainClass}">
 ${options.body}
 </main>
 </body>

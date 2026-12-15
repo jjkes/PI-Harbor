@@ -8,9 +8,10 @@ import { hashSetupCode } from "../http/routes-auth.js";
 /**
  * Every state change the admin surface performs, one function per POST action
  * (admin design: all state changes live here, pages only read). Each action
- * writes its own `audit_events` row inside the same transaction as the change,
- * so an operator action and its record cannot disagree. No action ever returns,
- * stores, logs or audits a password, a token, a code plaintext or key material.
+ * writes its own `audit_events` row inside the same transaction as the change.
+ * Passwords, tokens and key material are never returned or persisted here. A
+ * freshly issued code is returned to its caller once, but never stored,
+ * logged or audited in plaintext.
  */
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -54,9 +55,9 @@ export interface ActionResult {
   /** `false` when nothing changed, so the page shows the warning style. */
   readonly ok: boolean;
   /**
-   * A freshly issued code, in its display form. Returned once to the redirect;
-   * the database holds only `sha256(code)`, exactly as `POST /v1/auth/login`
-   * expects it (`hashSetupCode`), so the relay's own login path accepts it.
+   * A freshly issued code, in its display form. Returned to the caller for its
+   * one-time presentation; the database holds only `sha256(code)`, exactly as
+   * `POST /v1/auth/login` expects (`hashSetupCode`).
    */
   readonly code?: string;
 }
@@ -108,8 +109,8 @@ export function enableAccount(context: ActionContext, accountId: string): Action
 
 /**
  * Issue an `activate` or a `reset` code. The plaintext exists only in the
- * return value and in the redirect that shows it once; `setup_codes` receives
- * `hashSetupCode(code)` and the audit row records the event without the value.
+ * return value and the admin surface's one-shot in-memory handoff;
+ * `setup_codes` receives `hashSetupCode(code)` and the audit omits the value.
  */
 export function issueSetupCode(
   context: ActionContext,
