@@ -1,0 +1,69 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- §6.2: the relay connection lives in a remoteMessaging foreground service. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- §8: approving a tool call asks for the device credential or biometric. -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+
+    <!--
+      No component accepts an Intent from another app: there is no deep link
+      (§4.3), the launcher activity is the only exported entry, and pairing data
+      only ever comes from the in-app scanner.
+    -->
+    <application
+      android:name=".MainApplication"
+      android:label="@string/app_name"
+      android:icon="@mipmap/ic_launcher"
+      android:roundIcon="@mipmap/ic_launcher_round"
+      android:allowBackup="false"
+      android:fullBackupContent="false"
+      android:dataExtractionRules="@xml/data_extraction_rules"
+      android:networkSecurityConfig="@xml/network_security_config"
+      android:theme="@style/AppTheme"
+      android:supportsRtl="true">
+      <activity
+        android:name=".MainActivity"
+        android:label="@string/app_name"
+        android:configChanges="keyboard|keyboardHidden|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+        android:launchMode="singleTask"
+        android:windowSoftInputMode="adjustResize"
+        android:exported="true">
+        <intent-filter>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent-filter>
+      </activity>
+      <!--
+        §6.2: the relay connection and the background subscriptions live in this
+        `remoteMessaging` foreground service. Not exported: only this app starts
+        it, always with an explicit Intent (§8). `stopWithTask=false` keeps it
+        alive when the user swipes the task away; START_STICKY rebuilds it after
+        the system kills the process (T-MC-18 is the device test).
+      -->
+      <service
+        android:name=".notifications.RemoteMessagingService"
+        android:exported="false"
+        android:foregroundServiceType="remoteMessaging"
+        android:stopWithTask="false" />
+
+      <!--
+        §6.2: after boot, restart the service when A-12's “keep connected”
+        switch is on. BOOT_COMPLETED is a protected broadcast sent by the
+        system, so the receiver stays non-exported: no other app can reach it (§8).
+        Android 15's restriction on starting a remoteMessaging service from boot
+        is T-MC-18 (device verification).
+      -->
+      <receiver
+        android:name=".notifications.BootCompletedReceiver"
+        android:enabled="true"
+        android:exported="false">
+        <intent-filter>
+          <action android:name="android.intent.action.BOOT_COMPLETED" />
+        </intent-filter>
+      </receiver>
+    </application>
+</manifest>

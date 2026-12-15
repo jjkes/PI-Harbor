@@ -1,0 +1,93 @@
+apply plugin: "com.android.application"
+apply plugin: "org.jetbrains.kotlin.android"
+apply plugin: "com.facebook.react"
+
+/**
+ * This is the configuration block to customize your React Native Android app.
+ * By default you don't need to apply any configuration, just uncomment the lines you need.
+ */
+react {
+    /*
+     * React Native's defaults assume a flat `node_modules` next to the app, i.e.
+     * `../../node_modules/@react-native/codegen`. This is a pnpm workspace, so the
+     * codegen package is hoisted to the repository root; resolve it the same way
+     * `settings.gradle` resolves the React Native Gradle plugin.
+     */
+    def codegenCandidates = [
+        file("../../node_modules/@react-native/codegen"),
+        file("../../../../node_modules/@react-native/codegen"),
+    ]
+    def codegen = codegenCandidates.find { it.isDirectory() }
+    if (codegen == null) {
+        throw new GradleException(
+            "cannot find @react-native/codegen; run `pnpm install` at the repository root first",
+        )
+    }
+    codegenDir = codegen
+
+    /* Autolinking */
+    autolinkLibrariesWithApp()
+}
+
+/**
+ * Set this to true to Run Proguard on Release builds to minify the Java bytecode.
+ */
+def enableProguardInReleaseBuilds = false
+
+/**
+ * The preferred build flavor of JavaScriptCore (JSC)
+ *
+ * Only used when `hermesEnabled=false`; Hermes is on for both variants here.
+ */
+def jscFlavor = 'io.github.react-native-community:jsc-android:2026004.+'
+
+android {
+    ndkVersion rootProject.ext.ndkVersion
+    buildToolsVersion rootProject.ext.buildToolsVersion
+    compileSdk rootProject.ext.compileSdkVersion
+
+    namespace "top.jjkets.piharbor.mobile"
+
+    defaultConfig {
+        applicationId "top.jjkets.piharbor.mobile"
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode 1
+        versionName "0.3.3"
+    }
+
+    signingConfigs {
+        debug {
+            storeFile file('debug.keystore')
+            storePassword 'android'
+            keyAlias 'androiddebugkey'
+            keyPassword 'android'
+        }
+    }
+
+    buildTypes {
+        debug {
+            signingConfig signingConfigs.debug
+        }
+        release {
+            /*
+             * No signing config: a release package is signed by the packager's own
+             * key (§6 of the android design; packaging is MC-15). Keeping the debug
+             * key here would ship a build anyone can re-sign.
+             */
+            minifyEnabled enableProguardInReleaseBuilds
+            proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
+        }
+    }
+}
+
+dependencies {
+    // The version of react-native is set by the React Native Gradle Plugin
+    implementation("com.facebook.react:react-android")
+
+    if (hermesEnabled.toBoolean()) {
+        implementation("com.facebook.react:hermes-android")
+    } else {
+        implementation jscFlavor
+    }
+}

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Debug policy (§1.2, §1.3): a development build may reach the relay and Metro in
+  the clear, and nowhere else.
+  * `localhost` / `127.0.0.1` — the host's loopback, reached from a phone or an
+    emulator through `adb reverse tcp:8081` and `tcp:18787`.
+  * `10.0.2.2` — the emulator's alias for the host loopback. React Native's own
+    packager check targets it, so a debug build on an emulator needs it to find
+    Metro; it is meaningless off an emulator.
+  The release policy in `src/main/res/xml/` allows no cleartext at all.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">localhost</domain>
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">10.0.2.2</domain>
+    </domain-config>
+</network-security-config>

@@ -1,0 +1,34 @@
+/*
+ * pnpm does not put `@react-native/gradle-plugin` under `apps/mobile/node_modules`
+ * unless it is a direct dependency of this package; with the workspace's
+ * `shamefullyHoist` it lands in the repository-root `node_modules`. Resolve it
+ * instead of hardcoding a depth, and fail with a readable message when the
+ * workspace install is missing.
+ *
+ * Gradle requires `pluginManagement` to be the first statement, so the lookup
+ * happens inside the block and the result is kept on `gradle.ext` for the
+ * `includeBuild` at the bottom.
+ */
+pluginManagement {
+    def candidates = [
+        new File(settingsDir, "../node_modules/@react-native/gradle-plugin"),
+        new File(settingsDir, "../../../node_modules/@react-native/gradle-plugin"),
+        new File(settingsDir, "../../node_modules/@react-native/gradle-plugin"),
+    ]
+    def found = candidates.find { it.isDirectory() }
+    if (found == null) {
+        throw new GradleException(
+            "cannot find @react-native/gradle-plugin; run `pnpm install` at the repository root first",
+        )
+    }
+    gradle.ext.reactNativeGradlePlugin = found.canonicalPath
+    includeBuild(found.canonicalPath)
+}
+
+plugins { id("com.facebook.react.settings") }
+
+extensions.configure(com.facebook.react.ReactSettingsExtension) { ex -> ex.autolinkLibrariesFromCommand() }
+
+rootProject.name = 'PiHarborMobile'
+include ':app'
+includeBuild(gradle.ext.reactNativeGradlePlugin as String)

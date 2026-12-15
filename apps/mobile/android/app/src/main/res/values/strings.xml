@@ -1,0 +1,14 @@
+<resources>
+    <string name="app_name">Pi Harbor</string>
+    <!--
+      Android-side fallback strings only (android app design §6.5, §7.2): normal
+      notification copy is resolved by the JS layer from @pi-harbor/i18n. The
+      boot-restart notification is posted before Metro/Hermes can run, so it
+      uses these channel names and generic copy instead.
+    -->
+    <string name="notification_channel_reply">Needs reply</string>
+    <string name="notification_channel_done">Task finished</string>
+    <string name="notification_channel_service">Background connection</string>
+    <string name="notification_pause_background">Pause background connection</string>
+    <string name="notification_reconnecting">Reconnecting…</string>
+</resources>
