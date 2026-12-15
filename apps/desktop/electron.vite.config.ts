@@ -4,6 +4,7 @@ import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import type { Plugin } from "vite";
 import { readPiKernelVersion } from "../../scripts/pi-kernel-version.mjs";
+import { resolveRelayConfig } from "../../scripts/relay-config.mjs";
 
 // Dev needs 'unsafe-eval' for vite HMR tooling; production must not ship it.
 function tightenCsp(): Plugin {
@@ -43,7 +44,7 @@ function dropLegacyFontFallbacks(): Plugin {
   };
 }
 
-export default defineConfig({
+export default defineConfig(({ command }) => ({
   main: {
     // `ws` loads its optional native accelerators (bufferutil, utf-8-validate)
     // inside `require` + try/catch and falls back to its own JavaScript
@@ -62,6 +63,11 @@ export default defineConfig({
       // reports the kernel version the running build actually contains instead
       // of a constant that can drift from `package.json`.
       __PI_KERNEL_VERSION__: JSON.stringify(readPiKernelVersion(__dirname)),
+      // Only `electron-vite dev` may accept a loopback HTTP origin. A build
+      // stays strict even when invoked with `--mode development`.
+      __PI_RELAY_CONFIG__: JSON.stringify(
+        resolveRelayConfig({ root: resolve(__dirname, "../.."), dev: command === "serve" }),
+      ),
     },
     build: {
       rollupOptions: {
@@ -160,4 +166,4 @@ export default defineConfig({
       ],
     },
   },
-});
+}));

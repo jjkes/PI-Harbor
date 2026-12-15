@@ -100,7 +100,8 @@ function readConfigFile(root) {
  */
 export function resolveRelayConfig({ root = process.cwd(), env = process.env, dev = false } = {}) {
   const file = readConfigFile(root);
-  const rawOrigin = env.PI_RELAY_ORIGIN !== undefined ? env.PI_RELAY_ORIGIN : file.relayOrigin;
+  // An explicit empty override disables the relay even in development.
+  const rawOrigin = env.PI_RELAY_ORIGIN ?? file.relayOrigin ?? (dev ? "http://127.0.0.1:18787" : null);
   const rawDisplayName = env.PI_RELAY_DISPLAY_NAME !== undefined ? env.PI_RELAY_DISPLAY_NAME : file.displayName;
   return Object.freeze({
     relayOrigin: validateRelayOrigin(rawOrigin, { dev }),

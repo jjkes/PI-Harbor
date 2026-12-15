@@ -74,6 +74,19 @@ test("reads the file and lets build-time environment variables override it", () 
   );
 });
 
+test("development defaults never override a configured relay or an explicit opt-out", () => {
+  const root = withConfig({ relayOrigin: "https://file.example.com" });
+  const devConfig = (env) => resolveRelayConfig({ root, dev: true, env }).relayOrigin;
+  assert.equal(devConfig({}), "https://file.example.com");
+  assert.equal(devConfig({ PI_RELAY_ORIGIN: "https://env.example.com" }), "https://env.example.com");
+  assert.equal(devConfig({ PI_RELAY_ORIGIN: "" }), null);
+});
+
+test("a local HTTP relay in the config file is rejected outside development", () => {
+  const root = withConfig({ relayOrigin: "http://127.0.0.1:18787" });
+  assert.throws(() => resolveRelayConfig({ root, env: {} }), /must use https/);
+});
+
 test("renders a generated TypeScript module", () => {
   const source = renderRelayConfigModule({ relayOrigin: null, displayName: "Home" });
   assert.match(source, /export const RELAY_CONFIG =/);
