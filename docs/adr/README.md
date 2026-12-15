@@ -20,8 +20,12 @@ Each ADR includes:
 
 | ID | Title | Status |
 |---|---|---|
-| computer-use-native-desktop-control | [Native desktop control as a host capability](0352-computer-use-native-desktop-control.md) | Accepted for implementation |
-| builtin-agent-browser-control | [The agent browser is a builtin capability](0353-builtin-agent-browser-control.md) | Accepted for implementation |
+| 0352 | [Native desktop control as a host capability](0352-computer-use-native-desktop-control.md) | Accepted for implementation |
+| 0353 | [The agent browser is a builtin capability](0353-builtin-agent-browser-control.md) | Accepted for implementation |
+| 0354 | [Local consent for account-relay control](0354-account-relay-control-consent.md) | Accepted for implementation (amends ADR 0205) |
+| 0355 | [Bind relay admissions to a Host and claim queued input before delivery](0355-scoped-queue-delivery-claims.md) | Accepted for implementation (amends ADR 0213 / 0265) |
+| 0356 | [Negotiate relay turn controls and keep queue review local](0356-relay-turn-controls-and-local-queue-review.md) | Accepted for implementation (amends ADR 0354 / 0355) |
+| 0357 | [Require separate consent for account-relay decisions](0357-account-relay-decisions.md) | Accepted for implementation (amends ADR 0356) |
 | plugin-projects-list | [Read-only durable project enumeration for plugins](plugin-projects-list.md) | Accepted |
 | append-only-review-state | [Append-only review state](append-only-review-state.md) | Implemented candidate |
 | lossless-tool-image-storage | [Lossless tool-image storage and bounded history mutations](lossless-tool-image-storage.md) | Implemented candidate |

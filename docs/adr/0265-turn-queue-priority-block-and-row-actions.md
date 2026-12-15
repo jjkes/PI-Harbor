@@ -40,11 +40,12 @@ queue at all even though the Host already orders it by a durable `position`.
    cancellation returns `CONFLICT`; consuming an input in another turn must
    not be mistaken for an earlier successful cancellation. Refused steering
    retains the queued input for the next turn. There is no un-promote path.
-   Acceptance is recorded before durable cleanup; failed cleanup
-   emits an error and remains retryable without re-execution in the live Host.
-   The queue retains its record when persistence fails. Acceptance is an in-memory
-   guard, not a durable receipt: restart after failed cleanup retains the existing
-   replay risk and does not provide exactly-once delivery.
+   [ADR 0355](0355-scoped-queue-delivery-claims.md) replaces the in-memory
+   reservation for persisted queues. Claim the head before steering. Release
+   it in place on explicit refusal and complete it on acceptance. An unknown
+   outcome or failed settlement leaves a durable claim that blocks replay,
+   cancellation and moves past that input, including after restart. This does
+   not guarantee exactly-once delivery.
 4. **A reorder operation for the plain queue.** `session.queueReorder` swaps one
    entry's `position` with its adjacent non-prioritized neighbour in the
    requested direction, and reports `moved: false` for a missing entry, a
