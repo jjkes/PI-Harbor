@@ -10,9 +10,11 @@
  * recovery key because nothing here reads one.
  */
 import {
+  type AccountAlert,
   type AccountDeviceView,
   type AccountDisabledReason,
   type AccountPairingView,
+  type AccountPendingDeviceView,
   type AccountRecoveryView,
   type AccountSharingView,
   type AccountState,
@@ -45,6 +47,8 @@ export interface SnapshotDevice {
     readonly label: string;
     readonly platform: string;
     readonly createdAt: string;
+    /** Set on a Host device; `null` on a device that is not a Host (§3.3). */
+    readonly hostId?: string | null;
   };
   readonly vaultAccess: boolean;
   readonly via: "genesis" | "pairing" | "recovery";
@@ -63,6 +67,21 @@ export interface SnapshotTrust {
   };
 }
 
+/** One relay-reported pending row; unsigned, display only (§2.4). */
+export interface SnapshotPendingDevice {
+  readonly deviceId: string;
+  readonly label: string;
+  readonly platform: string;
+  readonly createdAt: string;
+  readonly lastSeenAt: string | null;
+}
+
+/** One pending withdrawal as persisted by the relay client (§3.12). */
+export interface SnapshotWithdrawal {
+  readonly targetDeviceId: string;
+  readonly createdAt: string;
+}
+
 /** The parts of `AccountSnapshot` this mapping reads (detailed design §3.13). */
 export interface AccountSnapshotLike {
   readonly state: ServiceAccountState;
@@ -73,6 +92,14 @@ export interface AccountSnapshotLike {
   readonly platform: string | null;
   readonly secretProtection: "os" | "fallback";
   readonly trust: SnapshotTrust | null;
+  readonly authorizedControllerIds?: readonly string[];
+  readonly sharingEnabled?: boolean;
+  readonly relayHostReady?: boolean;
+  readonly devicePresence?: ReadonlyMap<string, { readonly online: boolean; readonly sharing: boolean }>;
+  /** Relay-reported rows still waiting to join (§2.4); absent on older producers. */
+  readonly pendingDevices?: readonly SnapshotPendingDevice[];
+  /** Withdrawals still waiting for their matching `bye.ack` (§3.12). */
+  readonly withdrawals?: readonly SnapshotWithdrawal[];
 }
 
 /** What the build fixed about the relay (multi-platform design §1.4). */
@@ -91,20 +118,27 @@ export interface PairingSnapshotLike {
   readonly state: "created" | "joined" | "confirming" | "waitingAccept" | "accepted" | "cancelled" | "expired";
   readonly expiresAt: string;
   readonly join?: {
-    readonly descriptor: { readonly label: string; readonly platform: string };
+    readonly descriptor: {
+      readonly label: string;
+      readonly platform: string;
+      readonly wrapPub?: string | null;
+    };
     readonly fingerprint: string;
   };
 }
+
+export type SharingPolicy = Pick<AccountSharingView, "ceiling" | "localApprovalOnly">;
+export const DEFAULT_SHARING_POLICY: SharingPolicy = Object.freeze({ ceiling: "ask", localApprovalOnly: true });
 
 export interface AccountStateInput {
   /** Null before the service has loaded anything; renders as signed out. */
   readonly snapshot: AccountSnapshotLike | null;
   readonly relay: RelayFacts;
-  /**
-   * `null` while nothing has probed the relay: the client has no presence or
-   * liveness channel yet, so reachability stays unknown rather than assumed.
-   */
+  /** The current link observation; null before a handshake or after sign-out. */
   readonly reachable: boolean | null;
+  /** A reachable relay alone cannot serve requests without a local Agent Host. */
+  readonly bridgeAvailable?: boolean;
+  readonly sharingPolicy?: SharingPolicy | undefined;
   /** The protector the controller chose; overridden by a loaded snapshot. */
   readonly secretProtection: "os" | "fallback";
   /**
@@ -123,6 +157,35 @@ export interface AccountStateInput {
    * `pairingCreate` answers that once and it is never stored here (§3.8).
    */
   readonly pairing?: PairingSnapshotLike | null;
+  /**
+   * The last `configSync.getState` answer Main read (detailed design §6.8,
+   * §7.2). Absent or null means the sync state is unknown; the vault-sync view
+   * then falls back to the off state instead of guessing.
+   */
+  readonly vaultSync?: VaultSyncStateLike | null;
+  /** Notice ids the user already dismissed on this device (`dismissAlert`). */
+  readonly dismissedAlerts?: ReadonlySet<string>;
+}
+
+/**
+ * The parts of `configSync.getState` the vault-sync view reads (detailed design
+ * §6.8). Structural, so the mapping stays pure and testable without host-core.
+ */
+export interface VaultSyncStateLike {
+  readonly paused?: boolean;
+  readonly lastSuccessAt?: string;
+  readonly pendingApprovals?: readonly { readonly reason?: string }[];
+  readonly backend?: "s3" | "account" | null;
+  readonly account?: VaultSyncAccountLike | null;
+}
+
+/** The account half of the sync state; optional fields only appear when host-core set them. */
+export interface VaultSyncAccountLike {
+  readonly vaultId?: string;
+  readonly authRequired?: boolean;
+  readonly rotation?: unknown;
+  readonly rollback?: unknown;
+  readonly fork?: unknown;
 }
 
 const TRUST_BY_STATE: Readonly<Record<ServiceAccountState, AccountTrust>> = {
@@ -135,22 +198,19 @@ const TRUST_BY_STATE: Readonly<Record<ServiceAccountState, AccountTrust>> = {
   removed: "removed",
 };
 
-/**
- * Sharing is not implemented by the account client yet, so the view is the
- * least permissive one: off, ask, local approval only. Main never persists a
- * policy it cannot enforce.
- */
+/** Advertising this Host does not establish a RACP channel or change its policy. */
 const SHARING_OFF: AccountSharingView = {
   enabled: false,
   status: "off",
-  ceiling: "ask",
-  localApprovalOnly: true,
+  ...DEFAULT_SHARING_POLICY,
   availableHosts: 0,
+  // The Agent Host does not report per-origin inbound queue counts to Main yet
+  // (§4.10, §7.2), so the confirmation copy stays at 0 instead of counting
+  // turns across processes.
   inboundQueued: 0,
   inboundRunning: 0,
 };
-
-/** Account vault sync (detailed design §6) is not implemented either. */
+/** The vault-sync view when the sync state is unknown: off, with nothing claimed. */
 const VAULT_SYNC_OFF: AccountVaultSyncView = {
   enabled: false,
   backend: null,
@@ -167,6 +227,8 @@ export function toAccountState(input: AccountStateInput): AccountState {
   const state = snapshot?.state ?? "signedOut";
   const selfDeviceId = snapshot?.deviceId ?? null;
   const disabledReason = toDisabledReason(state, snapshot?.disabledReason ?? null);
+  const hostOnline = relay.relayOrigin !== null && input.reachable === true &&
+    snapshot?.relayHostReady === true && input.bridgeAvailable === true;
   const self =
     snapshot === null || selfDeviceId === null
       ? undefined
@@ -183,23 +245,37 @@ export function toAccountState(input: AccountStateInput): AccountState {
       displayName: relay.displayName,
       reachable: input.reachable,
     },
-    email: snapshot?.email ?? null,
+    // The relay client remembers the last email across sign-out. It is not an active login.
+    email: state === "signedOut" ? null : snapshot?.email ?? null,
     trust: TRUST_BY_STATE[state],
     ...(disabledReason === undefined ? {} : { disabledReason }),
     ...(self === undefined ? {} : { self }),
     secretProtection: snapshot?.secretProtection ?? input.secretProtection,
-    devices: toDevices(snapshot?.trust ?? null, selfDeviceId, input.devicePaths),
-    // Pending devices, removals and withdrawals need relay views this client does
-    // not read yet; sharing and vault sync are not implemented either (§3.12, §6).
-    // Each reports empty instead of faking progress, and the IPC actions reject.
-    pendingDevices: [],
-    pairing: toPairingView(input.pairing),
-    sharing: SHARING_OFF,
+    devices: toDevices(snapshot?.trust ?? null, selfDeviceId, input.devicePaths, snapshot?.devicePresence),
+    pendingDevices: toPendingDevices(state, snapshot?.pendingDevices),
+    ...(state === "trusted" && snapshot?.authorizedControllerIds !== undefined
+      ? { authorizedControllerIds: [...snapshot.authorizedControllerIds] }
+      : {}),
+    pairing: toPairingView(
+      input.pairing,
+      selfDeviceId !== null && snapshot?.trust?.devices.get(selfDeviceId)?.vaultAccess === true,
+    ),
+    sharing: {
+      ...SHARING_OFF,
+      ...(state === "trusted" ? input.sharingPolicy : undefined),
+      ...(state === "trusted" && snapshot?.sharingEnabled === true
+        ? { enabled: true, status: hostOnline ? "online" as const : "offline" as const }
+        : undefined),
+      ...(state === "trusted" ? { availableHosts: availableHosts(snapshot, selfDeviceId) } : undefined),
+    },
+    // Removal receipts need `removalStatus` (§3.7), which the ledger client does
+    // not compute yet; reporting acks that were never verified would be worse
+    // than an empty list.
     removals: [],
-    undeliveredWithdrawals: [],
+    undeliveredWithdrawals: toUndeliveredWithdrawals(snapshot?.trust ?? null, snapshot?.withdrawals),
     recovery: toRecovery(snapshot?.trust ?? null, state),
-    vaultSync: VAULT_SYNC_OFF,
-    alerts: [],
+    vaultSync: toVaultSync(input.vaultSync ?? null),
+    alerts: toVisibleAlerts(state, snapshot?.trust ?? null, selfDeviceId, input.dismissedAlerts),
   };
 }
 
@@ -208,14 +284,14 @@ export function toDevices(
   trust: SnapshotTrust | null,
   selfDeviceId: string | null,
   paths?: ReadonlyMap<string, ConnectionPath>,
+  presence?: AccountSnapshotLike["devicePresence"],
 ): AccountDeviceView[] {
   if (trust === null) return [];
   const devices: AccountDeviceView[] = [];
   for (const [deviceId, device] of trust.devices) {
-    // Presence (detailed design §2.8) is not implemented, and sharing is off;
-    // both flags report the conservative value.
-    const online = false;
-    const path = devicePath(deviceId, online, paths);
+    const hint = presence?.get(deviceId);
+    const online = hint?.online === true;
+    const path = deviceId === selfDeviceId ? undefined : devicePath(deviceId, online, paths);
     devices.push({
       deviceId,
       fingerprint: deviceFingerprint(deviceId),
@@ -225,7 +301,7 @@ export function toDevices(
       via: device.via,
       isSelf: deviceId === selfDeviceId,
       online,
-      sharing: false,
+      sharing: online && hint?.sharing === true,
       // A path is only reported for a device this host can reach: an offline
       // row keeps no route, however the last connection went.
       ...(path === undefined ? {} : { path }),
@@ -279,7 +355,10 @@ function toDisabledReason(
  * `self.fingerprint` — and an accepted mailbox is gone, because the device is on
  * the chain by then.
  */
-function toPairingView(pairing: PairingSnapshotLike | null | undefined): AccountPairingView {
+function toPairingView(
+  pairing: PairingSnapshotLike | null | undefined,
+  selfHasVaultAccess: boolean,
+): AccountPairingView {
   if (pairing === null || pairing === undefined || pairing.role !== "creator") return {};
   if (pairing.state === "accepted") return {};
   const view: AccountPairingView = {
@@ -301,6 +380,7 @@ function toPairingView(pairing: PairingSnapshotLike | null | undefined): Account
       label: pairing.join.descriptor.label,
       platform: pairing.join.descriptor.platform,
       fingerprint: pairing.join.fingerprint,
+      canGrantVault: selfHasVaultAccess && Boolean(pairing.join.descriptor.wrapPub?.trim()),
     };
   }
   return view;
@@ -332,4 +412,161 @@ function toRecovery(trust: SnapshotTrust | null, state: AccountTrust): AccountRe
     return reviewNeedsKey ? { state: "active", reviewNeedsKey } : { state: "active" };
   }
   return reviewNeedsKey ? { state: "unset", reviewNeedsKey } : { state: "unset" };
+}
+
+/**
+ * Pending device rows (P-08, §2.4). The relay reports them and they are not on
+ * the chain, so each row carries only what the user can recognise: the
+ * fingerprint, the label the device gave itself, and the time the relay last
+ * saw it sign in.
+ */
+function toPendingDevices(
+  state: ServiceAccountState,
+  rows: readonly SnapshotPendingDevice[] | undefined,
+): AccountPendingDeviceView[] {
+  if (state !== "trusted" || rows === undefined || rows.length === 0) return [];
+  return rows
+    .map((row) => ({
+      deviceId: row.deviceId,
+      fingerprint: deviceFingerprint(row.deviceId),
+      label: row.label,
+      platform: row.platform,
+      seenAt: row.lastSeenAt ?? row.createdAt,
+    }))
+    .sort((left, right) => left.deviceId.localeCompare(right.deviceId));
+}
+
+/**
+ * Withdrawals the target Host has not acknowledged yet (§3.12, P-18, P-20).
+ * The label comes from the chain while the device is still on it; an unknown
+ * target is named by its fingerprint so no row shows an opaque id.
+ */
+function toUndeliveredWithdrawals(
+  trust: SnapshotTrust | null,
+  withdrawals: readonly SnapshotWithdrawal[] | undefined,
+): AccountState["undeliveredWithdrawals"] {
+  if (withdrawals === undefined || withdrawals.length === 0) return [];
+  return withdrawals
+    .map((item) => ({
+      hostDeviceId: item.targetDeviceId,
+      label: trust?.devices.get(item.targetDeviceId)?.descriptor.label ??
+        deviceFingerprint(item.targetDeviceId),
+      since: item.createdAt,
+    }))
+    .sort((left, right) =>
+      left.since.localeCompare(right.since) || left.hostDeviceId.localeCompare(right.hostDeviceId));
+}
+
+/**
+ * Hosts on the chain that the link reports as online and sharing right now
+ * (P-07). Presence is a hint, never a route: an unreachable or offline Host is
+ * not counted.
+ */
+function availableHosts(snapshot: AccountSnapshotLike | null, selfDeviceId: string | null): number {
+  const trust = snapshot?.trust;
+  const presence = snapshot?.devicePresence;
+  if (trust === undefined || trust === null || presence === undefined) return 0;
+  let count = 0;
+  for (const [deviceId, device] of trust.devices) {
+    if (deviceId === selfDeviceId) continue;
+    if (device.descriptor.hostId === null || device.descriptor.hostId === undefined) continue;
+    const hint = presence.get(deviceId);
+    if (hint?.online === true && hint.sharing === true) count += 1;
+  }
+  return count;
+}
+
+/**
+ * Vault sync as `configSync.getState` reports it (P-12, §6.8, §7.2).
+ *
+ * Nothing is derived beyond what host-core said: an unknown state keeps the
+ * off view, `conflicts` counts pending approvals that carry reason
+ * `conflict`, and rollback, fork and rotationPending are the presence of the
+ * account backend's own records. `enabled` is true only while the account
+ * backend holds a vault and is not paused — pausing is how `setVaultSync
+ * { enabled: false }` turns it off (§6.11).
+ */
+function toVaultSync(state: VaultSyncStateLike | null): AccountVaultSyncView {
+  if (state === null) return { ...VAULT_SYNC_OFF };
+  const account = state.account ?? null;
+  const vaultId = typeof account?.vaultId === "string" ? account.vaultId : "";
+  const backend = state.backend === "s3" || state.backend === "account" ? state.backend : null;
+  const enabled = vaultId.length > 0 && state.paused !== true && backend !== "s3";
+  const lastSyncedAt =
+    typeof state.lastSuccessAt === "string" && state.lastSuccessAt.length > 0
+      ? state.lastSuccessAt
+      : undefined;
+  const approvals = Array.isArray(state.pendingApprovals) ? state.pendingApprovals : [];
+  const conflicts = approvals.filter((approval) => approval.reason === "conflict").length;
+  return {
+    enabled,
+    backend,
+    ...(lastSyncedAt === undefined ? {} : { lastSyncedAt }),
+    conflicts,
+    rollback: account?.rollback !== undefined && account.rollback !== null,
+    fork: account?.fork !== undefined && account.fork !== null,
+    rotationPending: account?.rotation !== undefined && account.rotation !== null,
+    authRequired: account?.authRequired === true,
+  };
+}
+
+/** The notices not yet dismissed on this device (`dismissAlert`, §7.2). */
+function toVisibleAlerts(
+  state: ServiceAccountState,
+  trust: SnapshotTrust | null,
+  selfDeviceId: string | null,
+  dismissed: ReadonlySet<string> | undefined,
+): AccountAlert[] {
+  const alerts = toAlerts(state, trust, selfDeviceId);
+  if (dismissed === undefined || dismissed.size === 0) return alerts;
+  return alerts.filter((alert) => !dismissed.has(alert.id));
+}
+
+/**
+ * Security notices derivable from the state Main actually holds (P-19, §7.4).
+ *
+ * Only two kinds have an honest source today:
+ * - `recovery_join`: another device on the chain joined with the recovery key
+ *   (§3.9), and this device itself while its review is still owed.
+ * - `recovery_pending`: a replacement key waiting out its 72-hour window.
+ *
+ * `device_removed` needs the removal receipts of §3.7 and `ledger_stale` needs
+ * the per-route staleness check (`compareHead`); neither observation exists in
+ * the snapshot, so neither alert is invented here.
+ *
+ * The join time is the device descriptor's own `createdAt`: a signed device
+ * row carries no relay timestamp, and the snapshot does not expose the ledger
+ * records' `relayAppendedAt`.
+ */
+function toAlerts(
+  state: ServiceAccountState,
+  trust: SnapshotTrust | null,
+  selfDeviceId: string | null,
+): AccountAlert[] {
+  if (trust === null || (state !== "trusted" && state !== "recoveryReview")) return [];
+  const alerts: AccountAlert[] = [];
+  for (const [deviceId, device] of trust.devices) {
+    if (device.via !== "recovery") continue;
+    // This device's own recovery join is the review gate until it completes;
+    // once trusted, its own row stops nagging it.
+    if (deviceId === selfDeviceId && state !== "recoveryReview") continue;
+    alerts.push({
+      id: `recovery_join:${deviceId}`,
+      at: device.descriptor.createdAt,
+      kind: "recovery_join",
+      deviceLabel: device.descriptor.label,
+    });
+  }
+  const pending = trust.recovery.pending;
+  if (pending !== undefined) {
+    const signer = pending.signer;
+    const label = signer === undefined ? undefined : (trust.devices.get(signer)?.descriptor.label ?? signer);
+    alerts.push({
+      id: "recovery_pending",
+      at: new Date(Date.parse(pending.relayAppendedAt) + RECOVERY_PENDING_MS).toISOString(),
+      kind: "recovery_pending",
+      ...(label === undefined ? {} : { deviceLabel: label }),
+    });
+  }
+  return alerts.sort((left, right) => right.at.localeCompare(left.at) || left.id.localeCompare(right.id));
 }

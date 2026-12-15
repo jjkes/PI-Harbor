@@ -88,6 +88,28 @@ function harness(options: { mainWindow?: boolean; fail?: Failure } = {}) {
     signOut: async () => accountState,
     changePassword: async () => accountState,
     setDeviceLabel: async () => accountState,
+    setSharingPolicy: async (patch) => {
+      calls.push(JSON.stringify(patch));
+      return { ...accountState, trust: "trusted", sharing: { ...accountState.sharing, ...patch } };
+    },
+    setSharing: async (enabled) => {
+      calls.push(`setSharing:${String(enabled)}`);
+      return {
+        ...accountState,
+        trust: "trusted",
+        sharing: { ...accountState.sharing, enabled, status: enabled ? "offline" : "off" },
+      };
+    },
+    createControlCode: async () => {
+      calls.push("createControlCode");
+      return { code: "012345", expiresAt: "2026-12-01T08:05:00.000Z" };
+    },
+    authorizeControlCode: async ({ code }) => {
+      calls.push(`authorizeControlCode:${code}`);
+      if (failure !== null) return failure();
+      accountState.authorizedControllerIds = ["controller"];
+      return accountState;
+    },
     recoveryCreate: () => {
       calls.push("recoveryCreate");
       return { recoveryKey: "0P1Q-2R3S-4T5V-6W7X-8Y9Z-0A1B-2C3D-4E5F-6G7H" };
@@ -131,6 +153,18 @@ function harness(options: { mainWindow?: boolean; fail?: Failure } = {}) {
       calls.push(`clearPendingDevice:${deviceId}`);
       return accountState;
     },
+    setVaultSync: async (enabled: boolean) => {
+      calls.push(`setVaultSync:${String(enabled)}`);
+      return { ...accountState, vaultSync: { ...accountState.vaultSync, enabled } };
+    },
+    resolveVaultRollback: async (choice: "remote" | "local") => {
+      calls.push(`resolveVaultRollback:${choice}`);
+      return { ...accountState, vaultSync: { ...accountState.vaultSync, rollback: false } };
+    },
+    dismissAlert: async (alertId: string) => {
+      calls.push(`dismissAlert:${alertId}`);
+      return accountState;
+    },
     dispose: async () => undefined,
   };
 
@@ -154,6 +188,40 @@ function errorCodeOf(error: unknown): string | null {
 }
 
 describe("registerAccountIpc", () => {
+  it("returns a control code once, preserves leading zeroes and answers with redacted state", async () => {
+    const { invoke, calls } = harness();
+    assert.deepEqual(await invoke(IPC.invoke.accountCreateControlCode), {
+      code: "012345", expiresAt: "2026-12-01T08:05:00.000Z",
+    });
+    const result = await invoke(IPC.invoke.accountAuthorizeControlCode, { code: "012345" });
+    assert.deepEqual(result, { ...state(), authorizedControllerIds: ["controller"] });
+    assert.deepEqual(calls, ["createControlCode", "authorizeControlCode:012345"]);
+    assert.ok(!JSON.stringify(await invoke(IPC.invoke.accountGetState)).includes("012345"));
+  });
+
+  it("requires the main window and exactly six ASCII digits", async () => {
+    const foreign = harness({ mainWindow: false });
+    for (const channel of [IPC.invoke.accountCreateControlCode, IPC.invoke.accountAuthorizeControlCode]) {
+      await assert.rejects(foreign.invoke(channel, {}), { errorCode: "PERMISSION_DENIED" });
+    }
+    const { invoke, calls } = harness();
+    const bad = [123456, "01234", "0123456", "０１２３４５", "01234x", "012345\n", " 012345"];
+    for (const payload of [...bad.map((code) => ({ code })), { code: "012345", extra: true }]) {
+      await assert.rejects(invoke(IPC.invoke.accountAuthorizeControlCode, payload), { errorCode: "INVALID_PARAMS" });
+    }
+    assert.deepEqual([...foreign.calls, ...calls], []);
+  });
+
+  it("does not echo a code in service errors", async () => {
+    for (const error of [new Error("012345"), new RelayError({ code: "RELAY_AUTH_REQUIRED", message: "012345" })]) {
+      const { invoke } = harness({ fail: () => Promise.reject(error) });
+      await assert.rejects(invoke(IPC.invoke.accountAuthorizeControlCode, { code: "012345" }), {
+        errorCode: error instanceof RelayError ? "RELAY_AUTH_REQUIRED" : "INTERNAL",
+        message: "account control request failed",
+      });
+    }
+  });
+
   it("registers exactly one handler per account channel", () => {
     const { invoke } = harness();
     const expected = [
@@ -163,6 +231,8 @@ describe("registerAccountIpc", () => {
       IPC.invoke.accountSignOut,
       IPC.invoke.accountChangePassword,
       IPC.invoke.accountSetDeviceLabel,
+      IPC.invoke.accountCreateControlCode,
+      IPC.invoke.accountAuthorizeControlCode,
       IPC.invoke.accountPairingCreate,
       IPC.invoke.accountPairingJoin,
       IPC.invoke.accountPairingAccept,
@@ -175,8 +245,11 @@ describe("registerAccountIpc", () => {
       IPC.invoke.accountClearPendingDevice,
       IPC.invoke.accountSetSharing,
       IPC.invoke.accountSetSharingPolicy,
+      IPC.invoke.accountSetVaultSync,
+      IPC.invoke.accountResolveVaultRollback,
+      IPC.invoke.accountDismissAlert,
     ];
-    assert.equal(ACCOUNT_CHANNELS.length, 18, "the protocol defines 18 account invokes");
+    assert.equal(ACCOUNT_CHANNELS.length, 23, "the protocol defines 23 account invokes");
     assert.deepEqual(new Set(expected), new Set(ACCOUNT_CHANNELS));
     // Every one of them answers, so none was forgotten during registration.
     for (const channel of expected) {
@@ -294,19 +367,47 @@ describe("registerAccountIpc", () => {
     assert.deepEqual(calls, []);
   });
 
-  it("rejects the sharing actions the account client does not implement yet", async () => {
-    const { invoke } = harness();
-    const unimplemented: [string, unknown][] = [
-      [IPC.invoke.accountSetSharing, { enabled: true }],
-      [IPC.invoke.accountSetSharingPolicy, { ceiling: "ask" }],
-    ];
-    for (const [channel, payload] of unimplemented) {
-      await assert.rejects(
-        invoke(channel, payload),
-        (error: unknown) => errorCodeOf(error) === "RELAY_CLIENT_UNSUPPORTED",
-        `${channel} must reject as unsupported`,
-      );
+  it("forwards both sharing toggle values and returns the whole updated state", async () => {
+    const { invoke, calls, accountState } = harness();
+    for (const enabled of [true, false]) {
+      assert.deepEqual(await invoke(IPC.invoke.accountSetSharing, { enabled }), {
+        ...accountState,
+        trust: "trusted",
+        sharing: { ...accountState.sharing, enabled, status: enabled ? "offline" : "off" },
+      });
     }
+    assert.deepEqual(calls, ["setSharing:true", "setSharing:false"]);
+  });
+
+  it("rejects invalid sharing toggles before calling the controller", async () => {
+    const { invoke, calls } = harness();
+    for (const payload of [{}, { enabled: "false" }, { enabled: 1 }, { enabled: true, extra: true }]) {
+      await assert.rejects(invoke(IPC.invoke.accountSetSharing, payload), { errorCode: "INVALID_PARAMS" });
+    }
+    assert.deepEqual(calls, []);
+  });
+
+  it("requires the main window for sharing and policy changes before validating inputs", async () => {
+    const { invoke, calls } = harness({ mainWindow: false });
+    for (const channel of [IPC.invoke.accountSetSharing, IPC.invoke.accountSetSharingPolicy]) {
+      await assert.rejects(invoke(channel, { enabled: true }), { errorCode: "PERMISSION_DENIED" });
+      await assert.rejects(invoke(channel, null), { errorCode: "PERMISSION_DENIED" });
+    }
+    assert.deepEqual(calls, []);
+  });
+
+  it("validates policy patches and forwards only the submitted fields", async () => {
+    const { invoke, calls, accountState } = harness();
+    for (const payload of [{ ceiling: "admin" }, { localApprovalOnly: 0 }, { enabled: true }]) {
+      await assert.rejects(invoke(IPC.invoke.accountSetSharingPolicy, payload), { errorCode: "INVALID_PARAMS" });
+    }
+    const patches = [{ ceiling: "accept-edits" }, { localApprovalOnly: false }];
+    for (const patch of patches) {
+      assert.deepEqual(await invoke(IPC.invoke.accountSetSharingPolicy, patch), {
+        ...accountState, trust: "trusted", sharing: { ...accountState.sharing, ...patch },
+      });
+    }
+    assert.deepEqual(calls, patches.map((patch) => JSON.stringify(patch)));
   });
 
   it("validates a pairing payload before anything reaches the controller", async () => {
@@ -335,5 +436,60 @@ describe("registerAccountIpc", () => {
       invoke(IPC.invoke.accountSignIn, { email: "owner@example.com", password: "hunter2" }),
       (error: unknown) => errorCodeOf(error) === "PERMISSION_DENIED",
     );
+  });
+
+  it("forwards the vault-sync switch, the rollback choice and the dismissed notice", async () => {
+    const { invoke, calls, accountState } = harness();
+    for (const enabled of [true, false]) {
+      assert.deepEqual(await invoke(IPC.invoke.accountSetVaultSync, { enabled }), {
+        ...accountState,
+        vaultSync: { ...accountState.vaultSync, enabled },
+      });
+    }
+    assert.deepEqual(await invoke(IPC.invoke.accountResolveVaultRollback, { choice: "local" }), {
+      ...accountState,
+      vaultSync: { ...accountState.vaultSync, rollback: false },
+    });
+    assert.deepEqual(await invoke(IPC.invoke.accountDismissAlert, { alertId: "recovery_pending" }), accountState);
+    assert.deepEqual(calls, [
+      "setVaultSync:true",
+      "setVaultSync:false",
+      "resolveVaultRollback:local",
+      "dismissAlert:recovery_pending",
+    ]);
+  });
+
+  it("refuses malformed vault-sync and alert payloads before reaching the controller", async () => {
+    const { invoke, calls } = harness();
+    const bad: [string, unknown[]][] = [
+      [IPC.invoke.accountSetVaultSync, [{}, { enabled: "true" }, { enabled: 1 }, { enabled: true, extra: true }, null]],
+      [
+        IPC.invoke.accountResolveVaultRollback,
+        [{}, { choice: "both" }, { choice: "remote", extra: true }, { choice: 1 }, null],
+      ],
+      [
+        IPC.invoke.accountDismissAlert,
+        [{}, { alertId: "" }, { alertId: 7 }, { alertId: "a".repeat(129) }, { alertId: "x", extra: true }, null],
+      ],
+    ];
+    for (const [channel, payloads] of bad) {
+      for (const payload of payloads) {
+        await assert.rejects(invoke(channel, payload), { errorCode: "INVALID_PARAMS" });
+      }
+    }
+    assert.deepEqual(calls, []);
+  });
+
+  it("requires the main window for vault-sync changes and notice dismissal", async () => {
+    const { invoke, calls } = harness({ mainWindow: false });
+    for (const channel of [
+      IPC.invoke.accountSetVaultSync,
+      IPC.invoke.accountResolveVaultRollback,
+      IPC.invoke.accountDismissAlert,
+    ]) {
+      await assert.rejects(invoke(channel, {}), { errorCode: "PERMISSION_DENIED" });
+      await assert.rejects(invoke(channel, null), { errorCode: "PERMISSION_DENIED" });
+    }
+    assert.deepEqual(calls, []);
   });
 });

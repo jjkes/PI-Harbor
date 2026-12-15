@@ -14,8 +14,11 @@
 import Type from "typebox";
 import * as Value from "typebox/value";
 import {
+  AccountAuthorizeControlCodeRequestSchema,
   AccountChangePasswordRequestSchema,
   AccountCompleteGenesisRequestSchema,
+  AccountControlCodeCreatedSchema,
+  AccountDismissAlertRequestSchema,
   AccountPairingAcceptRequestSchema,
   AccountPairingCancelRequestSchema,
   AccountPairingJoinRequestSchema,
@@ -23,25 +26,39 @@ import {
   AccountRecoveryReplaceRequestSchema,
   AccountRecoveryUseRequestSchema,
   AccountRemoveDeviceRequestSchema,
+  AccountResolveVaultRollbackRequestSchema,
   AccountSetDeviceLabelRequestSchema,
   AccountSetSharingPolicyRequestSchema,
   AccountSetSharingRequestSchema,
+  AccountSetVaultSyncRequestSchema,
   AccountSignInRequestSchema,
   type AccountState,
   ErrorCodes,
   IPC,
 } from "@pi-harbor/shared";
-import { AccountStateError, isRelayError, RELAY_CLIENT_ERROR_CODES } from "@pi-harbor/relay-client/account";
+import { AccountStateError, isRelayError } from "@pi-harbor/relay-client/account";
 import type { Logger } from "../logger";
 import type { AccountController } from "../account/controller";
 import type { IpcRegistrar } from "./types";
 
-/**
- * Parts of the design the account client does not implement yet: sharing and its
- * policy (§3.12), plus vault sync and recovery (§3.9, §6). They are rejected
- * instead of answering success for work that never happened.
- */
-const UNSUPPORTED_ACTIONS = RELAY_CLIENT_ERROR_CODES.unsupported;
+/** Neither relay messages nor unexpected errors may echo a submitted control code. */
+async function runControl<T>(operation: () => Promise<T>, logger?: Logger): Promise<T> {
+  try {
+    return await operation();
+  } catch (error) {
+    const relay = isRelayError(error) ? error : undefined;
+    const code = relay?.code ?? (error instanceof AccountStateError ? ErrorCodes.CONFLICT :
+      error instanceof Error && "errorCode" in error ? error.errorCode : undefined);
+    const errorCode = typeof code === "string" && /^[A-Z_]+$/.test(code) ? code : ErrorCodes.INTERNAL;
+    if (errorCode === ErrorCodes.INTERNAL) {
+      logger?.app("lifecycle", "error", "account control request failed", { event: "account.requestFailed" });
+    }
+    throw Object.assign(new Error("account control request failed"), {
+      errorCode,
+      data: { httpStatus: relay?.httpStatus, retryAfterMs: relay?.retryAfterMs },
+    });
+  }
+}
 
 export function registerAccountIpc({
   registrar,
@@ -86,6 +103,22 @@ export function registerAccountIpc({
     registrar.assertMainWindowSender(event);
     const input = parse(AccountSetDeviceLabelRequestSchema, raw, "setDeviceLabel");
     return operate(() => controller.setDeviceLabel(input.label));
+  });
+
+  registrar.handleWithEvent(IPC.invoke.accountCreateControlCode, async (event) => {
+    registrar.assertMainWindowSender(event);
+    return runControl(async () => {
+      const result = await controller.createControlCode();
+      if (!Value.Check(AccountControlCodeCreatedSchema, result) || !Number.isFinite(Date.parse(result.expiresAt))) {
+        throw new Error("invalid control code reply");
+      }
+      return result;
+    }, logger);
+  });
+  registrar.handleWithEvent(IPC.invoke.accountAuthorizeControlCode, async (event, raw: unknown) => {
+    registrar.assertMainWindowSender(event);
+    const input = parse(AccountAuthorizeControlCodeRequestSchema, raw, "authorizeControlCode");
+    return runControl(() => controller.authorizeControlCode(input), logger);
   });
 
   // Pairing: a code is never logged and never echoed back (§5.4). `pairingCreate`
@@ -147,14 +180,35 @@ export function registerAccountIpc({
 
   registrar.handleWithEvent(IPC.invoke.accountSetSharing, async (event, raw: unknown) => {
     registrar.assertMainWindowSender(event);
-    parse(AccountSetSharingRequestSchema, raw, "setSharing");
-    throw unsupported("setSharing");
+    const input = parse(AccountSetSharingRequestSchema, raw, "setSharing");
+    return operate(() => controller.setSharing(input.enabled));
   });
 
   registrar.handleWithEvent(IPC.invoke.accountSetSharingPolicy, async (event, raw: unknown) => {
     registrar.assertMainWindowSender(event);
-    parse(AccountSetSharingPolicyRequestSchema, raw, "setSharingPolicy");
-    throw unsupported("setSharingPolicy");
+    const input = parse(AccountSetSharingPolicyRequestSchema, raw, "setSharingPolicy");
+    return operate(() => controller.setSharingPolicy(input));
+  });
+
+  // Vault sync and notices (P-12, P-13, P-19; detailed design §5.4, §6.8, §6.11).
+  // These three change host-core state or local account files, so they take the
+  // same main-window check and schema validation as every other mutation.
+  registrar.handleWithEvent(IPC.invoke.accountSetVaultSync, async (event, raw: unknown) => {
+    registrar.assertMainWindowSender(event);
+    const input = parse(AccountSetVaultSyncRequestSchema, raw, "setVaultSync");
+    return operate(() => controller.setVaultSync(input.enabled));
+  });
+
+  registrar.handleWithEvent(IPC.invoke.accountResolveVaultRollback, async (event, raw: unknown) => {
+    registrar.assertMainWindowSender(event);
+    const input = parse(AccountResolveVaultRollbackRequestSchema, raw, "resolveVaultRollback");
+    return operate(() => controller.resolveVaultRollback(input.choice));
+  });
+
+  registrar.handleWithEvent(IPC.invoke.accountDismissAlert, async (event, raw: unknown) => {
+    registrar.assertMainWindowSender(event);
+    const input = parse(AccountDismissAlertRequestSchema, raw, "dismissAlert");
+    return operate(() => controller.dismissAlert(input.alertId));
   });
 }
 
@@ -211,10 +265,4 @@ function toIpcError(error: unknown, logger?: Logger): Error {
     data: { message: error instanceof Error ? error.message : String(error) },
   });
   return error instanceof Error ? error : new Error(String(error));
-}
-
-function unsupported(action: string): Error {
-  return Object.assign(new Error(`${action} is not implemented by the account client yet`), {
-    errorCode: UNSUPPORTED_ACTIONS,
-  });
 }

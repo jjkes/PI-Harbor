@@ -27,6 +27,7 @@ function device(input: {
   via?: SnapshotDevice["via"];
   vaultAccess?: boolean;
   lastSignedSeq?: number;
+  hostId?: string | null;
 }): SnapshotDevice {
   return {
     descriptor: {
@@ -34,6 +35,7 @@ function device(input: {
       label: input.label,
       platform: input.platform ?? "darwin",
       createdAt: input.createdAt ?? "2026-11-30T10:00:00.000Z",
+      hostId: input.hostId ?? null,
     },
     vaultAccess: input.vaultAccess ?? true,
     via: input.via ?? "genesis",
@@ -257,6 +259,59 @@ describe("toAccountState", () => {
     });
   });
 
+  it("keeps trusted sharing offline even when the relay is reachable", () => {
+    const { sharing } = toAccountState({
+      snapshot: snapshot({ state: "trusted", sharingEnabled: true }),
+      relay: RELAY,
+      reachable: true,
+      secretProtection: "os",
+    });
+    assert.deepEqual(sharing, {
+      enabled: true,
+      status: "offline",
+      ceiling: "ask",
+      localApprovalOnly: true,
+      availableHosts: 0,
+      inboundQueued: 0,
+      inboundRunning: 0,
+    });
+  });
+
+  it("requires a ready relay route and a live local bridge to report sharing online", () => {
+    const ready = {
+      snapshot: snapshot({ sharingEnabled: true, relayHostReady: true }),
+      relay: RELAY,
+      reachable: true,
+      bridgeAvailable: true,
+      secretProtection: "os" as const,
+    };
+    assert.equal(toAccountState(ready).sharing.status, "online");
+    assert.equal(toAccountState({ ...ready, bridgeAvailable: false }).sharing.status, "offline");
+    assert.equal(toAccountState({ ...ready, reachable: false }).sharing.status, "offline");
+    assert.equal(toAccountState({ ...ready, reachable: null }).sharing.status, "offline");
+    assert.equal(toAccountState({
+      ...ready, snapshot: snapshot({ sharingEnabled: true, relayHostReady: false }),
+    }).sharing.status, "offline");
+    assert.equal(toAccountState({
+      ...ready, snapshot: snapshot({ sharingEnabled: false, relayHostReady: true }),
+    }).sharing.status, "off");
+  });
+
+  it("ignores a stale sharing flag outside the trusted state", () => {
+    const states = ["signedOut", "genesisPending", "pendingPairing", "recoveryReview", "disabled", "removed"] as const;
+    for (const state of states) {
+      const { sharing } = toAccountState({
+        snapshot: snapshot({ state, sharingEnabled: true, relayHostReady: true }),
+        bridgeAvailable: true,
+        relay: RELAY,
+        reachable: true,
+        secretProtection: "os",
+      });
+      assert.equal(sharing.enabled, false, state);
+      assert.equal(sharing.status, "off", state);
+    }
+  });
+
   it("never carries a secret-bearing field", () => {
     const state: AccountState = toAccountState({
       snapshot: snapshot({
@@ -320,9 +375,40 @@ describe("pairing view", () => {
       label: "Pixel 8",
       platform: "android",
       fingerprint: "k3m9-x2pq-7tvd",
+      canGrantVault: false,
     });
     // Before that there is nothing to compare, so P-06 stays closed.
     assert.equal(view(pairing({ state: "joined" })).incoming, undefined);
+  });
+
+  it("exposes only the grant capability, based on the joiner's key and the creator's access", () => {
+    const self = device({ deviceId: "k3m9x2pq7tvd", label: "MacBook" });
+    const other = device({ deviceId: "aaaa1111bbbb", label: "Other" });
+    const incoming = (descriptor: NonNullable<PairingSnapshotLike["join"]>["descriptor"], local: SnapshotTrust | null) =>
+      toAccountState({
+        snapshot: snapshot({ trust: local }),
+        relay: RELAY,
+        reachable: null,
+        secretProtection: "os",
+        pairing: pairing({ state: "confirming", join: { descriptor, fingerprint: "abcd-efgh-ijkl" } }),
+      }).pairing.incoming;
+
+    const keyed = { label: "Peer", platform: "android", wrapPub: "test-wrapping-key" };
+    assert.deepEqual(incoming(keyed, trust([self])), {
+      pairingId: "AAECAwQFBgc",
+      label: "Peer",
+      platform: "android",
+      fingerprint: "abcd-efgh-ijkl",
+      canGrantVault: true,
+    });
+    const desktop = { label: "Peer", platform: "darwin" };
+    assert.equal(incoming(desktop, trust([self]))?.canGrantVault, false);
+    for (const wrapPub of [null, "", "   "]) {
+      assert.equal(incoming({ ...desktop, wrapPub }, trust([self]))?.canGrantVault, false);
+    }
+    for (const local of [null, trust([other]), trust([other, { ...self, vaultAccess: false }])]) {
+      assert.equal(incoming(keyed, local)?.canGrantVault, false);
+    }
   });
 
   it("maps a cancelled or expired mailbox to the state the dialog names", () => {
@@ -367,10 +453,39 @@ describe("toDevices", () => {
     assert.equal(devices[0]?.isSelf, false);
   });
 
+  it("shows live status only for trusted devices and paths only for online peers", () => {
+    const self = device({ deviceId: "k3m9x2pq7tvd", label: "MacBook" });
+    const phone = device({ deviceId: "aaaa1111bbbb", label: "Pixel", platform: "android", vaultAccess: false });
+    const backup = device({ deviceId: "cccc2222dddd", label: "Backup" });
+    const state = toAccountState({
+      snapshot: snapshot({
+        trust: trust([backup, phone, self]),
+        devicePresence: new Map([
+          [self.descriptor.deviceId, { online: true, sharing: false }],
+          [phone.descriptor.deviceId, { online: true, sharing: true }],
+          ["unknown", { online: true, sharing: true }],
+        ]),
+      }),
+      relay: RELAY,
+      reachable: true,
+      secretProtection: "os",
+      devicePaths: new Map([
+        [self.descriptor.deviceId, "relay"],
+        [phone.descriptor.deviceId, "p2p"],
+        [backup.descriptor.deviceId, "relay"],
+      ]),
+    });
+    assert.equal(state.relay.reachable, true);
+    assert.deepEqual(state.devices.map(({ label, online, sharing, path }) => [label, online, sharing, path]), [
+      ["MacBook", true, false, undefined],
+      ["Pixel", true, true, "p2p"],
+      ["Backup", false, false, undefined],
+    ]);
+    assert.equal(state.devices[1]?.vaultAccess, false);
+    assert.equal(state.sharing.enabled, false);
+  });
+
   it("carries no route for a device this host cannot reach", () => {
-    // Presence is not implemented (detailed design §2.8), so every row is
-    // offline today. A route the port reports for such a device must not reach
-    // the renderer: the row would claim a connection it does not have.
     const devices = toDevices(
       trust([device({ deviceId: "k3m9x2pq7tvd", label: "MacBook" })]),
       null,
@@ -388,5 +503,290 @@ describe("toDevices", () => {
     );
     assert.equal(devices[0]?.path, undefined);
     assert.ok(!("path" in (devices[0] ?? {})), "an unknown route is absent, not undefined");
+  });
+});
+
+describe("pending devices, withdrawals, alerts and hosts", () => {
+  it("maps relay-reported pending rows only while trusted", () => {
+    const rows = [
+      {
+        deviceId: "aaaa1111bbbb",
+        label: "Pixel",
+        platform: "android",
+        createdAt: "2026-11-30T10:00:00.000Z",
+        lastSeenAt: "2026-12-01T09:00:00.000Z",
+      },
+      {
+        deviceId: "cccc2222dddd",
+        label: "Tablet",
+        platform: "ios",
+        createdAt: "2026-12-01T08:00:00.000Z",
+        lastSeenAt: null,
+      },
+    ];
+    const trusted = toAccountState({
+      snapshot: snapshot({ pendingDevices: rows }),
+      relay: RELAY,
+      reachable: null,
+      secretProtection: "os",
+    });
+    assert.deepEqual(trusted.pendingDevices, [
+      {
+        deviceId: "aaaa1111bbbb",
+        fingerprint: "aaaa-1111-bbbb",
+        label: "Pixel",
+        platform: "android",
+        seenAt: "2026-12-01T09:00:00.000Z",
+      },
+      {
+        deviceId: "cccc2222dddd",
+        fingerprint: "cccc-2222-dddd",
+        label: "Tablet",
+        platform: "ios",
+        seenAt: "2026-12-01T08:00:00.000Z",
+      },
+    ]);
+    for (const state of ["signedOut", "pendingPairing", "recoveryReview", "disabled", "removed"] as const) {
+      const other = toAccountState({
+        snapshot: snapshot({ state, pendingDevices: rows }),
+        relay: RELAY,
+        reachable: null,
+        secretProtection: "os",
+      });
+      assert.deepEqual(other.pendingDevices, [], state);
+    }
+  });
+
+  it("maps undelivered withdrawals with the host label from the chain", () => {
+    const self = device({ deviceId: "k3m9x2pq7tvd", label: "MacBook" });
+    const host = device({ deviceId: "aaaa1111bbbb", label: "Studio", hostId: "host_studio" });
+    const state = toAccountState({
+      snapshot: snapshot({
+        trust: trust([self, host]),
+        withdrawals: [
+          { targetDeviceId: "aaaa1111bbbb", createdAt: "2026-12-01T09:00:00.000Z" },
+          { targetDeviceId: "ffff9999eeee", createdAt: "2026-12-01T08:00:00.000Z" },
+        ],
+      }),
+      relay: RELAY,
+      reachable: null,
+      secretProtection: "os",
+    });
+    assert.deepEqual(state.undeliveredWithdrawals, [
+      { hostDeviceId: "ffff9999eeee", label: "ffff-9999-eeee", since: "2026-12-01T08:00:00.000Z" },
+      { hostDeviceId: "aaaa1111bbbb", label: "Studio", since: "2026-12-01T09:00:00.000Z" },
+    ]);
+
+    // P-20: a signed-out device still reports what the other Host never acked.
+    const signedOut = toAccountState({
+      snapshot: snapshot({
+        state: "signedOut",
+        email: null,
+        trust: trust([self, host]),
+        withdrawals: [{ targetDeviceId: "aaaa1111bbbb", createdAt: "2026-12-01T09:00:00.000Z" }],
+      }),
+      relay: RELAY,
+      reachable: null,
+      secretProtection: "os",
+    });
+    assert.deepEqual(signedOut.undeliveredWithdrawals, [
+      { hostDeviceId: "aaaa1111bbbb", label: "Studio", since: "2026-12-01T09:00:00.000Z" },
+    ]);
+  });
+
+  it("derives only the notices the snapshot can prove", () => {
+    const self = device({ deviceId: "k3m9x2pq7tvd", label: "MacBook", via: "pairing" });
+    const joined = device({
+      deviceId: "aaaa1111bbbb",
+      label: "iMac",
+      via: "recovery",
+      createdAt: "2026-11-28T10:00:00.000Z",
+    });
+    const state = toAccountState({
+      snapshot: snapshot({
+        trust: {
+          devices: new Map([
+            [self.descriptor.deviceId, self],
+            [joined.descriptor.deviceId, joined],
+          ]),
+          recovery: { pending: { relayAppendedAt: "2026-12-01T00:00:00.000Z", signer: self.descriptor.deviceId } },
+        },
+      }),
+      relay: RELAY,
+      reachable: null,
+      secretProtection: "os",
+    });
+    assert.deepEqual(state.alerts, [
+      { id: "recovery_pending", at: "2026-12-04T00:00:00.000Z", kind: "recovery_pending", deviceLabel: "MacBook" },
+      {
+        id: "recovery_join:aaaa1111bbbb",
+        at: "2026-11-28T10:00:00.000Z",
+        kind: "recovery_join",
+        deviceLabel: "iMac",
+      },
+    ]);
+
+    // This device itself only wears the recovery-join notice while the review is owed.
+    const reviewed = toAccountState({
+      snapshot: snapshot({ state: "recoveryReview", trust: trust([{ ...self, via: "recovery" }]) }),
+      relay: RELAY,
+      reachable: null,
+      secretProtection: "os",
+    });
+    assert.deepEqual(reviewed.alerts, [
+      {
+        id: "recovery_join:k3m9x2pq7tvd",
+        at: "2026-11-30T10:00:00.000Z",
+        kind: "recovery_join",
+        deviceLabel: "MacBook",
+      },
+    ]);
+    const trusted = toAccountState({
+      snapshot: snapshot({ trust: trust([{ ...self, via: "recovery" }]) }),
+      relay: RELAY,
+      reachable: null,
+      secretProtection: "os",
+    });
+    assert.deepEqual(trusted.alerts, []);
+
+    // A disabled account carries no stale notices.
+    const disabled = toAccountState({
+      snapshot: snapshot({ state: "disabled", disabledReason: "ledger_invalid", trust: trust([joined]) }),
+      relay: RELAY,
+      reachable: null,
+      secretProtection: "os",
+    });
+    assert.deepEqual(disabled.alerts, []);
+  });
+
+  it("counts available sharing hosts from online, sharing peers only", () => {
+    const self = device({ deviceId: "k3m9x2pq7tvd", label: "MacBook", hostId: "host_self" });
+    const sharingHost = device({ deviceId: "aaaa1111bbbb", label: "Studio", hostId: "host_studio" });
+    const quietHost = device({ deviceId: "cccc2222dddd", label: "Office", hostId: "host_office" });
+    const phone = device({
+      deviceId: "eeee3333ffff",
+      label: "Pixel",
+      platform: "android",
+      hostId: null,
+    });
+    const state = toAccountState({
+      snapshot: snapshot({
+        trust: trust([self, sharingHost, quietHost, phone]),
+        sharingEnabled: true,
+        relayHostReady: true,
+        devicePresence: new Map([
+          [self.descriptor.deviceId, { online: true, sharing: true }],
+          [sharingHost.descriptor.deviceId, { online: true, sharing: true }],
+          [quietHost.descriptor.deviceId, { online: true, sharing: false }],
+          [phone.descriptor.deviceId, { online: true, sharing: true }],
+        ]),
+      }),
+      relay: RELAY,
+      reachable: true,
+      bridgeAvailable: true,
+      secretProtection: "os",
+    });
+    assert.equal(state.sharing.availableHosts, 1);
+    assert.equal(state.sharing.status, "online");
+  });
+});
+
+describe("vault sync view", () => {
+  const withSync = (vaultSync: Parameters<typeof toAccountState>[0]["vaultSync"]) =>
+    toAccountState({
+      snapshot: snapshot(),
+      relay: RELAY,
+      reachable: null,
+      secretProtection: "os",
+      vaultSync,
+    }).vaultSync;
+
+  it("falls back to the off view when the sync state is unknown", () => {
+    const off = {
+      enabled: false,
+      backend: null,
+      conflicts: 0,
+      rollback: false,
+      fork: false,
+      rotationPending: false,
+      authRequired: false,
+    };
+    assert.deepEqual(withSync(undefined), off);
+    assert.deepEqual(withSync(null), off);
+    assert.deepEqual(withSync({}), off);
+  });
+
+  it("maps an active account backend with its account detail", () => {
+    const view = withSync({
+      paused: false,
+      lastSuccessAt: "2026-12-01T09:00:00.000Z",
+      backend: "account",
+      account: {
+        vaultId: "vault-a",
+        authRequired: true,
+        rotation: { stagedVaultId: "vault-b", phase: "staged" },
+        rollback: { localRevision: "r1", remoteRevision: "r2", detectedAt: "2026-12-01T09:05:00.000Z" },
+        fork: { peerDeviceId: "aaaa1111bbbb", peerRevision: "r9" },
+      },
+      pendingApprovals: [
+        { reason: "conflict" },
+        { reason: "conflict" },
+        { reason: "newDevice" },
+      ],
+    });
+    assert.deepEqual(view, {
+      enabled: true,
+      backend: "account",
+      lastSyncedAt: "2026-12-01T09:00:00.000Z",
+      conflicts: 2,
+      rollback: true,
+      fork: true,
+      rotationPending: true,
+      authRequired: true,
+    });
+  });
+
+  it("reports a paused account backend as off and an S3 backend as S3", () => {
+    const paused = withSync({
+      paused: true,
+      backend: "account",
+      account: { vaultId: "vault-a" },
+    });
+    assert.equal(paused.enabled, false);
+    assert.equal(paused.backend, "account");
+    assert.equal(paused.rollback, false);
+    assert.equal(paused.authRequired, false);
+    assert.equal("lastSyncedAt" in paused, false);
+
+    const s3 = withSync({ paused: false, backend: "s3", account: { vaultId: "vault-a" } });
+    assert.equal(s3.enabled, false);
+    assert.equal(s3.backend, "s3");
+  });
+
+  it("hides only the notices dismissed on this device", () => {
+    const self = device({ deviceId: "k3m9x2pq7tvd", label: "MacBook", via: "recovery" });
+    const input = {
+      snapshot: snapshot({
+        state: "recoveryReview",
+        trust: {
+          devices: new Map([[self.descriptor.deviceId, self]]),
+          recovery: { pending: { relayAppendedAt: "2026-12-01T00:00:00.000Z" } },
+        },
+      }),
+      relay: RELAY,
+      reachable: null,
+      secretProtection: "os" as const,
+    };
+    const visible = toAccountState({ ...input, dismissedAlerts: new Set(["recovery_pending"]) });
+    assert.deepEqual(visible.alerts.map((alert) => alert.id), [
+      "recovery_join:k3m9x2pq7tvd",
+    ]);
+    const all = toAccountState({
+      ...input,
+      dismissedAlerts: new Set(["recovery_pending", "recovery_join:k3m9x2pq7tvd"]),
+    });
+    assert.deepEqual(all.alerts, []);
+    // An id that is not an alert changes nothing.
+    assert.equal(toAccountState({ ...input, dismissedAlerts: new Set(["other"]) }).alerts.length, 2);
   });
 });
