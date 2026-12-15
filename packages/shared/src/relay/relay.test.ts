@@ -3,6 +3,8 @@ import * as Value from "typebox/value";
 import {
   AccountIdSchema,
   Bytes32Schema,
+  ControlCodeCreateRequestSchema,
+  ControlCodeRedeemRequestSchema,
   DeviceDescriptorSchema,
   LedgerEntrySchema,
   LedgerRecordSchema,
@@ -41,6 +43,17 @@ const unsigned = {
 const entry = { ...unsigned, sig: signature };
 
 describe("relay schemas", () => {
+  it("only accepts six ASCII digits and the exact control-code request fields", () => {
+    expect(Value.Check(ControlCodeCreateRequestSchema, { code: "000001", device: descriptor })).toBe(true);
+    expect(Value.Check(ControlCodeRedeemRequestSchema, { code: "000001" })).toBe(true);
+    expect(Value.Check(ControlCodeRedeemRequestSchema, { code: "000001", device: descriptor })).toBe(false);
+    expect(Value.Check(ControlCodeCreateRequestSchema, { code: "000001" })).toBe(false);
+    for (const code of [123456, "12345", "1234567", "123456\n", "１２３４５６", "12345a"]) {
+      expect(Value.Check(ControlCodeCreateRequestSchema, { code, device: descriptor })).toBe(false);
+      expect(Value.Check(ControlCodeRedeemRequestSchema, { code })).toBe(false);
+    }
+  });
+
   it("accepts the documented structures", () => {
     expect(Value.Check(DeviceDescriptorSchema, descriptor)).toBe(true);
     expect(Value.Check(LedgerEntrySchema, entry)).toBe(true);

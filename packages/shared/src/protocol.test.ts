@@ -333,6 +333,10 @@ describe("Plan protocol contracts", () => {
     );
     expect(IPC_WHITELIST.has(IPC.event.configSyncProgress)).toBe(true);
     expect(rpcTimeoutMs("configSync.syncNow", {})).toBeUndefined();
+    // §6.10 step 2: staging a vault pulls, uploads and applies a whole vault
+    // head, so it is Host-owned like one sync; nothing else is exempt.
+    expect(rpcTimeoutMs("configSync.account.stageRotation", {})).toBeUndefined();
+    expect(rpcTimeoutMs("configSync.account.reconcileRotation", {})).toBe(130_000);
     expect(rpcTimeoutMs("configSync.getState", {})).toBe(130_000);
   });
 });

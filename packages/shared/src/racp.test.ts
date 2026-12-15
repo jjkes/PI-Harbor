@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import Type from "typebox";
 import * as Value from "typebox/value";
 
 import { ErrorCodes } from "./errors.js";
@@ -13,17 +14,27 @@ import {
   RACP_OPERATIONS,
   RACP_SCHEMAS,
   RACP_SHIPPED_BINDINGS,
+  RELAY_SUBJECT_PREFIX,
+  RacpClientCapabilitiesSchema,
+  RacpServerCapabilitiesSchema,
   RacpEventEnvelopeSchema,
   RacpInitializeResultSchema,
   RacpSessionSnapshotSchema,
   WorkspaceFilesRequestSchema,
+  RacpFindMessageParamsSchema,
+  RacpFindMessageResultSchema,
+  RacpItemSummarySchema,
+  RacpTurnEventPayloadSchema,
+  RacpTurnSchema,
   WorkspacePluginFilesRequestSchema,
   WorkspacePluginFilesResultSchema,
   allowedDecisionsAreCoherent,
   effectiveRemotePermissionMode,
   eventEnvelopeSequencingIsValid,
   formatRacpCursor,
+  isCeilingExempt,
   isDurableEventKind,
+  parseAccountDeviceSubject,
   parseRacpCursor,
   protocolVersionsCompatible,
   racpErrorIsRegistered,
@@ -78,6 +89,15 @@ const initializeResult: RacpInitializeResult = {
 describe("RACP schemas", () => {
   it("accepts the spec initialization result", () => {
     expect(Value.Check(RacpInitializeResultSchema, initializeResult)).toBe(true);
+  });
+
+  it.each(["relayText", "relayStop", "relayApprovals", "relayInputs"])("negotiates %s only as an optional boolean", (flag) => {
+    for (const value of [undefined, true, false, 1, "true", null]) {
+      const flags = value === undefined ? {} : { [flag]: value };
+      const valid = value === undefined || typeof value === "boolean";
+      expect(Value.Check(RacpClientCapabilitiesSchema, flags)).toBe(valid);
+      expect(Value.Check(RacpServerCapabilitiesSchema, { ...initializeResult.capabilities, ...flags })).toBe(valid);
+    }
   });
 
   it("rejects an initialization result that advertises an unknown binding", () => {
@@ -142,6 +162,30 @@ describe("RACP schemas", () => {
       generatedAt: "2026-09-10T00:00:02.000Z",
     };
     expect(Value.Check(RacpSessionSnapshotSchema, snapshot)).toBe(true);
+    expect(Value.Check(RacpSessionSnapshotSchema, { ...snapshot, queueHeld: true })).toBe(true);
+    expect(Value.Check(RacpSessionSnapshotSchema, { ...snapshot, queueHeld: "yes" })).toBe(false);
+  });
+
+  it("defines queue resume as an optional v1 controller mutation with durable state changes", () => {
+    expect(RACP_OPERATIONS["queue/resume"]).toEqual({ role: "controller", profile: "v1", mutation: true });
+    for (const role of ["controller", "owner", "viewer", "approver"] as const) {
+      expect(rolesAllowOperation([role], "queue/resume")).toBe(role === "controller" || role === "owner");
+    }
+    const withCapability = (queueResume: unknown) => ({
+      ...initializeResult, capabilities: { ...initializeResult.capabilities, queueResume },
+    });
+    expect(Value.Check(RacpInitializeResultSchema, withCapability(true))).toBe(true);
+    expect(Value.Check(RacpInitializeResultSchema, withCapability(1))).toBe(false);
+    expect(Value.Check(RACP_SCHEMAS.QueueResumeParams, { sessionId: "s1" })).toBe(true);
+    expect(Value.Check(RACP_SCHEMAS.QueueResumeParams, { sessionId: "" })).toBe(false);
+    expect(Value.Check(RACP_SCHEMAS.QueueResumeResult, { released: false, queued: 0 })).toBe(true);
+    expect(Value.Check(RACP_SCHEMAS.QueueResumeResult, { released: true, queued: -1 })).toBe(false);
+    expect(Value.Check(RACP_SCHEMAS.QueueResumeResult, { queued: 1 })).toBe(false);
+    for (const kind of ["queue.held", "queue.resumed"] as const) {
+      expect(RACP_EVENT_KINDS).toContain(kind);
+      expect(Value.Check(RacpEventEnvelopeSchema.properties.kind, kind)).toBe(true);
+      expect(isDurableEventKind(kind)).toBe(true);
+    }
   });
 
   it("keeps every named schema in the generated fixture bundle", () => {
@@ -260,8 +304,36 @@ describe("approvals", () => {
   });
 });
 
+describe("account device subjects", () => {
+  it("preserves both identifiers without rewriting the subject", () => {
+    expect(RELAY_SUBJECT_PREFIX).toBe("relay:");
+    expect(parseAccountDeviceSubject("relay:Acct_42:dev-9")).toEqual({ accountId: "Acct_42", deviceId: "dev-9" });
+  });
+
+  it("rejects unrelated, incomplete and ambiguous subjects", () => {
+    for (const subject of ["dev_owner", "pairing:a:b", "Relay:a:b", "relay:", "relay:a", "relay::b", "relay:a:",
+      "relay:a:b:", "relay:a:b:c", "relay: a:b", "relay:a:b\n"]) {
+      expect(parseAccountDeviceSubject(subject), subject).toBeNull();
+    }
+  });
+});
+
 describe("remote permission ceiling", () => {
   const policy = { remoteMaxPermissionMode: "ask", applyCeilingToPairedDevices: false } as const;
+
+  it.each([
+    [false, false, false, false],
+    [false, true, false, false],
+    [true, false, false, true],
+    [true, true, false, false],
+    [false, false, true, true],
+    [true, true, true, true],
+  ])("keeps turn and persistent exemptions aligned (paired=%s, enforced=%s, override=%s)",
+    (pairedDevice, applyCeilingToPairedDevices, approverOverride, exempt) => {
+      const input = { pairedDevice, approverOverride, policy: { ...policy, applyCeilingToPairedDevices } };
+      expect(isCeilingExempt(input)).toBe(exempt);
+      expect(effectiveRemotePermissionMode({ ...input, sessionMode: "auto" })).toBe(exempt ? "auto" : "ask");
+    });
 
   it("caps gateway-routed principals at the ceiling", () => {
     expect(
@@ -396,4 +468,87 @@ it("keeps the plugin file contract closed and requires real preview metadata", (
   expect(Value.Check(WorkspacePluginFilesResultSchema, { kind: "text", content: "ok", size: 2, mtimeMs: 123 })).toBe(true);
   expect(Value.Check(WorkspacePluginFilesResultSchema, { kind: "text", size: 2, mtimeMs: 123 })).toBe(false);
   expect(Value.Check(WorkspacePluginFilesResultSchema, { kind: "image", dataUrl: "https://untrusted/image", size: 2, mtimeMs: 123 })).toBe(false);
+});
+
+describe("turn event origin and reason contract (T-HP-16)", () => {
+  const origin = { deviceId: "k3m9x2pq7tvd", label: "Pixel 8" };
+  const baseTurn = {
+    id: "turn_1",
+    sessionId: "ses_01J",
+    status: "completed" as const,
+    admission: "reject_if_busy" as const,
+    effectivePermissionMode: "ask" as const,
+  };
+  const turnEnvelope = (payload: unknown): RacpEventEnvelope => ({
+    eventId: "evt_1",
+    scope: "session",
+    sessionId: "ses_01J",
+    turnId: "turn_1",
+    epoch: "ep_7f",
+    sequence: 3,
+    revision: 3,
+    kind: "turn.completed",
+    occurredAt: "2026-12-01T00:00:01.000Z",
+    payload,
+  });
+
+  it("accepts turn event payloads with and without origin and reason", () => {
+    const bare = { turn: baseTurn, event: { type: "agent_end" } };
+    const remote = { turn: { ...baseTurn, origin }, origin };
+    const canceled = { turn: { ...baseTurn, status: "canceled" }, reason: "device_removed", origin };
+    for (const payload of [bare, remote, canceled]) {
+      expect(Value.Check(RacpTurnEventPayloadSchema, payload)).toBe(true);
+    }
+    expect(Value.Check(RacpTurnEventPayloadSchema, { origin: { deviceId: "", label: "x" } })).toBe(false);
+    expect(Value.Check(RacpTurnEventPayloadSchema, { origin: { deviceId: "x" } })).toBe(false);
+    expect(Value.Check(RacpTurnEventPayloadSchema, { reason: "user_clicked" })).toBe(false);
+    for (const reason of ["consent_withdrawn", "device_removed", "host_sharing_disabled"] as const) {
+      expect(Value.Check(RacpTurnEventPayloadSchema, { reason })).toBe(true);
+    }
+  });
+
+  it("keeps envelopes, turns, and items readable across old and new schemas", () => {
+    // The wire envelope stays open: a peer that has never heard of `origin`
+    // or `reason` still reads an event carrying them.
+    expect(Value.Check(RacpEventEnvelopeSchema, turnEnvelope({ turn: { ...baseTurn, origin }, origin }))).toBe(true);
+    expect(Value.Check(RacpEventEnvelopeSchema, turnEnvelope({ turn: baseTurn }))).toBe(true);
+    // Old v1 turn/item shapes (no origin field at all) and the new ones read each other.
+    const legacyTurn = Type.Object({
+      id: Type.String({ minLength: 1 }), sessionId: Type.String({ minLength: 1 }),
+      status: Type.String(), admission: Type.String(), effectivePermissionMode: Type.String(),
+    });
+    const legacyItem = Type.Object({
+      id: Type.String({ minLength: 1 }), turnId: Type.String({ minLength: 1 }),
+      itemType: Type.String(), status: Type.String(), createdAt: Type.String(),
+    });
+    expect(Value.Check(legacyTurn, { ...baseTurn, origin })).toBe(true);
+    expect(Value.Check(RacpTurnSchema, baseTurn)).toBe(true);
+    expect(Value.Check(RacpTurnSchema, { ...baseTurn, origin })).toBe(true);
+    expect(Value.Check(RacpTurnSchema, { ...baseTurn, origin: { deviceId: "x" } })).toBe(false);
+    const item = {
+      id: "m1", turnId: "turn_1", itemType: "message", status: "completed",
+      createdAt: "2026-12-01T00:00:01.000Z", content: { id: "m1" },
+    };
+    expect(Value.Check(legacyItem, { ...item, origin })).toBe(true);
+    expect(Value.Check(RacpItemSummarySchema, item)).toBe(true);
+    expect(Value.Check(RacpItemSummarySchema, { ...item, origin })).toBe(true);
+    expect(Value.Check(RacpItemSummarySchema, { ...item, origin: { label: "missing id" } })).toBe(false);
+  });
+});
+
+it("declares session/findMessage as a read-only v1 viewer lookup (HP-13)", () => {
+  expect(RACP_OPERATIONS["session/findMessage"]).toEqual({ role: "viewer", profile: "v1", mutation: false });
+  for (const role of ["viewer", "controller", "approver", "owner"] as const) {
+    expect(rolesAllowOperation([role], "session/findMessage")).toBe(true);
+  }
+  expect(rolesAllowOperation([], "session/findMessage")).toBe(false);
+  const params = { sessionId: "ses_01J", userMessageId: "6f1c1e2a-3b4d-4c5e-8f6a-7b8c9d0e1f2a" };
+  expect(Value.Check(RacpFindMessageParamsSchema, params)).toBe(true);
+  expect(Value.Check(RacpFindMessageParamsSchema, { ...params, userMessageId: "" })).toBe(false);
+  expect(Value.Check(RacpFindMessageParamsSchema, { ...params, extra: true })).toBe(false);
+  expect(Value.Check(RacpFindMessageParamsSchema, { sessionId: "ses_01J" })).toBe(false);
+  expect(Value.Check(RacpFindMessageResultSchema, { found: false })).toBe(true);
+  expect(Value.Check(RacpFindMessageResultSchema, { found: true, turnId: "turn_1" })).toBe(true);
+  expect(Value.Check(RacpFindMessageResultSchema, { found: true, turnId: "" })).toBe(false);
+  expect(Value.Check(RacpFindMessageResultSchema, { turnId: "turn_1" })).toBe(false);
 });

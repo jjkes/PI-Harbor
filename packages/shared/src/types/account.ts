@@ -1,4 +1,5 @@
 import Type from "typebox";
+import { ControlCodeRedeemRequestSchema } from "../relay/control-code.js";
 import type { ConnectionPath } from "../relay/link.js";
 
 type Static<T extends Type.TSchema> = Type.Static<T>;
@@ -85,7 +86,14 @@ export interface AccountPendingDeviceView {
 
 export interface AccountPairingView {
   outgoing?: { pairingId: string; expiresAt: string; state: "open" | "expired" | "invalidated" };
-  incoming?: { pairingId: string; label: string; platform: string; fingerprint: string };
+  incoming?: {
+    pairingId: string;
+    label: string;
+    platform: string;
+    fingerprint: string;
+    /** Absent on older hosts; only an explicit true allows a vault grant. */
+    canGrantVault?: boolean;
+  };
 }
 
 export interface AccountSharingView {
@@ -147,6 +155,8 @@ export interface AccountState {
   /** `os` when the platform keystore protects the secret, `fallback` otherwise. */
   secretProtection: "os" | "fallback";
   devices: AccountDeviceView[];
+  /** Controllers explicitly authorized on this Desktop, not all trusted devices. */
+  authorizedControllerIds?: string[];
   pendingDevices: AccountPendingDeviceView[];
   pairing: AccountPairingView;
   sharing: AccountSharingView;
@@ -189,6 +199,16 @@ export const AccountSetDeviceLabelRequestSchema = Type.Object(
   { additionalProperties: false },
 );
 export type AccountSetDeviceLabelRequest = Static<typeof AccountSetDeviceLabelRequestSchema>;
+
+export const AccountAuthorizeControlCodeRequestSchema = ControlCodeRedeemRequestSchema;
+export type AccountAuthorizeControlCodeRequest = Static<typeof AccountAuthorizeControlCodeRequestSchema>;
+
+/** A one-time reply only. Never include the code in state or notifications. */
+export const AccountControlCodeCreatedSchema = Type.Object(
+  { code: ControlCodeRedeemRequestSchema.properties.code, expiresAt: Type.String({ minLength: 1 }) },
+  { additionalProperties: false },
+);
+export type AccountControlCodeCreated = Static<typeof AccountControlCodeCreatedSchema>;
 
 export const AccountPairingJoinRequestSchema = Type.Object(
   { code: Type.String({ minLength: 1, maxLength: 64 }) },
@@ -292,6 +312,29 @@ export const AccountSetSharingPolicyRequestSchema = Type.Object(
   { additionalProperties: false },
 );
 export type AccountSetSharingPolicyRequest = Static<typeof AccountSetSharingPolicyRequestSchema>;
+
+/** P-12/P-13: turns the account vault backend on or off (detailed design §6.11). */
+export const AccountSetVaultSyncRequestSchema = Type.Object(
+  { enabled: Type.Boolean() },
+  { additionalProperties: false },
+);
+export type AccountSetVaultSyncRequest = Static<typeof AccountSetVaultSyncRequestSchema>;
+
+/** §6.9: the user chooses which side wins a suspected vault rollback. */
+export const AccountResolveVaultRollbackRequestSchema = Type.Object(
+  { choice: Type.Union([Type.Literal("remote"), Type.Literal("local")]) },
+  { additionalProperties: false },
+);
+export type AccountResolveVaultRollbackRequest = Static<
+  typeof AccountResolveVaultRollbackRequestSchema
+>;
+
+/** P-08/P-19: marks one local security notice as read; the id is never a secret. */
+export const AccountDismissAlertRequestSchema = Type.Object(
+  { alertId: Type.String({ minLength: 1, maxLength: 128 }) },
+  { additionalProperties: false },
+);
+export type AccountDismissAlertRequest = Static<typeof AccountDismissAlertRequestSchema>;
 
 /** A device fingerprint, `k3m9-x2pq-7tvd` (overview §8.1). */
 export function deviceFingerprint(deviceId: string): string {

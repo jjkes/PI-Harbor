@@ -125,7 +125,19 @@ export type QueuedTurnSummary = {
   position: number;
   /** Set only for promoted entries; entries arrive in delivery order. */
   priority?: number;
+  review?: "unresolved" | "legacy";
   createdAt: string;
+};
+
+export type AgentQueueListResult = {
+  entries: QueuedTurnSummary[];
+  queueHeld?: boolean;
+};
+
+export type AgentQueueDismissReviewedRequest = {
+  sessionId: string;
+  turnId: string;
+  kind: NonNullable<QueuedTurnSummary["review"]>;
 };
 
 export type AgentQueuePushRequest = {
@@ -142,6 +154,15 @@ export type AgentQueueChangedEvent = {
   sessionId: string;
   entries: QueuedTurnSummary[];
 };
+
+/** Relay queue events invalidate a snapshot; they never carry peer queue contents. */
+export type AgentQueueInvalidatedEvent = {
+  reason: "remote.queue.changed";
+  hostKey: string;
+  sessionId: string;
+};
+
+export type AgentQueueNotification = AgentQueueChangedEvent | AgentQueueInvalidatedEvent;
 
 export type AgentCompactRequest = {
   sessionId: string;

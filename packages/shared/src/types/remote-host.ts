@@ -7,7 +7,7 @@
  * Companion of `RemoteHostRecord` inside main (which additionally carries
  * `deviceToken`). See ADR 0286 §Registry and R2b pairing UX.
  */
-import type { RacpProjectSummary, RacpSessionMode, RacpPermissionMode } from "../racp.js";
+import type { RacpApprovalRequest, RacpInputRequest, RacpProjectSummary, RacpSessionMode, RacpPermissionMode } from "../racp.js";
 import type { SessionSummary } from "./sessions.js";
 import type { ProviderImportSummary } from "../provider-sync.js";
 import type { AskToolRequest, ToolPermissionRequest } from "./agent.js";
@@ -20,8 +20,27 @@ import type { AskToolRequest, ToolPermissionRequest } from "./agent.js";
  * - `ssh`: a host the desktop bootstrapped itself and keeps a port forward
  *   open for (spec §5.2). The stored URL is derived from that forward, so the
  *   SSH descriptor is the durable half of the record.
+ * - `relay`: an account-scoped host with negotiated controls. Its URL is display-only;
+ *   neither credentials nor routing metadata belong in the paired registry.
  */
-export type RemoteHostTransport = "direct" | "ssh";
+export type RemoteHostTransport = "direct" | "ssh" | "relay";
+
+/** Only scoped, single-request decisions cross the relay renderer boundary. */
+export type RelayApprovalDecision = "allow-once" | "deny" | "reject";
+export type RelayPendingApproval = Pick<RacpApprovalRequest,
+  "id" | "turnId" | "expiresAt" | "kind" | "summary" | "toolName" | "title" | "question" | "risk"
+> & { allowedDecisions: RelayApprovalDecision[] };
+export type RelayPendingInput = Pick<RacpInputRequest, "id" | "turnId" | "expiresAt" | "questions">;
+export type RelayPendingDecisions = {
+  sessionId: string;
+  canApprove: boolean;
+  canAnswer: boolean;
+  approvals: RelayPendingApproval[];
+  inputs: RelayPendingInput[];
+};
+export type RelayRespondApproval = { sessionId: string; turnId: string; approvalId: string; decision: RelayApprovalDecision };
+export type RelayRespondInput = { sessionId: string; turnId: string; inputId: string; answers: (string[] | null)[] };
+export type RelayDecisionsChanged = { hostKey: string; sessionId: string };
 
 /**
  * How the desktop authenticates the SSH session itself.

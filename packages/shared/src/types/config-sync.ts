@@ -155,6 +155,46 @@ export type ConfigSyncState = {
   pendingApprovals: ConfigSyncPendingApproval[];
   mappings: ConfigSyncProjectMapping[];
   preview?: ConfigSyncPreview;
+  /** Which backend is active (detailed design §6.5, §6.8, task HC-11). */
+  backend?: ConfigSyncBackend | null;
+  /** Account-vault detail when the account backend is configured. */
+  account?: ConfigSyncAccountState;
+};
+
+export type ConfigSyncBackend = "s3" | "account";
+
+/**
+ * §6.10: the rotation record's public projection. `stagedVaultId` is absent
+ * while a rotation is only pending (`phase: "pending"`); a staged rotation
+ * names the vault this device moved to.
+ */
+export type ConfigSyncAccountRotation = {
+  stagedVaultId?: string;
+  phase: string;
+};
+
+/** §6.9: a suspected rollback recorded by the account backend. */
+export type ConfigSyncAccountRollback = {
+  localRevision: string;
+  remoteRevision: string;
+  detectedAt: string;
+};
+
+/** §6.9: a fork observed through a peer device head. */
+export type ConfigSyncAccountFork = {
+  peerDeviceId: string;
+  peerRevision: string;
+};
+
+/** §6.8: the account half of `configSync.getState`'s public state. */
+export type ConfigSyncAccountState = {
+  vaultId: string;
+  generation: number;
+  authRequired: boolean;
+  credentialsExpiring: boolean;
+  rotation?: ConfigSyncAccountRotation;
+  rollback?: ConfigSyncAccountRollback;
+  fork?: ConfigSyncAccountFork;
 };
 
 export type ConfigSyncConfigureInput = {

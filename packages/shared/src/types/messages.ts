@@ -112,6 +112,11 @@ export type UiMessage = {
   };
   /** Authenticated agent-to-agent provenance; never inferred from message text. */
   sessionMessage?: SessionMessageOrigin;
+  /**
+   * Remote device that started this turn (detailed design §4.12, P-16).
+   * Supplied by the Host from its signed trust chain; local messages omit it.
+   */
+  origin?: { deviceId: string; label: string };
   /** Present only on the durable user row created by a Live Voice operation. */
   voiceOrigin?: VoiceOrigin;
   /** Files or images associated with a user turn, kept separate from text. */

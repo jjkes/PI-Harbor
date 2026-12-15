@@ -159,6 +159,11 @@ export const IPC = {
     agentStop: "pi-harbor/agent/stop",
     agentQueuePush: "pi-harbor/agent/queue/push",
     agentQueueList: "pi-harbor/agent/queue/list",
+    agentQueueResume: "pi-harbor/agent/queue/resume",
+    relayPendingDecisions: "pi-harbor/relay/decisions/pending",
+    relayRespondApproval: "pi-harbor/relay/decisions/approval",
+    relayRespondInput: "pi-harbor/relay/decisions/input",
+    agentQueueDismissReviewed: "pi-harbor/agent/queue/dismissReviewed",
     agentQueueRemove: "pi-harbor/agent/queue/remove",
     agentQueuePrioritize: "pi-harbor/agent/queue/prioritize",
     agentQueueReorder: "pi-harbor/agent/queue/reorder",
@@ -527,6 +532,8 @@ export const IPC = {
     accountSignOut: "pi-harbor/account/signOut",
     accountChangePassword: "pi-harbor/account/changePassword",
     accountSetDeviceLabel: "pi-harbor/account/setDeviceLabel",
+    accountCreateControlCode: "pi-harbor/account/createControlCode",
+    accountAuthorizeControlCode: "pi-harbor/account/authorizeControlCode",
     accountPairingCreate: "pi-harbor/account/pairingCreate",
     accountPairingJoin: "pi-harbor/account/pairingJoin",
     accountPairingAccept: "pi-harbor/account/pairingAccept",
@@ -539,6 +546,9 @@ export const IPC = {
     accountClearPendingDevice: "pi-harbor/account/clearPendingDevice",
     accountSetSharing: "pi-harbor/account/setSharing",
     accountSetSharingPolicy: "pi-harbor/account/setSharingPolicy",
+    accountSetVaultSync: "pi-harbor/account/setVaultSync",
+    accountResolveVaultRollback: "pi-harbor/account/resolveVaultRollback",
+    accountDismissAlert: "pi-harbor/account/dismissAlert",
   },
   event: {
     /** The whole desensitised account state after any account mutation. */
@@ -560,6 +570,7 @@ export const IPC = {
     /** BTW side-question runs (ADR 0346); never multiplexed on agentMessage. */
     btwMessage: "pi-harbor/btw/event/message",
     agentQueueChanged: "pi-harbor/agent/event/queueChanged",
+    relayDecisionsChanged: "pi-harbor/relay/event/decisionsChanged",
     hostStatus: "pi-harbor/app/event/hostStatus",
     toast: "pi-harbor/app/event/toast",
     /**
@@ -621,6 +632,29 @@ export const IPC = {
     terminalChanged: "pi-harbor/terminal/event/changed",
   },
 } as const;
+
+export function isRelayDecisionChannel(channel: string): boolean {
+  return channel === IPC.invoke.relayPendingDecisions || channel === IPC.invoke.relayRespondApproval ||
+    channel === IPC.invoke.relayRespondInput;
+}
+
+/** IPC accepts no caller-supplied context, permission mode or persistent decision. */
+export function isRelayDecisionInvocation(channel: string, value: unknown): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const request = value as Record<string, unknown>;
+  const id = (input: unknown) => typeof input === "string" && input.length > 0 && input.trim() === input;
+  const keys = Object.keys(request);
+  if (!id(request.sessionId)) return false;
+  if (channel === IPC.invoke.relayPendingDecisions) return keys.length === 1;
+  if (keys.length !== 4 || !id(request.turnId)) return false;
+  if (channel === IPC.invoke.relayRespondApproval) {
+    return id(request.approvalId) && typeof request.decision === "string" &&
+      ["allow-once", "deny", "reject"].includes(request.decision);
+  }
+  return channel === IPC.invoke.relayRespondInput && id(request.inputId) && Array.isArray(request.answers) &&
+    request.answers.length > 0 && Array.from(request.answers).every(answer => answer === null ||
+      (Array.isArray(answer) && answer.length > 0 && Array.from(answer).every(text => typeof text === "string" && text.trim())));
+}
 
 export const IPC_WHITELIST = new Set<string>([
   ...Object.values(IPC.invoke),

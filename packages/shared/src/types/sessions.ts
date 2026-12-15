@@ -31,6 +31,8 @@ export type SessionCapabilities = {
   canConfigureModel?: boolean;
   canAttach?: boolean;
   canSteer?: boolean;
+  canQueue?: boolean;
+  canResumeQueue?: boolean;
   canEditMessages?: boolean;
   canUseLocalTools?: boolean;
   canUseTerminal?: boolean;

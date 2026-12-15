@@ -244,6 +244,30 @@ export const RacpRemoteErrorSchema = Type.Object({
 });
 export type RacpRemoteError = Static<typeof RacpRemoteErrorSchema>;
 
+/**
+ * The remote device that started a turn (detailed design §4.12). Resolved at
+ * emit time from the signed account ledger through the Agent Host's
+ * `resolveOrigin` option, never from a `Principal` or request parameters.
+ */
+export const RacpTurnOriginSchema = Type.Object({
+  deviceId: Type.String({ minLength: 1 }),
+  label: Type.String(),
+});
+export type RacpTurnOrigin = Static<typeof RacpTurnOriginSchema>;
+
+/** Why a Host canceled or aborted a turn; snake_case, matching `bye.reason` (§4.7). */
+export const RACP_TURN_END_REASONS = [
+  "consent_withdrawn",
+  "device_removed",
+  "host_sharing_disabled",
+] as const;
+export type RacpTurnEndReason = (typeof RACP_TURN_END_REASONS)[number];
+export const RacpTurnEndReasonSchema = Type.Union([
+  Type.Literal("consent_withdrawn"),
+  Type.Literal("device_removed"),
+  Type.Literal("host_sharing_disabled"),
+]);
+
 export const RacpTurnSchema = Type.Object({
   id: Type.String({ minLength: 1 }),
   sessionId: Type.String({ minLength: 1 }),
@@ -255,6 +279,8 @@ export const RacpTurnSchema = Type.Object({
   startedAt: Type.Optional(Type.String()),
   endedAt: Type.Optional(Type.String()),
   error: Type.Optional(RacpRemoteErrorSchema),
+  /** Set only for a turn a remote account device started (§4.12). */
+  origin: Type.Optional(RacpTurnOriginSchema),
 });
 export type RacpTurn = Static<typeof RacpTurnSchema>;
 
@@ -272,6 +298,8 @@ export const RACP_EVENT_KINDS = [
   "session.changed",
   "session.archived",
   "host.changed",
+  "queue.held",
+  "queue.resumed",
   "turn.queued",
   "turn.started",
   "turn.completed",
@@ -292,7 +320,7 @@ export const RACP_EVENT_KINDS = [
   "resync.required",
 ] as const;
 export type RacpEventKind = (typeof RACP_EVENT_KINDS)[number];
-export const RacpEventKindSchema = Type.Union([Type.Literal("session.created"), Type.Literal("session.changed"), Type.Literal("session.archived"), Type.Literal("host.changed"), Type.Literal("turn.queued"), Type.Literal("turn.started"), Type.Literal("turn.completed"), Type.Literal("turn.interrupted"), Type.Literal("turn.failed"), Type.Literal("turn.canceled"), Type.Literal("turn.activity"), Type.Literal("item.started"), Type.Literal("item.delta"), Type.Literal("item.completed"), Type.Literal("tool.progress"), Type.Literal("terminal.changed"), Type.Literal("terminal.output"), Type.Literal("approval.requested"), Type.Literal("approval.resolved"), Type.Literal("input.requested"), Type.Literal("input.resolved"), Type.Literal("resync.required")]);
+export const RacpEventKindSchema = Type.Union([Type.Literal("session.created"), Type.Literal("session.changed"), Type.Literal("session.archived"), Type.Literal("host.changed"), Type.Literal("queue.held"), Type.Literal("queue.resumed"), Type.Literal("turn.queued"), Type.Literal("turn.started"), Type.Literal("turn.completed"), Type.Literal("turn.interrupted"), Type.Literal("turn.failed"), Type.Literal("turn.canceled"), Type.Literal("turn.activity"), Type.Literal("item.started"), Type.Literal("item.delta"), Type.Literal("item.completed"), Type.Literal("tool.progress"), Type.Literal("terminal.changed"), Type.Literal("terminal.output"), Type.Literal("approval.requested"), Type.Literal("approval.resolved"), Type.Literal("input.requested"), Type.Literal("input.resolved"), Type.Literal("resync.required")]);
 
 /**
  * Ephemeral kinds are delivered live, never sequenced, never replayed, and
@@ -352,8 +380,25 @@ export const RacpItemSummarySchema = Type.Object({
   nestedParentToolCallId: Type.Optional(Type.String()),
   agentName: Type.Optional(Type.String()),
   content: Type.Unknown(),
+  /** Origin of the remote device that started this item's turn (persisted, §4.12). */
+  origin: Type.Optional(RacpTurnOriginSchema),
 });
 export type RacpItemSummary = Static<typeof RacpItemSummarySchema>;
+
+/**
+ * Payload shape of a `turn.*` event (detailed design §4.12). `reason` and
+ * `origin` are optional additions: a peer that does not know them still reads
+ * the event (the envelope keeps `payload` open, and the fields are additive),
+ * and a peer that knows them accepts events carrying neither. The object stays
+ * open because turn events carry their own fields (`turn`, `event`, ...).
+ */
+export const RacpTurnEventPayloadSchema = Type.Object({
+  turn: Type.Optional(RacpTurnSchema),
+  event: Type.Optional(Type.Unknown()),
+  reason: Type.Optional(RacpTurnEndReasonSchema),
+  origin: Type.Optional(RacpTurnOriginSchema),
+});
+export type RacpTurnEventPayload = Static<typeof RacpTurnEventPayloadSchema>;
 
 export const RACP_TOOL_APPROVAL_DECISIONS = ["allow-once", "allow-session", "deny"] as const;
 export type RacpToolApprovalDecision = (typeof RACP_TOOL_APPROVAL_DECISIONS)[number];
@@ -493,6 +538,7 @@ export const RacpSessionSnapshotSchema = Type.Object({
   session: RacpSessionSchema,
   activeTurn: Type.Optional(RacpTurnSchema),
   queuedTurns: Type.Array(RacpTurnSchema),
+  queueHeld: Type.Optional(Type.Boolean()),
   items: Type.Array(RacpItemSummarySchema),
   activeItems: Type.Array(RacpItemSummarySchema),
   pendingApprovals: Type.Array(RacpApprovalRequestSchema),
@@ -504,6 +550,34 @@ export const RacpSessionSnapshotSchema = Type.Object({
 });
 export type RacpSessionSnapshot = Static<typeof RacpSessionSnapshotSchema>;
 
+export const RacpQueueResumeParamsSchema = Type.Object({
+  sessionId: Type.String({ minLength: 1 }),
+}, { additionalProperties: false });
+export type RacpQueueResumeParams = Static<typeof RacpQueueResumeParamsSchema>;
+
+export const RacpQueueResumeResultSchema = Type.Object({
+  released: Type.Boolean(),
+  queued: Type.Integer({ minimum: 0 }),
+});
+export type RacpQueueResumeResult = Static<typeof RacpQueueResumeResultSchema>;
+
+/**
+ * Read-only lookup for a durable user message by its client-chosen id
+ * (detailed design §4.14, HP-13). The App uses it after an epoch change, when
+ * the in-memory idempotency table no longer holds the original admission.
+ */
+export const RacpFindMessageParamsSchema = Type.Object({
+  sessionId: Type.String({ minLength: 1 }),
+  userMessageId: Type.String({ minLength: 1 }),
+}, { additionalProperties: false });
+export type RacpFindMessageParams = Static<typeof RacpFindMessageParamsSchema>;
+
+export const RacpFindMessageResultSchema = Type.Object({
+  found: Type.Boolean(),
+  turnId: Type.Optional(Type.String({ minLength: 1 })),
+});
+export type RacpFindMessageResult = Static<typeof RacpFindMessageResultSchema>;
+
 // ---------------------------------------------------------------------------
 // Initialization (spec §3)
 // ---------------------------------------------------------------------------
@@ -514,6 +588,11 @@ export const RacpClientCapabilitiesSchema = Type.Object({
   inputRequests: Type.Optional(Type.Boolean()),
   attachments: Type.Optional(Type.Boolean()),
   turnQueue: Type.Optional(Type.Boolean()),
+  relayText: Type.Optional(Type.Boolean()),
+  relayStop: Type.Optional(Type.Boolean()),
+  relayApprovals: Type.Optional(Type.Boolean()),
+  relayInputs: Type.Optional(Type.Boolean()),
+  queueResume: Type.Optional(Type.Boolean()),
   hostEvents: Type.Optional(Type.Boolean()),
   history: Type.Optional(Type.Boolean()),
   toolRelay: Type.Optional(Type.Boolean()),
@@ -522,12 +601,19 @@ export const RacpClientCapabilitiesSchema = Type.Object({
 
 export const RacpServerCapabilitiesSchema = Type.Object({
   eventReplay: Type.Boolean(),
+  /** Only Hosts advertising this flag honor `events/subscribe.kinds`. */
+  eventKindFilter: Type.Optional(Type.Boolean()),
   snapshot: Type.Boolean(),
   approvals: Type.Boolean(),
   inputRequests: Type.Boolean(),
   attachments: Type.Boolean(),
   serverRequests: Type.Boolean(),
   turnQueue: Type.Boolean(),
+  relayText: Type.Optional(Type.Boolean()),
+  relayStop: Type.Optional(Type.Boolean()),
+  relayApprovals: Type.Optional(Type.Boolean()),
+  relayInputs: Type.Optional(Type.Boolean()),
+  queueResume: Type.Optional(Type.Boolean()),
   hostEvents: Type.Boolean(),
   history: Type.Boolean(),
   remoteHostProfile: Type.Boolean(),
@@ -649,6 +735,8 @@ export const RACP_OPERATIONS = {
   "session/create": { role: "controller", profile: "v1", mutation: true },
   "session/attach": { role: "viewer", profile: "v1", mutation: false },
   "session/history": { role: "viewer", profile: "v1", mutation: false },
+  /** Read-only lookup of a persisted user message by id, with its turn (HP-13, §4.14). */
+  "session/findMessage": { role: "viewer", profile: "v1", mutation: false },
   "events/subscribe": { role: "viewer", profile: "v1", mutation: false },
   "events/unsubscribe": { role: "viewer", profile: "v1", mutation: false },
   "events/ack": { role: "viewer", profile: "v1", mutation: false },
@@ -658,6 +746,7 @@ export const RACP_OPERATIONS = {
   "turn/interrupt": { role: "controller", profile: "v1", mutation: true },
   "turn/cancel": { role: "controller", profile: "v1", mutation: true },
   "turn/prioritize": { role: "controller", profile: "v1", mutation: true },
+  "queue/resume": { role: "controller", profile: "v1", mutation: true },
   "approval/respond": { role: "approver", profile: "v1", mutation: true },
   "input/respond": { role: "controller", profile: "v1", mutation: true },
   "attachment/create": { role: "controller", profile: "v1", mutation: true },
@@ -872,6 +961,16 @@ export const LOCAL_AGENT_EVENT_TYPES: readonly AgentEvent["type"][] = [
   "status",
 ];
 
+export const RELAY_SUBJECT_PREFIX = "relay:";
+
+/** Recognize stable relay subjects without normalizing either identity. */
+export function parseAccountDeviceSubject(subject: string): { accountId: string; deviceId: string } | null {
+  if (!subject.startsWith(RELAY_SUBJECT_PREFIX)) return null;
+  const [accountId, deviceId, extra] = subject.slice(RELAY_SUBJECT_PREFIX.length).split(":", 3);
+  if (!accountId || !deviceId || extra !== undefined || /\s/.test(subject)) return null;
+  return { accountId, deviceId };
+}
+
 // ---------------------------------------------------------------------------
 // Remote permission ceiling (spec §7.3, security §4.3)
 // ---------------------------------------------------------------------------
@@ -892,14 +991,16 @@ export type RacpCeilingInput = {
   approverOverride: boolean;
 };
 
+export function isCeilingExempt(input: Omit<RacpCeilingInput, "sessionMode">): boolean {
+  return (input.pairedDevice && !input.policy.applyCeilingToPairedDevices) || input.approverOverride;
+}
+
 /**
  * The mode a remote-initiated turn actually runs under: the lower of the
  * session mode and the ceiling, unless the principal is exempt.
  */
 export function effectiveRemotePermissionMode(input: RacpCeilingInput): RacpPermissionMode {
-  const exempt =
-    (input.pairedDevice && !input.policy.applyCeilingToPairedDevices) || input.approverOverride;
-  if (exempt) return input.sessionMode;
+  if (isCeilingExempt(input)) return input.sessionMode;
   const ceiling = input.policy.remoteMaxPermissionMode;
   return PERMISSION_MODE_RANK[input.sessionMode] <= PERMISSION_MODE_RANK[ceiling]
     ? input.sessionMode
@@ -1007,6 +1108,12 @@ export const RACP_SCHEMAS = {
   EventEnvelope: RacpEventEnvelopeSchema,
   ItemSummary: RacpItemSummarySchema,
   SessionSnapshot: RacpSessionSnapshotSchema,
+  QueueResumeParams: RacpQueueResumeParamsSchema,
+  QueueResumeResult: RacpQueueResumeResultSchema,
+  TurnOrigin: RacpTurnOriginSchema,
+  TurnEventPayload: RacpTurnEventPayloadSchema,
+  FindMessageParams: RacpFindMessageParamsSchema,
+  FindMessageResult: RacpFindMessageResultSchema,
   ApprovalRequest: RacpApprovalRequestSchema,
   ApprovalResponse: RacpApprovalResponseSchema,
   ApprovalResult: RacpApprovalResultSchema,

@@ -434,6 +434,22 @@
           },
           "details": {}
         }
+      },
+      "origin": {
+        "type": "object",
+        "required": [
+          "deviceId",
+          "label"
+        ],
+        "properties": {
+          "deviceId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "label": {
+            "type": "string"
+          }
+        }
       }
     }
   },
@@ -521,6 +537,14 @@
           {
             "type": "string",
             "const": "host.changed"
+          },
+          {
+            "type": "string",
+            "const": "queue.held"
+          },
+          {
+            "type": "string",
+            "const": "queue.resumed"
           },
           {
             "type": "string",
@@ -674,7 +698,23 @@
       "agentName": {
         "type": "string"
       },
-      "content": {}
+      "content": {},
+      "origin": {
+        "type": "object",
+        "required": [
+          "deviceId",
+          "label"
+        ],
+        "properties": {
+          "deviceId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "label": {
+            "type": "string"
+          }
+        }
+      }
     }
   },
   "SessionSnapshot": {
@@ -932,6 +972,22 @@
               },
               "details": {}
             }
+          },
+          "origin": {
+            "type": "object",
+            "required": [
+              "deviceId",
+              "label"
+            ],
+            "properties": {
+              "deviceId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "label": {
+                "type": "string"
+              }
+            }
           }
         }
       },
@@ -1056,9 +1112,28 @@
                 },
                 "details": {}
               }
+            },
+            "origin": {
+              "type": "object",
+              "required": [
+                "deviceId",
+                "label"
+              ],
+              "properties": {
+                "deviceId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "label": {
+                  "type": "string"
+                }
+              }
             }
           }
         }
+      },
+      "queueHeld": {
+        "type": "boolean"
       },
       "items": {
         "type": "array",
@@ -1125,7 +1200,23 @@
             "agentName": {
               "type": "string"
             },
-            "content": {}
+            "content": {},
+            "origin": {
+              "type": "object",
+              "required": [
+                "deviceId",
+                "label"
+              ],
+              "properties": {
+                "deviceId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "label": {
+                  "type": "string"
+                }
+              }
+            }
           }
         }
       },
@@ -1194,7 +1285,23 @@
             "agentName": {
               "type": "string"
             },
-            "content": {}
+            "content": {},
+            "origin": {
+              "type": "object",
+              "required": [
+                "deviceId",
+                "label"
+              ],
+              "properties": {
+                "deviceId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "label": {
+                  "type": "string"
+                }
+              }
+            }
           }
         }
       },
@@ -1451,6 +1558,260 @@
       },
       "generatedAt": {
         "type": "string"
+      }
+    }
+  },
+  "QueueResumeParams": {
+    "type": "object",
+    "required": [
+      "sessionId"
+    ],
+    "properties": {
+      "sessionId": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "additionalProperties": false
+  },
+  "QueueResumeResult": {
+    "type": "object",
+    "required": [
+      "released",
+      "queued"
+    ],
+    "properties": {
+      "released": {
+        "type": "boolean"
+      },
+      "queued": {
+        "type": "integer",
+        "minimum": 0
+      }
+    }
+  },
+  "TurnOrigin": {
+    "type": "object",
+    "required": [
+      "deviceId",
+      "label"
+    ],
+    "properties": {
+      "deviceId": {
+        "type": "string",
+        "minLength": 1
+      },
+      "label": {
+        "type": "string"
+      }
+    }
+  },
+  "TurnEventPayload": {
+    "type": "object",
+    "properties": {
+      "turn": {
+        "type": "object",
+        "required": [
+          "id",
+          "sessionId",
+          "status",
+          "admission",
+          "effectivePermissionMode"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "sessionId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "queued"
+              },
+              {
+                "type": "string",
+                "const": "running"
+              },
+              {
+                "type": "string",
+                "const": "waiting_approval"
+              },
+              {
+                "type": "string",
+                "const": "waiting_input"
+              },
+              {
+                "type": "string",
+                "const": "completed"
+              },
+              {
+                "type": "string",
+                "const": "interrupted"
+              },
+              {
+                "type": "string",
+                "const": "failed"
+              },
+              {
+                "type": "string",
+                "const": "canceled"
+              }
+            ]
+          },
+          "admission": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "reject_if_busy"
+              },
+              {
+                "type": "string",
+                "const": "queue"
+              }
+            ]
+          },
+          "queuePosition": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "effectivePermissionMode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "ask"
+              },
+              {
+                "type": "string",
+                "const": "accept-edits"
+              },
+              {
+                "type": "string",
+                "const": "auto"
+              }
+            ]
+          },
+          "idempotencyKey": {
+            "type": "string"
+          },
+          "startedAt": {
+            "type": "string"
+          },
+          "endedAt": {
+            "type": "string"
+          },
+          "error": {
+            "type": "object",
+            "required": [
+              "code",
+              "message",
+              "retriable",
+              "traceId"
+            ],
+            "properties": {
+              "code": {
+                "type": "string",
+                "minLength": 1
+              },
+              "message": {
+                "type": "string"
+              },
+              "retriable": {
+                "type": "boolean"
+              },
+              "traceId": {
+                "type": "string"
+              },
+              "details": {}
+            }
+          },
+          "origin": {
+            "type": "object",
+            "required": [
+              "deviceId",
+              "label"
+            ],
+            "properties": {
+              "deviceId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "label": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "event": {},
+      "reason": {
+        "anyOf": [
+          {
+            "type": "string",
+            "const": "consent_withdrawn"
+          },
+          {
+            "type": "string",
+            "const": "device_removed"
+          },
+          {
+            "type": "string",
+            "const": "host_sharing_disabled"
+          }
+        ]
+      },
+      "origin": {
+        "type": "object",
+        "required": [
+          "deviceId",
+          "label"
+        ],
+        "properties": {
+          "deviceId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "label": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "FindMessageParams": {
+    "type": "object",
+    "required": [
+      "sessionId",
+      "userMessageId"
+    ],
+    "properties": {
+      "sessionId": {
+        "type": "string",
+        "minLength": 1
+      },
+      "userMessageId": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "additionalProperties": false
+  },
+  "FindMessageResult": {
+    "type": "object",
+    "required": [
+      "found"
+    ],
+    "properties": {
+      "found": {
+        "type": "boolean"
+      },
+      "turnId": {
+        "type": "string",
+        "minLength": 1
       }
     }
   },
@@ -2066,6 +2427,21 @@
           "turnQueue": {
             "type": "boolean"
           },
+          "relayText": {
+            "type": "boolean"
+          },
+          "relayStop": {
+            "type": "boolean"
+          },
+          "relayApprovals": {
+            "type": "boolean"
+          },
+          "relayInputs": {
+            "type": "boolean"
+          },
+          "queueResume": {
+            "type": "boolean"
+          },
           "hostEvents": {
             "type": "boolean"
           },
@@ -2183,6 +2559,9 @@
           "eventReplay": {
             "type": "boolean"
           },
+          "eventKindFilter": {
+            "type": "boolean"
+          },
           "snapshot": {
             "type": "boolean"
           },
@@ -2199,6 +2578,21 @@
             "type": "boolean"
           },
           "turnQueue": {
+            "type": "boolean"
+          },
+          "relayText": {
+            "type": "boolean"
+          },
+          "relayStop": {
+            "type": "boolean"
+          },
+          "relayApprovals": {
+            "type": "boolean"
+          },
+          "relayInputs": {
+            "type": "boolean"
+          },
+          "queueResume": {
             "type": "boolean"
           },
           "hostEvents": {

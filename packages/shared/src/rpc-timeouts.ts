@@ -78,6 +78,8 @@ export const PROJECT_WORKSPACE_RPC_TIMEOUT_MS = 5 * 60_000;
  * `configSync.syncNow` is a Host-owned multi-step operation. It has no
  * whole-request deadline: individual S3 requests retain their own bounds, and
  * navigating away from Settings only detaches the renderer from the request.
+ * `configSync.account.stageRotation` builds a whole staged vault (pull, merge,
+ * upload, apply), so it is Host-owned in the same way.
  * Host/process shutdown remains the lifecycle boundary.
  */
 
@@ -93,11 +95,11 @@ export function isRpcTimeoutError(error: unknown): boolean {
 }
 
 /**
- * Return the transport deadline for an RPC call. `configSync.syncNow` is
- * Host-owned and has no aggregate deadline; individual S3 requests keep their
- * own bounds. Renderer navigation does not cancel the Main/Host request, while
- * process shutdown remains the lifecycle boundary. Other methods keep their
- * explicit ceilings.
+ * Return the transport deadline for an RPC call. `configSync.syncNow` and
+ * `configSync.account.stageRotation` are Host-owned and have no aggregate
+ * deadline; individual vault requests keep their own bounds. Renderer
+ * navigation does not cancel the Main/Host request, while process shutdown
+ * remains the lifecycle boundary. Other methods keep their explicit ceilings.
  */
 export function rpcTimeoutMs(
   method: string,
@@ -108,7 +110,9 @@ export function rpcTimeoutMs(
     return WORKTREE_DELEGATE_RPC_TIMEOUT_MS;
   }
   if (method.startsWith("projectWorkspace.")) return PROJECT_WORKSPACE_RPC_TIMEOUT_MS;
-  if (method === "configSync.syncNow") return undefined;
+  if (method === "configSync.syncNow" || method === "configSync.account.stageRotation") {
+    return undefined;
+  }
   if (method === "tools.execute" || method === "tools.workspaceExecute") return undefined;
   return DEFAULT_RPC_TIMEOUT_MS;
 }

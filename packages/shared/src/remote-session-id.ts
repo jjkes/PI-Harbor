@@ -11,6 +11,12 @@
  */
 export const REMOTE_SESSION_PREFIX = "remote:";
 
+/** Account hosts are not paired registry entries, even while disconnected. */
+export const RELAY_HOST_PREFIX = "relay-";
+export function isRelayHostKey(key: string): boolean {
+  return key.startsWith(RELAY_HOST_PREFIX);
+}
+
 /** Namespace of an imported Pi CLI session, whose runtime keeps its own context. */
 export const NATIVE_PI_SESSION_PREFIX = "native-pi:";
 
