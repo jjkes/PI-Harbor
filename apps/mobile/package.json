@@ -1,0 +1,46 @@
+{
+  "name": "@pi-harbor/mobile",
+  "version": "0.3.3",
+  "private": true,
+  "description": "Pi Harbor on Android: it drives remote Hosts through the account relay and never runs an agent itself (android app design §0.1)",
+  "scripts": {
+    "build": "node ../../scripts/relay-config.mjs --root ../.. --dev --out apps/mobile/src/generated/relay-config.ts",
+    "build:release": "node ../../scripts/relay-config.mjs --root ../.. --out apps/mobile/src/generated/relay-config.ts",
+    "typecheck": "node ../../scripts/relay-config.mjs --root ../.. --dev --out apps/mobile/src/generated/relay-config.ts && tsc -p tsconfig.json --noEmit",
+    "test": "node ../../scripts/relay-config.mjs --root ../.. --dev --out apps/mobile/src/generated/relay-config.ts && vitest run",
+    "start": "react-native start",
+    "android": "react-native run-android"
+  },
+  "dependencies": {
+    "@noble/ciphers": "2.4.0",
+    "@noble/curves": "2.5.0",
+    "@noble/hashes": "2.5.0",
+    "@pi-harbor/i18n": "workspace:*",
+    "@pi-harbor/racp": "workspace:*",
+    "@pi-harbor/relay-client": "workspace:*",
+    "@pi-harbor/shared": "workspace:*",
+    "@react-navigation/bottom-tabs": "7.22.1",
+    "@react-navigation/native": "7.5.3",
+    "@react-navigation/native-stack": "7.21.2",
+    "lucide-react-native": "1.31.0",
+    "react": "19.2.8",
+    "react-native": "0.87.1",
+    "react-native-get-random-values": "2.1.0",
+    "react-native-safe-area-context": "5.11.1",
+    "react-native-screens": "4.31.0",
+    "react-native-svg": "15.16.2"
+  },
+  "devDependencies": {
+    "@babel/plugin-transform-export-namespace-from": "7.29.7",
+    "@react-native-community/cli": "21.1.2",
+    "@react-native-community/cli-platform-android": "21.1.2",
+    "@react-native/babel-preset": "0.87.1",
+    "@react-native/metro-config": "0.87.1",
+    "@types/node": "^24.13.3",
+    "@types/react": "^19.1.1",
+    "@types/react-test-renderer": "19.3.1",
+    "react-test-renderer": "19.2.8",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.11"
+  }
+}

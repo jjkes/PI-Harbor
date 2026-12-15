@@ -1,0 +1,126 @@
+import type { RacpApprovalRequest, RacpInputRequest } from "@pi-harbor/shared";
+import { describe, expect, it } from "vitest";
+
+import {
+  answersFor,
+  approvalCard,
+  inputCard,
+  PHONE_CONTRACT_DECISIONS,
+  PHONE_TOOL_DECISIONS,
+  removeCard,
+  upsertApproval,
+} from "./approvals";
+
+/*
+ * A-09 and A-10 (android app design §5.5): the phone offers only the decisions it
+ * can honour, and a device the Host did not make an approver gets a read-only card
+ * instead of buttons the Host would refuse.
+ */
+
+function approval(overrides: Partial<RacpApprovalRequest> = {}): RacpApprovalRequest {
+  return {
+    id: "ap-1",
+    sessionId: "s1",
+    turnId: "turn-1",
+    kind: "tool",
+    summary: "Run pnpm test",
+    expiresAt: "2026-12-01T00:30:00.000Z",
+    revision: 1,
+    allowedDecisions: ["allow-once", "allow-session", "deny"],
+    ...overrides,
+  };
+}
+
+function input(overrides: Partial<RacpInputRequest> = {}): RacpInputRequest {
+  return {
+    id: "in-1",
+    sessionId: "s1",
+    turnId: "turn-1",
+    expiresAt: "2026-12-01T00:30:00.000Z",
+    questions: [
+      { id: "q1", question: "Which database?", options: ["sqlite", "postgres"], multiSelect: false },
+      { id: "q2", question: "Anything else?", options: [], multiSelect: false },
+    ],
+    ...overrides,
+  };
+}
+
+describe("A-09, a tool approval", () => {
+  it("offers allow-once and deny, never a session-wide permission", () => {
+    const card = approvalCard(approval(), { isApprover: true });
+
+    expect(card.decisions).toEqual(["allow-once", "deny"]);
+    // The phone has no "always allow" (§5.5), so the Host's offer cannot leak in.
+    expect(card.decisions).not.toContain("allow-session");
+    expect(PHONE_TOOL_DECISIONS).toEqual(["allow-once", "deny"]);
+  });
+
+  it("keeps the Host's summary whole and shows the risk", () => {
+    const card = approvalCard(approval({ risk: "high", toolName: "bash" }), { isApprover: true });
+    expect(card.summary).toBe("Run pnpm test");
+    expect(card).toMatchObject({ risk: "high", toolName: "bash" });
+  });
+
+  it("is read-only when this device is not an approver", () => {
+    const card = approvalCard(approval(), { isApprover: false });
+    expect(card.readOnly).toBe(true);
+    expect(card.decisions).toEqual([]);
+  });
+
+  it("only offers what the Host actually allows", () => {
+    const card = approvalCard(approval({ allowedDecisions: ["deny"] }), { isApprover: true });
+    expect(card.decisions).toEqual(["deny"]);
+  });
+});
+
+describe("A-09, a plan or goal approval", () => {
+  it("leaves approval to the Host even when ask is available", () => {
+    const card = approvalCard(
+      approval({ kind: "plan", allowedDecisions: ["approve", "reject"], allowedPermissionModes: ["ask"] }),
+      { isApprover: true },
+    );
+    expect(card.decisions).toEqual(["reject"]);
+    expect(PHONE_CONTRACT_DECISIONS).toEqual(["reject"]);
+  });
+
+  it("offers no response when the Host's permission modes are incoherent", () => {
+    const request = approval({ kind: "goal", allowedDecisions: ["approve", "reject"], allowedPermissionModes: ["auto"] });
+    expect(approvalCard(request, { isApprover: true }).decisions).toEqual(["reject"]);
+    expect(approvalCard({ ...request, allowedPermissionModes: [] }, { isApprover: true }).decisions).toEqual([]);
+  });
+});
+
+describe("card lists", () => {
+  it("replaces a re-sent request instead of stacking a second card", () => {
+    const first = approvalCard(approval(), { isApprover: true });
+    const updated = approvalCard(approval({ summary: "Run pnpm test --watch" }), { isApprover: true });
+
+    const cards = upsertApproval(upsertApproval([], first), updated);
+    expect(cards).toHaveLength(1);
+    expect(cards[0]?.summary).toBe("Run pnpm test --watch");
+  });
+
+  it("drops a card when the request is resolved", () => {
+    const cards = upsertApproval([], approvalCard(approval(), { isApprover: true }));
+    expect(removeCard(cards, "ap-1")).toEqual([]);
+  });
+});
+
+describe("A-10, a question", () => {
+  it("keeps the options the Host sent and marks a free-text question", () => {
+    const card = inputCard(input(), { isApprover: true });
+    expect(card.questions[0]).toMatchObject({ id: "q1", options: ["sqlite", "postgres"] });
+    expect(card.questions[1]?.options).toEqual([]);
+    expect(card.readOnly).toBe(false);
+  });
+
+  it("is read-only when this device cannot answer", () => {
+    expect(inputCard(input(), { isApprover: false }).readOnly).toBe(true);
+  });
+
+  it("answers by position, with null for a skipped question", () => {
+    const card = inputCard(input(), { isApprover: true });
+    expect(answersFor(card, { q1: ["sqlite"] })).toEqual([["sqlite"], null]);
+    expect(answersFor(card, { q1: [], q2: ["later"] })).toEqual([null, ["later"]]);
+  });
+});
