@@ -10,6 +10,7 @@ import type {
 
 /** Who is calling. The local desktop uses an `owner` principal with `pairedDevice`. */
 export type Principal = {
+  kind?: "account-device";
   subject: string;
   roles: RacpRole[];
   /** The SSH-paired desktop device, exempt from the remote ceiling by default. */
@@ -68,14 +69,30 @@ export type TurnSteerRequest = {
   principal: Principal;
 };
 
-/** The pi runtime as the module drives it. Electron Main adapts its prompt,
+/**
+ * A failure the runtime adapter behind {@link RuntimePort} reports (design
+ * §4.9). Agent Host reads only `code`; each adapter maps its own transport
+ * field onto it (Electron Main's `errorCode`, a sidecar RPC code).
+ */
+export class RuntimePortError extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "RuntimePortError";
+    this.code = code;
+  }
+}
+
+/**
+ * The pi runtime as the module drives it. Electron Main adapts its prompt,
  * stop, abort, and asktool paths to this port; nothing here knows about IPC. */
 export interface RuntimePort {
   /** Inject one more user message into a running turn. Optional: a runtime that
    * cannot steer delivers a promoted block as consecutive turns instead. */
   steer?(request: TurnSteerRequest): Promise<{ accepted: boolean }>;
   prompt(request: TurnStartRequest): Promise<{ turnId: string }>;
-  stop(sessionId: string): Promise<{ requested: boolean }>;
+  stop(sessionId: string, turnId?: string): Promise<{ requested: boolean }>;
   abort(sessionId: string, turnId?: string): Promise<void>;
   respondInput(resolution: AskToolResolution): Promise<void>;
   /** Runtime-side busy state the event stream cannot see, e.g. a manual
@@ -87,6 +104,10 @@ export type QueuedTurnRecord = {
   id: string;
   sessionId: string;
   principalSubject: string;
+  /** Private authorization epoch, derived by Desktop Main, never supplied by the caller. */
+  relayScope?: string;
+  /** Private durable reservation. A restored token is evidence of uncertain delivery. */
+  deliveryToken?: string;
   content: string;
   sessionMessageId?: string;
   /** Client-chosen id for the durable user row (D288). */
@@ -120,6 +141,11 @@ export type QueueReorderDirection = "up" | "down";
 export interface QueueStore {
   listAll(): Promise<QueuedTurnRecord[]>;
   push(record: QueuedTurnRecord): Promise<void>;
+  /** Durable stores implement this pair. Only a fresh claim permits dispatch. */
+  claim?(sessionId: string, id: string): Promise<string | null>;
+  settle?(id: string, deliveryToken: string, outcome: "complete" | "release"): Promise<boolean>;
+  /** Legacy stores only: restore a removed head with its original priority and metadata. */
+  requeueFront?(record: QueuedTurnRecord): Promise<void>;
   remove(id: string): Promise<boolean>;
   /** Promote one entry to the end of its session's priority block ("send now"). */
   prioritize?(id: string): Promise<void>;
@@ -149,6 +175,14 @@ export interface SessionPort {
     sessionId: string,
     options: { limit: number; beforeItemId?: string },
   ): Promise<{ items: RacpItemSummary[]; hasMore: boolean }>;
+  /**
+   * Find one durable user message by its client-chosen id (detailed design
+   * §4.14). Optional: an adapter without a persisted message index omits it.
+   */
+  findMessage?(
+    sessionId: string,
+    userMessageId: string,
+  ): Promise<{ found: boolean; turnId?: string }>;
 }
 
 export class SystemClock implements Clock {
@@ -165,25 +199,52 @@ export class RandomIds implements IdSource {
 }
 
 export class MemoryQueueStore implements QueueStore {
-  private readonly records = new Map<string, QueuedTurnRecord>();
+  private readonly records: QueuedTurnRecord[] = [];
 
-  /** Delivery order: promoted entries first in click order, then by arrival. */
+  /** Delivery order: promoted entries first in click order, then explicit queue order. */
   async listAll(): Promise<QueuedTurnRecord[]> {
-    const records = [...this.records.values()];
-    const promoted = records
+    const promoted = this.records
       .filter((record): record is QueuedTurnRecord & { priority: number } => record.priority !== undefined)
       .sort((a, b) => a.priority - b.priority);
-    const rest = records
-      .filter((record) => record.priority === undefined)
-      .sort((a, b) => a.createdAt - b.createdAt);
+    const rest = this.records.filter((record) => record.priority === undefined);
     return [...promoted, ...rest];
   }
 
   async push(record: QueuedTurnRecord): Promise<void> {
-    this.records.set(record.id, record);
+    this.deleteRecord(record.id);
+    // Seed by arrival time, preserving ties and any explicit moves already made.
+    const next = this.records.findIndex((entry) => entry.createdAt > record.createdAt);
+    this.records.splice(next < 0 ? this.records.length : next, 0, record);
+  }
+
+  async requeueFront(record: QueuedTurnRecord): Promise<void> {
+    this.deleteRecord(record.id);
+    this.records.unshift(record);
+  }
+
+  async reorder(id: string, direction: QueueReorderDirection): Promise<boolean> {
+    const index = this.records.findIndex((entry) => entry.id === id);
+    const current = this.records[index];
+    if (!current || current.priority !== undefined) return false;
+    const step = direction === "up" ? -1 : 1;
+    for (let i = index + step; i >= 0 && i < this.records.length; i += step) {
+      const other = this.records[i];
+      if (other?.sessionId !== current.sessionId || other.priority !== undefined) continue;
+      this.records[index] = other;
+      this.records[i] = current;
+      return true;
+    }
+    return false;
   }
 
   async remove(id: string): Promise<boolean> {
-    return this.records.delete(id);
+    return this.deleteRecord(id);
+  }
+
+  private deleteRecord(id: string): boolean {
+    const index = this.records.findIndex((entry) => entry.id === id);
+    if (index < 0) return false;
+    this.records.splice(index, 1);
+    return true;
   }
 }

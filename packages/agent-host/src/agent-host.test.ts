@@ -9,8 +9,9 @@ import type {
   UiMessage,
 } from "@pi-harbor/shared";
 
-import { AgentHost } from "./agent-host.js";
+import { AgentHost, type AgentHostOptions } from "./agent-host.js";
 import type { ApprovalPort, PendingToolRequest } from "./approvals.js";
+import { RuntimePortError } from "./index.js";
 import {
   MemoryQueueStore,
   type Clock,
@@ -82,12 +83,20 @@ class FakeSessions implements SessionPort {
   summaries = new Map<string, SessionSummary>();
   items: RacpItemSummary[] = [];
   historyReads = 0;
+  /** `sessionId:messageId` → turn id of that persisted user row. */
+  messageTurns = new Map<string, string>();
+  findReads = 0;
   async get(sessionId: string): Promise<SessionSummary | null> {
     return this.summaries.get(sessionId) ?? null;
   }
   async history(): Promise<{ items: RacpItemSummary[]; hasMore: boolean }> {
     this.historyReads += 1;
     return { items: this.items, hasMore: false };
+  }
+  async findMessage(sessionId: string, userMessageId: string): Promise<{ found: boolean; turnId?: string }> {
+    this.findReads += 1;
+    const turnId = this.messageTurns.get(`${sessionId}:${userMessageId}`);
+    return turnId ? { found: true, turnId } : { found: false };
   }
 }
 
@@ -133,9 +142,12 @@ function envelope(sessionId: string, turnId: string | undefined, event: AgentEve
 
 function build(options: {
   permissionMode?: SessionSummary["permissionMode"];
-  queueStore?: MemoryQueueStore;
+  queueStore?: AgentHostOptions["queueStore"];
+  authorizeDelivery?: AgentHostOptions["authorizeDelivery"];
+  relayScopeForPrincipal?: AgentHostOptions["relayScopeForPrincipal"];
+  resolveOrigin?: AgentHostOptions["resolveOrigin"];
   allowRemoteSessionGrants?: boolean;
-  policy?: Partial<RacpPolicy>;
+  policy?: AgentHostOptions["policy"];
 } = {}) {
   const runtime = new FakeRuntime();
   const sessions = new FakeSessions();
@@ -149,6 +161,9 @@ function build(options: {
     clock,
     ids: new SeqIds(),
     queueStore: options.queueStore,
+    authorizeDelivery: options.authorizeDelivery,
+    relayScopeForPrincipal: options.relayScopeForPrincipal,
+    resolveOrigin: options.resolveOrigin,
     limits: { maxQueuedTurnsPerSession: 2 },
     allowRemoteSessionGrants: options.allowRemoteSessionGrants,
     policy: options.policy,
@@ -157,6 +172,368 @@ function build(options: {
   const sub = host.subscribe(viewer, { scope: "session", sessionId: "s1" }, { deliver: (event) => received.push(event), close: () => {} });
   return { runtime, sessions, approvals, clock, host, received, sub };
 }
+
+describe("AgentHost principal control", () => {
+  const other: Principal = { subject: "phone-2", roles: ["controller"] };
+  const input = (text: string, sessionId = "s1") => ({ sessionId, input: { text }, context: { requestId: text } });
+
+  async function persisted() {
+    const queueStore = new MemoryQueueStore();
+    for (const [id, sessionId, principal] of [
+      ["remote", "s1", controller], ["local", "s1", owner],
+      ["unopened", "s2", controller], ["another", "s2", other],
+    ] as const) {
+      await queueStore.push({
+        id, sessionId, principalSubject: principal.subject, content: id,
+        effectivePermissionMode: "ask", inputHash: id, createdAt: 1,
+      });
+    }
+    return queueStore;
+  }
+
+  const account: Principal = { kind: "account-device", subject: "relay:acct:phone", roles: ["controller"] };
+
+  function durableStore(store: MemoryQueueStore): NonNullable<AgentHostOptions["queueStore"]> {
+    return {
+      listAll: () => store.listAll(),
+      push: (record) => store.push(record),
+      remove: (id) => store.remove(id),
+    };
+  }
+
+  it.each([owner, controller])("preserves non-relay stop semantics for $subject when the runtime declines", async (principal) => {
+    const { host, runtime } = build();
+    const { turn } = await host.startTurn(principal, input("local or direct"));
+    vi.spyOn(runtime, "stop").mockResolvedValueOnce({ requested: false });
+    await expect(host.stopTurn(principal, turn.id)).resolves.toMatchObject({ id: turn.id, status: "running" });
+  });
+
+  it("stops a dequeued relay turn by runtime ID and rejects stale or refused targets", async () => {
+    const { host, runtime } = build({
+      relayScopeForPrincipal: () => "a".repeat(64),
+      authorizeDelivery: () => "deliver",
+    });
+    await host.start();
+    const { turn } = await host.enqueueTurn(account, input("queued"));
+    expect(turn.id).not.toBe("rt_1");
+    const stop = vi.spyOn(runtime, "stop");
+    await expect(host.stopTurn(account, turn.id)).resolves.toMatchObject({ id: turn.id });
+    expect(stop).toHaveBeenCalledWith("s1", "rt_1");
+    stop.mockResolvedValueOnce({ requested: false });
+    await expect(host.stopTurn(account, turn.id)).rejects.toMatchObject({ code: "CONFLICT" });
+    host.endTurn("s1", "rt_1", "completed");
+    await host.startTurn(owner, input("replacement"));
+    await expect(host.stopTurn(account, turn.id)).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(stop).toHaveBeenCalledTimes(2);
+    expect(host.observeWorkTarget("s1").activeTurnId).toBe("rt_2");
+  });
+
+  it("rejects withdrawal before durable startup and retries against every restored session", async () => {
+    const store = await persisted();
+    const { host } = build({ queueStore: durableStore(store) });
+    const withdraw = () => host.cancelQueuedByPrincipal(controller.subject, "consent_withdrawn");
+    await expect(withdraw()).rejects.toMatchObject({ retriable: true });
+    expect(await store.listAll()).toHaveLength(4);
+    await host.start();
+    expect(await withdraw()).toBe(2);
+    expect((await store.listAll()).map((record) => record.id)).toEqual(["local", "another"]);
+    expect(await withdraw()).toBe(0);
+  });
+
+  it("coalesces durable startup and rejects withdrawals and new queue writes during restore", async () => {
+    const store = await persisted();
+    const snapshot = await store.listAll();
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => { release = resolve; });
+    const queueStore = durableStore(store);
+    const read = vi.spyOn(queueStore, "listAll").mockImplementation(async () => { await blocked; return snapshot; });
+    const { host, received } = build({ queueStore });
+    const first = host.start();
+    const second = host.start();
+    try {
+      await expect(host.cancelQueuedByPrincipal(controller.subject, "consent_withdrawn")).rejects.toMatchObject({ retriable: true });
+      await expect(host.enqueueTurn(owner, input("new"))).rejects.toMatchObject({ retriable: true });
+      expect(await store.listAll()).toEqual(snapshot);
+    } finally {
+      release();
+      await Promise.all([first, second]);
+    }
+    expect(await host.cancelQueuedByPrincipal(controller.subject, "consent_withdrawn")).toBe(2);
+    await host.start();
+    expect(read).toHaveBeenCalledOnce();
+    expect(received.filter((event) => event.kind === "queue.held")).toHaveLength(1);
+    expect(host.queue.list("s1").map((record) => record.id)).toEqual(["local"]);
+  });
+
+  it("retries failed startup on withdrawal and holds all surviving work", async () => {
+    const store = await persisted();
+    const queueStore = durableStore(store);
+    const read = vi.spyOn(queueStore, "listAll")
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockRejectedValueOnce(new Error("still offline"));
+    const { host, runtime, received } = build({ queueStore });
+    const withdraw = () => host.cancelQueuedByPrincipal(controller.subject, "consent_withdrawn");
+    await expect(host.start()).rejects.toThrow("offline");
+    await expect(withdraw()).rejects.toMatchObject({ code: "AGENT_UNAVAILABLE", retriable: true });
+    expect(await store.listAll()).toHaveLength(4);
+    expect(await Promise.all([withdraw(), withdraw()])).toEqual([2, 0]);
+    await host.start();
+    expect(read).toHaveBeenCalledTimes(3);
+    expect((await store.listAll()).map((record) => record.id)).toEqual(["local", "another"]);
+    expect(host.queue.isHeld("s1")).toBe(true);
+    expect(host.queue.isHeld("s2")).toBe(true);
+    expect(received.filter((event) => event.kind === "queue.held")).toHaveLength(1);
+    expect(runtime.prompts).toEqual([]);
+  });
+
+  it.each(["desktop", "enqueue"])("restores before %s queue admission only after a failed start", async (path) => {
+    const store = await persisted();
+    await store.remove("remote");
+    const queueStore = durableStore(store);
+    const read = vi.spyOn(queueStore, "listAll").mockRejectedValueOnce(new Error("offline"));
+    const { host, runtime } = build({ queueStore });
+    const push = () => path === "desktop"
+      ? host.startTurn(owner, { ...input("new"), admission: "queue" })
+      : host.enqueueTurn(owner, input("new"));
+    await expect(push()).rejects.toMatchObject({ code: "AGENT_UNAVAILABLE", retriable: true });
+    expect(read).not.toHaveBeenCalled();
+    await expect(host.start()).rejects.toThrow("offline");
+    expect((await push()).turn).toMatchObject({ status: "queued", queuePosition: 2 });
+    expect(host.queue.list("s1").map((entry) => entry.content)).toEqual(["local", "new"]);
+    expect(host.queue.isHeld("s1")).toBe(true);
+    expect(runtime.prompts).toEqual([]);
+  });
+
+  it("recognizes an empty durable startup and never acknowledges withdrawal after dispose", async () => {
+    const { host } = build({ queueStore: durableStore(new MemoryQueueStore()) });
+    await host.start();
+    expect(await host.cancelQueuedByPrincipal(controller.subject, "consent_withdrawn")).toBe(0);
+    host.dispose();
+    await expect(host.cancelQueuedByPrincipal(controller.subject, "consent_withdrawn")).rejects.toMatchObject({ retriable: true });
+  });
+
+  it.each(["prioritize", "reorder"])("preserves desktop %s release of restored work", async (action) => {
+    const { host, runtime } = build({ queueStore: await persisted() });
+    await host.start();
+    host.queueEntries("s1");
+    if (action === "prioritize") await host.prioritizeTurn(owner, "local");
+    else await host.reorderTurn(owner, "local", "up");
+    expect(host.queue.isHeld("s1")).toBe(false);
+    await vi.waitFor(() => expect(runtime.prompts.map((request) => request.content)).toEqual(["local"]));
+  });
+
+  it("keeps account attach, moves and kicks held until an explicit session-scoped resume", async () => {
+    const { host, runtime, received } = build({ queueStore: await persisted(), relayScopeForPrincipal: () => "trusted-scope" });
+    await host.start();
+    const attached = await host.attach(account, { sessionId: "s1" });
+    expect(attached.snapshot?.queueHeld).toBe(true);
+    expect(await host.reorderTurn(account, "local", "up")).toEqual({ moved: true });
+    await host.prioritizeTurn(account, "remote");
+    host.kickDeferredQueues();
+    host.kick("s1");
+    for (const principal of [viewer, approver]) {
+      await expect(host.resumeQueue(principal, "s1")).rejects.toMatchObject({ code: "FORBIDDEN" });
+    }
+    await expect(host.resumeQueue(account, "missing")).rejects.toMatchObject({ code: "NOT_FOUND" });
+    expect((await host.snapshot("s1")).queueHeld).toBe(true);
+    expect(runtime.prompts).toEqual([]);
+    expect(await host.resumeQueue(account, "s1")).toEqual({ released: true, queued: 2 });
+    await vi.waitFor(() => expect(runtime.prompts.map((request) => request.content)).toEqual(["remote"]));
+    expect(await host.resumeQueue(owner, "s1")).toEqual({ released: false, queued: 1 });
+    expect((await host.snapshot("s1")).queueHeld).toBe(false);
+    expect(host.queue.isHeld("s2")).toBe(true);
+    expect(received.filter((event) => event.kind.startsWith("queue."))).toMatchObject([
+      { kind: "queue.held", payload: { queueHeld: true, queued: 2 } },
+      { kind: "queue.resumed", payload: { queueHeld: false, queued: 2 } },
+    ]);
+  });
+
+  it("rechecks a deferred queue only on wake and never releases other restored sessions", async () => {
+    let ready = false;
+    const authorizeDelivery = vi.fn(() => ready ? "deliver" as const : "defer" as const);
+    const { host, runtime } = build({ queueStore: await persisted(), authorizeDelivery });
+    await host.start();
+    expect(await host.resumeQueue(owner, "s1")).toEqual({ released: true, queued: 2 });
+    await vi.waitFor(() => expect(authorizeDelivery).toHaveBeenCalledTimes(1));
+    ready = true;
+    host.kickDeferredQueues();
+    await vi.waitFor(() => expect(runtime.prompts.map((request) => request.content)).toEqual(["remote"]));
+    expect(host.queue.isHeld("s2")).toBe(true);
+  });
+
+  it("reads a replacement policy at both admission and deferred delivery", async () => {
+    let current: RacpPolicy = { remoteMaxPermissionMode: "auto", applyCeilingToPairedDevices: false, approvalLifetimeMs: 1000 };
+    let ready = false;
+    const { host, runtime } = build({
+      permissionMode: "auto", policy: { get: () => current }, authorizeDelivery: () => ready ? "deliver" : "defer",
+      relayScopeForPrincipal: () => "trusted-scope",
+    });
+    expect((await host.enqueueTurn(account, input("first"))).turn.effectivePermissionMode).toBe("auto");
+    current = { ...current, remoteMaxPermissionMode: "ask" };
+    expect(host.policy.remoteMaxPermissionMode).toBe("ask");
+    expect((await host.enqueueTurn(account, input("second"))).turn.effectivePermissionMode).toBe("ask");
+    ready = true;
+    host.kickDeferredQueues();
+    await vi.waitFor(() => expect(runtime.prompts[0]?.permissionCeiling).toBe("ask"));
+  });
+
+  it("rejects withdrawal during a steering reservation and reports adapter failure without losing the input", async () => {
+    const { host, runtime, received } = build();
+    await host.startTurn(owner, input("active"));
+    const queued = await host.enqueueTurn(owner, input("pending"));
+    let rejectSteer!: (cause: Error) => void;
+    const steer = vi.spyOn(runtime, "steer").mockImplementation(() => new Promise((_, reject) => { rejectSteer = reject; }));
+    const delivery = host.prioritizeTurn(owner, queued.turn.id);
+    await vi.waitFor(() => expect(steer).toHaveBeenCalledOnce());
+    await expect(host.cancelQueuedByPrincipal(owner.subject, "consent_withdrawn")).rejects.toMatchObject({ code: "CONFLICT" });
+    rejectSteer(new Error("adapter failure"));
+    await delivery;
+    expect(received.find((event) => event.kind === "turn.activity")).toMatchObject({
+      turnId: queued.turn.id, payload: { event: { type: "error" } },
+    });
+    expect(await host.cancelQueuedByPrincipal(owner.subject, "consent_withdrawn")).toBe(1);
+    expect(steer).toHaveBeenCalledOnce();
+  });
+
+  it("waits for durable cancellation across unopened sessions and serializes a simultaneous drain", async () => {
+    const queueStore = await persisted();
+    const { host, runtime, received } = build({ queueStore });
+    await host.start();
+    const remove = queueStore.remove.bind(queueStore);
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => { release = resolve; });
+    queueStore.remove = async (id) => {
+      if (id === "remote") await blocked;
+      return remove(id);
+    };
+    const cancel = host.cancelQueuedByPrincipal(controller.subject, "consent_withdrawn");
+    await host.attach(owner, { sessionId: "s1" });
+    expect(received.some((event) => event.kind === "turn.canceled")).toBe(false);
+    expect(runtime.prompts).toEqual([]);
+    release();
+    expect(await cancel).toBe(2);
+    expect(await host.cancelQueuedByPrincipal(controller.subject, "consent_withdrawn")).toBe(0);
+    expect(received.filter((event) => event.kind === "turn.canceled")).toMatchObject([
+      { turnId: "remote", payload: { reason: "consent_withdrawn" } },
+    ]);
+    expect(runtime.prompts.map((request) => request.content)).toEqual(["local"]);
+    expect((await queueStore.listAll()).map((record) => record.id)).toEqual(["another"]);
+    expect(host.queue.isHeld("s2")).toBe(true);
+  });
+
+  it("rejects failed durable deletion without claiming cancellation and permits retry", async () => {
+    const queueStore = await persisted();
+    const { host, received } = build({ queueStore });
+    await host.start();
+    vi.spyOn(queueStore, "remove").mockRejectedValueOnce(new Error("storage failure"));
+    await expect(host.cancelQueuedByPrincipal(controller.subject, "host_sharing_disabled")).rejects.toThrow("storage failure");
+    expect(host.queue.peek("s1")?.id).toBe("remote");
+    expect(received.map((event) => event.kind)).toEqual(["queue.held"]);
+    await host.cancelQueuedByPrincipal(controller.subject, "host_sharing_disabled");
+    expect(received.filter((event) => event.kind === "turn.canceled")).toMatchObject([
+      { turnId: "remote", payload: { reason: "host_sharing_disabled" } },
+    ]);
+  });
+
+  it("aborts only a removed device's restored runtime alias once and reports the reason on settlement", async () => {
+    const { host, runtime, received, sessions } = build({ queueStore: await persisted() });
+    await host.start();
+    sessions.summaries.set("s3", summary("s3"));
+    await host.startTurn(other, input("other", "s3"));
+    host.ingest(envelope("desktop", "external", { type: "agent_start" }));
+    await host.attach(owner, { sessionId: "s1" });
+    await vi.waitFor(() => expect(host.getTurn("remote").status).toBe("running"));
+    expect(await host.abortRunningByPrincipal(controller.subject, "consent_withdrawn")).toBe(0);
+    vi.spyOn(runtime, "abort").mockRejectedValueOnce(new Error("runtime unavailable"));
+    await expect(host.abortRunningByPrincipal(controller.subject, "device_removed")).rejects.toThrow("runtime unavailable");
+    expect(await Promise.all([
+      host.abortRunningByPrincipal(controller.subject, "device_removed"),
+      host.abortRunningByPrincipal(controller.subject, "device_removed"),
+    ])).toEqual([1, 0]);
+    expect(runtime.aborts).toEqual([{ sessionId: "s1", turnId: "rt_2" }]);
+    host.endTurn("s1", "rt_2", "interrupted");
+    expect(received.find((event) => event.kind === "turn.interrupted")).toMatchObject({
+      turnId: "remote", payload: { reason: "device_removed" },
+    });
+  });
+
+  it("keeps a deferred head until a kick, then discards removed input ahead of local work", async () => {
+    let ready = false;
+    const { host, runtime, received } = build({
+      authorizeDelivery: (record) => record.principalSubject === owner.subject ? "deliver" : ready ? "cancel" : "defer",
+    });
+    const remote = await host.enqueueTurn(controller, input("remote"));
+    await host.enqueueTurn(owner, input("local"));
+    expect(runtime.prompts).toEqual([]);
+    expect(host.queue.peek("s1")?.id).toBe(remote.turn.id);
+    ready = true;
+    host.kick("s1");
+    await vi.waitFor(() => expect(runtime.prompts.map((request) => request.content)).toEqual(["local"]));
+    expect(received.find((event) => event.kind === "turn.canceled")).toMatchObject({
+      turnId: remote.turn.id, payload: { reason: "device_removed" },
+    });
+  });
+
+  it.each(["defer", "cancel"] as const)("rechecks trust if it changes to %s during durable removal", async (decision) => {
+    const queueStore = new MemoryQueueStore();
+    let changed = false;
+    const remove = queueStore.remove.bind(queueStore);
+    queueStore.remove = async (id) => {
+      changed = true;
+      return remove(id);
+    };
+    const { host, runtime, received } = build({ queueStore, authorizeDelivery: () => changed ? decision : "deliver" });
+    const result = await host.enqueueTurn(controller, input("remote"));
+    expect(runtime.prompts).toEqual([]);
+    if (decision === "defer") {
+      expect(result.turn.status).toBe("queued");
+      expect(host.queue.peek("s1")?.id).toBe(result.turn.id);
+      expect(await queueStore.listAll()).toMatchObject([{ id: result.turn.id }]);
+    } else {
+      expect(await queueStore.listAll()).toEqual([]);
+      expect(received.find((event) => event.kind === "turn.canceled")).toMatchObject({
+        turnId: result.turn.id, payload: { reason: "device_removed" },
+      });
+    }
+  });
+
+  it("reports failed background revocation and leaves the head available for retry", async () => {
+    const queueStore = await persisted();
+    const { host, runtime, received } = build({ queueStore, authorizeDelivery: () => "cancel" });
+    await host.start();
+    vi.spyOn(queueStore, "remove").mockRejectedValueOnce(new Error("storage failure"));
+    await host.attach(owner, { sessionId: "s1" });
+    await vi.waitFor(() => expect(received.filter((event) => event.kind === "turn.activity")).toMatchObject([
+      { kind: "turn.activity", turnId: "remote", payload: { event: { type: "error" } } },
+    ]));
+    expect(runtime.prompts).toEqual([]);
+    expect(host.queue.peek("s1")?.id).toBe("remote");
+  });
+
+  it("blocks unauthorized immediate steering and checks the rest of a promoted block again at delivery", async () => {
+    let decision: "defer" | "cancel" = "defer";
+    const { host, runtime } = build({
+      authorizeDelivery: (record) => record.content === "blocked" ? decision : "deliver",
+    });
+    const first = await host.startTurn(owner, input("initial"));
+    const blocked = await host.enqueueTurn(owner, input("blocked"));
+    await host.prioritizeTurn(owner, blocked.turn.id);
+    expect(runtime.steers).toEqual([]);
+    expect(host.getTurn(blocked.turn.id).status).toBe("queued");
+    decision = "cancel";
+    host.endTurn("s1", first.turn.id, "completed");
+    await vi.waitFor(() => expect(host.getTurn(blocked.turn.id).status).toBe("canceled"));
+    const next = await host.startTurn(owner, input("next"));
+    const allowed = await host.enqueueTurn(controller, input("allowed"));
+    const denied = await host.enqueueTurn(controller, input("blocked"));
+    await host.prioritizeTurn(controller, allowed.turn.id);
+    await host.prioritizeTurn(controller, denied.turn.id);
+    host.endTurn("s1", next.turn.id, "completed");
+    await vi.waitFor(() => expect(host.getTurn(denied.turn.id).status).toBe("canceled"));
+    expect(runtime.steers).toEqual([]);
+    expect(runtime.prompts.map((request) => request.content)).toEqual(["initial", "next", "allowed"]);
+  });
+});
 
 describe("AgentHost ingest", () => {
   it("provides live work state without reading transcript history", async () => {
@@ -282,6 +659,268 @@ describe("AgentHost ingest", () => {
     }));
     const streaming = await host.snapshot("s1");
     expect((streaming.activeItems[0]!.content as UiMessage).content).toBe("partial text");
+  });
+});
+
+describe("AgentHost busy delivery", () => {
+  const input = (text: string) => ({
+    sessionId: "s1", idempotencyKey: `key-${text}`, input: { text, userMessageId: `row-${text}` }, context: { requestId: text },
+  });
+  const busy = Object.assign(new Error("occupied"), { code: "AGENT_BUSY" });
+
+  it.each(["promoted", "multiple"])("dequeues a %s head before runtime acceptance, even if the reply is lost", async (kind) => {
+    const queueStore = new MemoryQueueStore();
+    const { host, runtime } = build({ queueStore });
+    const first = await host.startTurn(owner, input("active"));
+    const a = await host.enqueueTurn(controller, input("a"));
+    if (kind === "promoted") await host.prioritizeTurn(controller, a.turn.id);
+    else await host.enqueueTurn(controller, input("b"));
+    const tail = (await queueStore.listAll()).slice(1);
+    let accept!: () => void;
+    let reply!: () => void;
+    const accepted = new Promise<void>((resolve) => { accept = resolve; });
+    const pending = new Promise<void>((resolve) => { reply = resolve; });
+    runtime.promptOverride = async () => {
+      host.ingest(envelope("s1", "early", { type: "agent_start" }));
+      accept();
+      await pending;
+      throw busy;
+    };
+    host.endTurn("s1", first.turn.id, "completed");
+    await accepted;
+    try {
+      expect(host.getTurn(a.turn.id).status).toBe("running");
+      expect(await queueStore.listAll()).toEqual(tail);
+      const restarted = build({ queueStore });
+      await restarted.host.start();
+      expect(restarted.host.queue.list("s1")).toEqual(tail);
+    } finally {
+      reply();
+    }
+    // Wait behind the prompt acknowledgement on the same admission lock.
+    await host.cancelQueuedByPrincipal("unrelated", "consent_withdrawn");
+    expect(await queueStore.listAll()).toEqual(tail);
+    expect(host.getTurn(a.turn.id).status).toBe("running");
+    expect(runtime.prompts.map((request) => request.content)).toEqual(["active", "a"]);
+  });
+
+  it.each(["waiting for admission", "dequeueing"])("stops a fired retry on dispose while %s", async (phase) => {
+    vi.useFakeTimers();
+    try {
+      const queueStore = new MemoryQueueStore();
+      const { host, runtime } = build({ queueStore });
+      runtime.promptOverride = async () => { throw busy; };
+      const { turn } = await host.enqueueTurn(controller, input("pending"));
+      runtime.promptOverride = undefined;
+      const remove = queueStore.remove.bind(queueStore);
+      if (phase === "dequeueing") {
+        queueStore.remove = async (id) => {
+          host.dispose();
+          return remove(id);
+        };
+      }
+      vi.advanceTimersByTime(2000);
+      if (phase === "waiting for admission") host.dispose();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(runtime.prompts).toHaveLength(1);
+      expect(host.queuedTurns("s1")).toEqual([turn]);
+      expect(await queueStore.listAll()).toMatchObject([{ id: turn.id }]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a rejected head durable, coalesces duplicate admissions and resumes on settlement", async ({ onTestFinished }) => {
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    const queueStore = new MemoryQueueStore();
+    const { host, runtime, received } = build({ queueStore });
+    const first = await host.startTurn(owner, input("active"));
+    const a = await host.enqueueTurn(controller, input("a"));
+    const b = await host.enqueueTurn(controller, input("b"));
+    const before = structuredClone(await queueStore.listAll());
+    runtime.promptOverride = async () => { throw busy; };
+    host.endTurn("s1", first.turn.id, "completed");
+    host.kick("s1");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(host.getTurn(a.turn.id)).toEqual(a.turn);
+    expect(await queueStore.listAll()).toEqual(before);
+    const restarted = build({ queueStore });
+    await restarted.host.start();
+    expect(restarted.host.queue.list("s1")).toEqual(before);
+    expect(host.queuedTurns("s1")).toEqual([a.turn, b.turn]);
+    expect((await host.enqueueTurn(controller, input("a"))).turn).toEqual(a.turn);
+    expect(runtime.prompts.map((request) => request.content)).toEqual(["active", "a"]);
+    expect(received.some((event) => event.kind === "turn.failed")).toBe(false);
+    await expect(host.startTurn(owner, { ...input("local"), admission: "reject_if_busy" })).rejects.toMatchObject({ code: "AGENT_BUSY" });
+    runtime.promptOverride = undefined;
+    host.endTurn("s1", first.turn.id, "completed");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(host.getTurn(a.turn.id).status).toBe("running");
+    expect(runtime.prompts[2]).toEqual(runtime.prompts[1]);
+    expect(vi.getTimerCount()).toBe(0);
+    host.endTurn("s1", "rt_2", "completed");
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(runtime.prompts.map((request) => request.content)).toEqual(["active", "a", "a", "b"]);
+    expect(await queueStore.listAll()).toEqual([]);
+  });
+
+  it("backs off one timer per head, caps at 30s and rechecks permission before retry", async ({ onTestFinished }) => {
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    let revoked = false;
+    const { host, runtime } = build({ authorizeDelivery: () => revoked ? "cancel" : "deliver" });
+    runtime.promptOverride = async () => { throw busy; };
+    const { turn } = await host.enqueueTurn(controller, input("pending"));
+    expect(turn.status).toBe("queued");
+    for (const [index, delay] of [2000, 4000, 8000, 16000, 30000, 30000].entries()) {
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      expect(runtime.prompts).toHaveLength(index + 1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(runtime.prompts).toHaveLength(index + 2);
+    }
+    revoked = true;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(host.getTurn(turn.id).status).toBe("canceled");
+    expect(runtime.prompts).toHaveLength(7);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("keeps the original promoted block even when push cannot persist priority", async ({ onTestFinished }) => {
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    const queueStore = new MemoryQueueStore();
+    const push = queueStore.push.bind(queueStore);
+    for (const [id, priority] of [["a", 4], ["b", 5]] as const) {
+      await push({ id, sessionId: "s1", content: id, priority, principalSubject: controller.subject,
+        effectivePermissionMode: "ask", inputHash: id, idempotencyKey: `key-${id}`, createdAt: 1 });
+    }
+    const before = structuredClone(await queueStore.listAll());
+    queueStore.push = ({ priority: _priority, ...record }) => push(record);
+    const { host, runtime } = build({ queueStore });
+    runtime.promptOverride = async () => { throw busy; };
+    await host.start();
+    await host.attach(owner, { sessionId: "s1" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await queueStore.listAll()).toEqual(before);
+    expect(host.queue.list("s1")).toEqual(before);
+    const restarted = build({ queueStore });
+    await restarted.host.start();
+    expect(restarted.host.queue.list("s1")).toEqual(before);
+    runtime.promptOverride = undefined;
+    host.kick("s1");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(runtime.prompts.map((request) => request.content)).toEqual(["a", "a"]);
+    expect(runtime.steers.map((request) => request.content)).toEqual(["b"]);
+    expect(await queueStore.listAll()).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(["cancel", "withdraw"])("does not resurrect a busy entry after %s", async (action) => {
+    vi.useFakeTimers();
+    try {
+      const queueStore = new MemoryQueueStore();
+      const { host, runtime } = build({ queueStore });
+      runtime.promptOverride = async () => { throw busy; };
+      const { turn } = await host.enqueueTurn(controller, input("pending"));
+      if (action === "cancel") await host.cancelTurn(controller, turn.id);
+      else expect(await host.cancelQueuedByPrincipal(controller.subject, "consent_withdrawn")).toBe(1);
+      expect(vi.getTimerCount()).toBe(0);
+      host.kick("s1");
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(runtime.prompts).toHaveLength(1);
+      expect(await queueStore.listAll()).toEqual([]);
+      expect(host.getTurn(turn.id).status).toBe("canceled");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("recovers a failed durable requeue and disposes the retry without deleting the head", async ({ onTestFinished }) => {
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    const queueStore = new MemoryQueueStore();
+    const { host, runtime, received } = build({ queueStore });
+    vi.spyOn(queueStore, "requeueFront").mockRejectedValueOnce(new Error("offline"));
+    runtime.promptOverride = async () => { throw busy; };
+    const { turn } = await host.enqueueTurn(controller, input("pending"));
+    expect(host.queuedTurns("s1")).toEqual([turn]);
+    expect(received.some((event) => event.kind === "turn.activity")).toBe(true);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(await queueStore.listAll()).toMatchObject([{ id: turn.id, idempotencyKey: "key-pending" }]);
+    host.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(runtime.prompts).toHaveLength(2);
+    expect(host.queue.list("s1")).toEqual(await queueStore.listAll());
+  });
+
+  it("reports a failed durable dequeue without prompting and retries on kick", async ({ onTestFinished }) => {
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    const queueStore = new MemoryQueueStore();
+    const { host, runtime, received } = build({ queueStore });
+    const first = await host.startTurn(owner, input("active"));
+    const a = await host.enqueueTurn(controller, input("a"));
+    await host.enqueueTurn(controller, input("b"));
+    vi.spyOn(queueStore, "remove").mockRejectedValueOnce(new Error("offline"));
+    host.endTurn("s1", first.turn.id, "completed");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(host.getTurn(a.turn.id).status).toBe("queued");
+    expect(runtime.prompts.map((request) => request.content)).toEqual(["active"]);
+    expect((await queueStore.listAll()).map((entry) => entry.content)).toEqual(["a", "b"]);
+    host.kick("s1");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(host.getTurn(a.turn.id).status).toBe("running");
+    expect(received.some((event) => event.kind === "turn.activity")).toBe(true);
+    host.endTurn("s1", "rt_2", "completed");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(runtime.prompts.map((request) => request.content)).toEqual(["active", "a", "b"]);
+    expect(await queueStore.listAll()).toEqual([]);
+  });
+
+  it("does not queue immediate prompt failures or retry an error message without the busy code", async () => {
+    const { host, runtime } = build();
+    runtime.promptOverride = async () => { throw busy; };
+    await expect(host.startTurn(owner, { ...input("local"), admission: "reject_if_busy" })).rejects.toBe(busy);
+    expect(host.queuedTurns("s1")).toEqual([]);
+    runtime.promptOverride = async () => { throw new Error("AGENT_BUSY"); };
+    expect((await host.enqueueTurn(controller, input("bad"))).turn.status).toBe("failed");
+  });
+
+  it("reject_if_busy returns AGENT_BUSY without queueing while the session has an active turn", async () => {
+    const queueStore = new MemoryQueueStore();
+    const { host, runtime, received } = build({ queueStore });
+    const first = await host.startTurn(owner, input("active"));
+    // The default admission is reject_if_busy; an explicit one behaves the same.
+    for (const admission of [undefined, "reject_if_busy"] as const) {
+      await expect(host.startTurn(owner, {
+        ...input(`busy-${admission ?? "default"}`),
+        ...(admission ? { admission } : {}),
+      })).rejects.toMatchObject({ code: "AGENT_BUSY" });
+    }
+    expect(host.queuedTurns("s1")).toEqual([]);
+    expect(await queueStore.listAll()).toEqual([]);
+    expect(runtime.prompts.map((request) => request.content)).toEqual(["active"]);
+    expect(host.getTurn(first.turn.id).status).toBe("running");
+    expect(received.some((event) => event.kind === "turn.queued")).toBe(false);
+  });
+});
+
+describe("RuntimePortError", () => {
+  it("is exported from the package entry and carries the adapter's code", () => {
+    const cause = Object.assign(new Error("occupied"), { errorCode: "AGENT_BUSY" });
+    const error = new RuntimePortError("AGENT_BUSY", "the session already has an active turn", { cause });
+    expect(error).toBeInstanceOf(Error);
+    expect(error).toBeInstanceOf(RuntimePortError);
+    expect(error.name).toBe("RuntimePortError");
+    expect(error.code).toBe("AGENT_BUSY");
+    expect(error.message).toBe("the session already has an active turn");
+    expect(error.cause).toBe(cause);
+    // Agent Host reacts to `code` alone; status 1469/1615 read nothing else.
+    expect(Object.keys(error).sort()).toEqual(["code", "name"]);
   });
 });
 
@@ -571,6 +1210,10 @@ describe("AgentHost turns", () => {
 
     expect(result.turn.status).toBe("completed");
     expect(host.getTurn(result.turn.id).status).toBe("completed");
+    const snapshot = await host.snapshot("s1");
+    expect(snapshot.session.status).toBe("idle");
+    expect(snapshot.session.activeTurnId).toBeUndefined();
+    expect(snapshot.activeTurn).toBeUndefined();
   });
 
 
@@ -836,6 +1479,92 @@ describe("AgentHost approvals and inputs", () => {
   const permission = (requestId = "req_1") => ({
     type: "tool_permission_request" as const,
     request: { requestId, sessionId: "s1", toolCallId: "c1", toolName: "Bash", argsPreview: { command: "ls" }, risk: "high" as const, reason: "high risk" },
+  });
+
+  const relay: Principal = { kind: "account-device", subject: "relay:account:phone", roles: ["controller", "approver"] };
+  const binding = { sessionId: "s1", turnId: "rt_1", isAuthorized: () => true };
+  const approval = { approvalId: "req_1", decision: "allow-once" as const, context: { requestId: "r" } };
+  const answer = { inputId: "ask", answers: [["a"], ["x", "y"], null], context: { requestId: "r" } };
+  function withDecisions(scope: () => string | undefined = () => "current") {
+    const fixture = build({ relayScopeForPrincipal: scope, allowRemoteSessionGrants: true });
+    const { host } = fixture;
+    host.ingest(envelope("s1", "rt_1", { type: "agent_start" }));
+    host.ingest(envelope("s1", "rt_1", permission()));
+    host.ingest(envelope("s1", "rt_1", {
+      type: "asktool_request", request: {
+        sessionId: "s1", requestId: "ask", toolCallId: "call",
+        questions: [
+          { question: "One?", options: ["a", "b"] },
+          { question: "Several?", options: ["x", "y"], multiSelect: true },
+          { question: "Comment?", options: [] },
+        ],
+      },
+    }));
+    return fixture;
+  }
+
+  it("requires live relay consent, an approver and exact pending targets, even without the kind tag", async () => {
+    const { host, approvals, runtime, clock } = withDecisions();
+    for (const target of [undefined, { ...binding, turnId: "old" }, { ...binding, sessionId: "other" },
+      { ...binding, isAuthorized: () => false }]) {
+      await expect(host.respondApproval({ ...relay, kind: undefined }, approval, target)).rejects.toThrow();
+      await expect(host.respondInput(relay, answer, target)).rejects.toThrow();
+    }
+    for (const peer of [{ ...relay, subject: "invalid" }, { ...relay, roles: controller.roles },
+      { ...relay, roles: owner.roles, pairedDevice: true }]) {
+      await expect(host.respondApproval(peer, approval, binding)).rejects.toThrow();
+      await expect(host.respondInput(peer, answer, binding)).rejects.toThrow();
+    }
+    await expect(host.respondApproval(relay, { ...approval, decision: "allow-session" }, binding)).rejects.toThrow();
+    await expect(host.respondApproval(relay, { ...approval, permissionMode: "ask" }, binding)).rejects.toThrow();
+    const untrusted = withDecisions(() => undefined);
+    await expect(untrusted.host.respondApproval(relay, approval, binding)).rejects.toThrow();
+    await expect(untrusted.host.respondInput(relay, answer, binding)).rejects.toThrow();
+    clock.current += 30 * 60_000;
+    await expect(host.respondApproval(relay, approval, binding)).rejects.toThrow();
+    await expect(host.respondInput(relay, answer, binding)).rejects.toThrow();
+    expect(approvals.tool).toEqual([]);
+    expect(runtime.inputs).toEqual([]);
+  });
+
+  it("validates positional answers and emits one resolution across competing local and relay calls", async () => {
+    const { host, runtime, received } = withDecisions();
+    for (const answers of [[["x"], null, null], [["a", "b"], null, null], [null, ["x", "x"], null],
+      [null, [], null], [null, null, [" "]], [null, null, ["x", "y"]], [null]]) {
+      await expect(host.respondInput(relay, { ...answer, answers }, binding)).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+    }
+    const first = host.respondInput(relay, answer, binding);
+    await expect(host.respondInput(owner, answer)).rejects.toThrow();
+    await expect(first).resolves.toMatchObject({ status: "resolved" });
+    await expect(host.respondInput(relay, answer, binding)).rejects.toThrow();
+    expect(runtime.inputs).toHaveLength(1);
+    expect(received.filter(event => event.kind === "input.resolved")).toHaveLength(1);
+  });
+
+  it("does not replay or overwrite a decision on concurrent or stale replies", async () => {
+    const { host, approvals, received } = withDecisions();
+    const first = host.respondApproval(relay, approval, binding);
+    await expect(host.respondApproval(owner, { ...approval, decision: "deny" })).rejects.toThrow();
+    await expect(first).resolves.toMatchObject({ decision: "allow-once" });
+    await expect(host.respondApproval(relay, approval, binding)).rejects.toThrow();
+    expect(approvals.tool).toHaveLength(1);
+    expect(received.filter(event => event.kind === "approval.resolved")).toHaveLength(1);
+  });
+
+  it("does not acknowledge a late operation after closing the turn or revoking the grant", async () => {
+    let scope = "one";
+    const { host, runtime, approvals, received } = withDecisions(() => scope);
+    const first = host.respondApproval(relay, approval, binding);
+    scope = "two";
+    await expect(first).rejects.toThrow();
+    await expect(host.respondApproval(relay, approval, binding)).rejects.toThrow();
+    expect(approvals.tool).toHaveLength(1);
+    const second = host.respondInput(relay, answer, binding);
+    host.ingest(envelope("s1", "rt_1", { type: "agent_end", messageIds: [] }));
+    await expect(second).rejects.toThrow();
+    expect(runtime.inputs).toHaveLength(1);
+    expect(received.filter(event => event.kind === "input.resolved").map(event => event.payload))
+      .toEqual([{ inputId: "ask", status: "canceled" }]);
   });
 
   it.each(["Bash", "mcp.fixture.inspect", "plugin.fixture.inspect"])("voice provenance never settles the pending %s approval", async (toolName) => {
@@ -1106,5 +1835,125 @@ describe("AgentHost queue extras", () => {
     host.ingest(envelope("s1", undefined, { type: "planning_state", state: "inactive" }));
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(runtime.prompts.map((prompt) => prompt.content)).toEqual(["later"]);
+  });
+});
+
+describe("AgentHost turn origin (HP-12)", () => {
+  const account: Principal = { kind: "account-device", subject: "relay:acct:phone", roles: ["controller"] };
+  const origin = { deviceId: "phone", label: "Pixel 8" };
+  const relayOptions = {
+    relayScopeForPrincipal: () => "a".repeat(64),
+    authorizeDelivery: () => "deliver" as const,
+    resolveOrigin: (subject: string) => (subject === account.subject ? origin : undefined),
+  };
+  const input = (text: string) => ({ sessionId: "s1", input: { text }, context: { requestId: text } });
+
+  it("marks turns started by a remote principal and leaves local turns unmarked", async () => {
+    const { host, runtime, received } = build(relayOptions);
+    await host.start();
+    const remote = await host.startTurn(account, input("from phone"));
+    expect(remote.turn.origin).toEqual(origin);
+    host.ingest(envelope("s1", remote.turn.id, { type: "agent_start" }));
+    host.ingest(envelope("s1", remote.turn.id, { type: "agent_end", messageIds: [] }));
+    const local = await host.startTurn(owner, input("from desktop"));
+    expect(local.turn.origin).toBeUndefined();
+    host.ingest(envelope("s1", local.turn.id, { type: "agent_start" }));
+    host.ingest(envelope("s1", local.turn.id, { type: "agent_end", messageIds: [] }));
+    const turnEvents = received.filter((event) => event.kind.startsWith("turn.") && event.kind !== "turn.activity");
+    const remoteEvents = turnEvents.filter((event) => event.turnId === remote.turn.id);
+    expect(remoteEvents.map((event) => event.kind)).toEqual(["turn.started", "turn.completed"]);
+    for (const event of remoteEvents) expect(event.payload).toMatchObject({ origin });
+    for (const event of turnEvents.filter((candidate) => candidate.turnId === local.turn.id)) {
+      expect(event.payload).not.toHaveProperty("origin");
+    }
+    // A turn read carries the same origin without being persisted in memory.
+    expect(host.getTurn(remote.turn.id).origin).toEqual(origin);
+    expect(host.getTurn(local.turn.id).origin).toBeUndefined();
+    expect(runtime.prompts.map((prompt) => prompt.content)).toEqual(["from phone", "from desktop"]);
+  });
+
+  it("marks a canceled remote queued turn with origin and reason, and keeps it on queue views", async () => {
+    const { host, runtime, received } = build(relayOptions);
+    await host.start();
+    const active = await host.startTurn(owner, input("busy"));
+    const queued = await host.startTurn(account, { ...input("queued"), admission: "queue" });
+    expect(queued.turn.origin).toEqual(origin);
+    expect(host.queueEntries("s1").find((entry) => entry.turn.id === queued.turn.id)?.turn.origin).toEqual(origin);
+    const canceled = await host.cancelTurn(account, queued.turn.id);
+    expect(canceled.origin).toEqual(origin);
+    const event = received.find((candidate) => candidate.kind === "turn.canceled");
+    expect(event?.payload).toMatchObject({ origin, turn: { id: queued.turn.id } });
+    expect(runtime.prompts.map((prompt) => prompt.content)).toEqual(["busy"]);
+    expect(active.turn.origin).toBeUndefined();
+  });
+
+  it("ignores a failing or malformed origin lookup instead of failing the turn", async () => {
+    for (const resolveOrigin of [
+      () => { throw new Error("ledger unavailable"); },
+      () => ({ deviceId: "", label: "broken" }),
+      () => ({ label: "missing id" }) as unknown as { deviceId: string; label: string },
+      () => undefined,
+    ]) {
+      const { host, received } = build({ ...relayOptions, resolveOrigin });
+      await host.start();
+      const started = await host.startTurn(account, input("still works"));
+      expect(started.turn.origin).toBeUndefined();
+      host.ingest(envelope("s1", started.turn.id, { type: "agent_start" }));
+      const event = received.find((candidate) => candidate.kind === "turn.started");
+      expect(event).toBeDefined();
+      expect(event?.payload).not.toHaveProperty("origin");
+    }
+  });
+
+  it("marks a restored queued entry from its recorded principal", async () => {
+    const queueStore = new MemoryQueueStore();
+    await queueStore.push({
+      id: "restored", sessionId: "s1", principalSubject: account.subject, content: "queued before restart",
+      effectivePermissionMode: "ask", inputHash: "h", createdAt: 1,
+    });
+    const { host } = build({ ...relayOptions, queueStore });
+    await host.start();
+    expect(host.queueEntries("s1")[0]?.turn.origin).toEqual(origin);
+  });
+});
+
+describe("AgentHost session/findMessage (HP-13)", () => {
+  const account: Principal = { kind: "account-device", subject: "relay:acct:phone", roles: ["controller", "viewer"] };
+
+  it("answers a queued admission and a persisted user row, and nothing else", async () => {
+    const { host, sessions } = build({
+      relayScopeForPrincipal: () => "a".repeat(64),
+      authorizeDelivery: () => "defer",
+    });
+    await host.start();
+    const queued = await host.enqueueTurn(account, {
+      sessionId: "s1", input: { text: "queued text", userMessageId: "row-queued" }, context: { requestId: "r1" },
+    });
+    sessions.messageTurns.set("s1:row-persisted", "turn_persisted");
+    await expect(host.findMessage({ subject: "watcher", roles: ["viewer"] }, { sessionId: "s1", userMessageId: "row-queued" }))
+      .resolves.toEqual({ found: true, turnId: queued.turn.id });
+    await expect(host.findMessage(viewer, { sessionId: "s1", userMessageId: "row-persisted" }))
+      .resolves.toEqual({ found: true, turnId: "turn_persisted" });
+    await expect(host.findMessage(viewer, { sessionId: "s1", userMessageId: "row-missing" })).resolves.toEqual({ found: false });
+    // Another session's message is not visible through this lookup.
+    sessions.messageTurns.set("s2:row-persisted", "turn_other");
+    await expect(host.findMessage(viewer, { sessionId: "s1", userMessageId: "row-persisted" }))
+      .resolves.toEqual({ found: true, turnId: "turn_persisted" });
+  });
+
+  it("requires a viewer role and a real message id, and tolerates a port without a message index", async () => {
+    const { host } = build();
+    await expect(host.findMessage({ subject: "nobody", roles: [] }, { sessionId: "s1", userMessageId: "row" }))
+      .rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(host.findMessage(viewer, { sessionId: "s1", userMessageId: "  " }))
+      .rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+    await expect(host.findMessage(viewer, { sessionId: "", userMessageId: "row" }))
+      .rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+    const minimal = new AgentHost({
+      runtime: new FakeRuntime(),
+      sessions: { get: async () => null, history: async () => ({ items: [], hasMore: false }) },
+      approvals: new FakeApprovals(),
+    });
+    await expect(minimal.findMessage(viewer, { sessionId: "s1", userMessageId: "row" })).resolves.toEqual({ found: false });
   });
 });

@@ -38,6 +38,12 @@ function adjacentIndex(
   return -1;
 }
 
+/** Only the attempt that claimed the row holds a settlement capability. */
+export type QueueDelivery = {
+  durable: boolean;
+  settle(outcome: "complete" | "release"): Promise<void>;
+};
+
 /**
  * The Host-owned per-session turn queue (spec §7.3, D375). Records are kept
  * in the injected store and mirrored in memory in delivery order: promoted
@@ -52,7 +58,11 @@ export class TurnQueue {
   constructor(
     private readonly store: QueueStore,
     private readonly maxPerSession: number,
-  ) {}
+  ) {
+    if (Boolean(store.claim) !== Boolean(store.settle)) {
+      throw new Error("Queue storage must implement both claim and settle");
+    }
+  }
 
   /** Load persisted records and hold every session that has any. */
   async restore(): Promise<number> {
@@ -83,6 +93,11 @@ export class TurnQueue {
     this.held.delete(sessionId);
   }
 
+  /** Restored sessions can have a durable queue before the Host opens them. */
+  sessionIds(): Iterable<string> {
+    return this.bySession.keys();
+  }
+
   list(sessionId: string): QueuedTurnRecord[] {
     return [...(this.bySession.get(sessionId) ?? [])];
   }
@@ -109,6 +124,9 @@ export class TurnQueue {
   }
 
   async push(record: QueuedTurnRecord): Promise<number> {
+    if (record.deliveryToken !== undefined || this.find(record.id)) {
+      throw racpError("CONFLICT", "a delivery reservation cannot be inserted or replaced");
+    }
     const queue = this.bySession.get(record.sessionId) ?? [];
     if (queue.length >= this.maxPerSession) {
       throw racpError("AGENT_BUSY", "the session queue is full", {
@@ -127,17 +145,87 @@ export class TurnQueue {
     if (!queue) return undefined;
     const index = queue.findIndex((record) => record.id === id);
     if (index === -1) return undefined;
-    await this.store.remove(id);
+    if (queue[index]?.deliveryToken !== undefined) {
+      throw racpError("CONFLICT", "the queued input has already been reserved");
+    }
+    const removed = await this.store.remove(id);
+    if (!removed && this.store.claim) throw racpError("CONFLICT", "the durable queue has changed");
     const [record] = queue.splice(index, 1);
     if (queue.length === 0) this.bySession.delete(sessionId);
     return record;
   }
 
-  /** Take the head for execution. */
+  /** Keep durable reservations in place, including their capacity and idempotency keys. */
+  async claim(record: QueuedTurnRecord, path: "prompt" | "steer"): Promise<QueueDelivery | undefined> {
+    const { sessionId, id } = record;
+    if (this.peek(sessionId) !== record || record.deliveryToken !== undefined) return undefined;
+    if (!this.store.claim) {
+      // Legacy prompt adapters remove before dispatch; steering reserves only in memory.
+      if (path === "prompt" && !await this.shift(sessionId)) return undefined;
+      return {
+        durable: false,
+        settle: async (outcome) => {
+          if (path === "prompt" && outcome === "release") await this.requeueFront(record);
+          if (path === "steer" && outcome === "complete") await this.remove(sessionId, id);
+        },
+      };
+    }
+
+    const token = await this.store.claim(sessionId, id);
+    if (!token) return undefined;
+    record.deliveryToken = token;
+    return this.reservation(record, token);
+  }
+
+  /** Only a restored or abandoned attempt can be completed by local review. */
+  async completeReviewed(record: QueuedTurnRecord): Promise<void> {
+    if (!record.deliveryToken || this.peek(record.sessionId) !== record) {
+      throw racpError("CONFLICT", "the reserved queue head changed");
+    }
+    await this.reservation(record, record.deliveryToken).settle("complete");
+  }
+
+  private reservation(record: QueuedTurnRecord, token: string): QueueDelivery {
+    const { sessionId, id } = record;
+    return {
+      durable: true,
+      settle: async (outcome) => {
+        if (record.deliveryToken !== token || !await this.store.settle?.(id, token, outcome)) {
+          throw racpError("CONFLICT", "the durable delivery reservation could not be settled");
+        }
+        if (outcome === "release") {
+          delete record.deliveryToken;
+        } else {
+          const queue = this.bySession.get(sessionId);
+          if (queue?.[0] !== record) throw racpError("CONFLICT", "the reserved queue head changed");
+          queue.shift();
+          if (!queue.length) this.bySession.delete(sessionId);
+        }
+      },
+    };
+  }
+
+  /** Legacy storage only. Durable stores must not use delete-and-reinsert delivery. */
   async shift(sessionId: string): Promise<QueuedTurnRecord | undefined> {
+    if (this.store.claim) throw racpError("CONFLICT", "durable delivery requires a reservation");
     const head = this.peek(sessionId);
     if (!head) return undefined;
     return this.remove(sessionId, head.id);
+  }
+
+  /** Return an unaccepted head after a busy reply or a change during dequeue. */
+  async requeueFront(record: QueuedTurnRecord): Promise<void> {
+    if (this.store.claim || record.deliveryToken !== undefined) {
+      throw racpError("CONFLICT", "durable delivery requires token settlement");
+    }
+    const queue = this.bySession.get(record.sessionId) ?? [];
+    // Restore the live head first: a store outage must leave it cancelable
+    // and available to the next serialized delivery attempt.
+    queue.unshift(record);
+    this.bySession.set(record.sessionId, queue);
+    if (this.store.requeueFront) await this.store.requeueFront(record);
+    // Legacy stores can only offer their normal insertion order on restart.
+    else await this.store.push(record);
   }
 
   /**
@@ -149,7 +237,9 @@ export class TurnQueue {
     const queue = this.bySession.get(sessionId);
     if (!queue) return false;
     const record = queue.find((candidate) => candidate.id === id);
-    if (!record || record.priority !== undefined) return false;
+    if (!record || record.priority !== undefined || record.deliveryToken !== undefined) return false;
+    // Never move a later input ahead of a reserved plain head.
+    if (queue[0]?.deliveryToken !== undefined && queue[0].priority === undefined) return false;
     if (this.store.prioritize) await this.store.prioritize(id);
     record.priority = nextPriority(queue);
     this.bySession.set(sessionId, orderQueue(queue));
@@ -165,9 +255,9 @@ export class TurnQueue {
     const queue = this.bySession.get(sessionId);
     if (!queue) return false;
     const index = queue.findIndex((record) => record.id === id);
-    if (index === -1 || queue[index]?.priority !== undefined) return false;
+    if (index === -1 || queue[index]?.priority !== undefined || queue[index]?.deliveryToken !== undefined) return false;
     const neighbourIndex = adjacentIndex(queue, index, direction);
-    if (neighbourIndex === -1) return false;
+    if (neighbourIndex === -1 || queue[neighbourIndex]?.deliveryToken !== undefined) return false;
     if (this.store.reorder && !(await this.store.reorder(id, direction))) return false;
     const current = queue[index];
     const neighbour = queue[neighbourIndex];

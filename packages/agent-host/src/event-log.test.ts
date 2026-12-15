@@ -160,4 +160,30 @@ describe("EventHub", () => {
     expect(received).toEqual(["session.created"]);
     expect(events.hostStream().lastSequence).toBe(1);
   });
+
+  it("delivers filtered session kinds live to a host-scope kind filter, never the bulk kinds", () => {
+    const events = hub();
+    const received: Array<[string, string, string | undefined, number | undefined]> = [];
+    const { starting } = events.subscribe(
+      { scope: "host", kinds: ["approval.requested", "session.changed"] },
+      { deliver: (envelope) => received.push([envelope.scope, envelope.kind, envelope.sessionId, envelope.sequence]), close: () => {} },
+    );
+    const sessionDraft = (sessionId: string, kind: "approval.requested" | "session.changed" | "item.completed") =>
+      ({ scope: "session", sessionId, revision: 1, kind, payload: {} }) as const;
+    events.publish({ scope: "host", revision: 0, kind: "session.created", payload: {} });
+    events.publish({ scope: "host", sessionId: "s1", revision: 1, kind: "session.changed", payload: {} });
+    events.publish(sessionDraft("s1", "item.completed"));
+    events.publish(sessionDraft("s1", "approval.requested"));
+    events.publish(sessionDraft("s2", "session.changed"));
+    expect(received).toEqual([
+      ["host", "session.changed", "s1", 2],
+      ["session", "approval.requested", "s1", 2],
+      ["session", "session.changed", "s2", 1],
+    ]);
+    // The subscription's own cursor stays on the host stream: session events are live only.
+    expect(starting).toEqual({ epoch: events.hostStream().epoch, sequence: 1 });
+    expect(events.hostStream().lastSequence).toBe(2);
+    events.publish(sessionDraft("s1", "approval.requested"));
+    expect(received.at(-1)).toEqual(["session", "approval.requested", "s1", 3]);
+  });
 });

@@ -9,7 +9,7 @@ import type {
   SessionSummary,
 } from "@pi-harbor/agent-host";
 import { RacpError } from "@pi-harbor/agent-host";
-import type { RacpItemSummary, RacpPermissionMode, UiMessage, VoiceOrigin } from "@pi-harbor/shared";
+import type { RacpItemSummary, RacpPermissionMode, RacpTurnOrigin, UiMessage, VoiceOrigin } from "@pi-harbor/shared";
 
 /** Rust host-core over stdio JSON-RPC, as the ports below need it. */
 export type HostRpc = {
@@ -99,18 +99,75 @@ export function createHostSessionPort(getHost: () => HostRpc | null): SessionPor
       const end = beforeItemId ? messages.findIndex((message) => message.id === beforeItemId) : messages.length;
       const cut = end === -1 ? messages.length : end;
       const start = Math.max(0, cut - limit);
+      const items = messages.slice(start, cut).map(toRacpItem);
+      const origins = await fetchTurnOrigins(getHost(), sessionId);
       return {
-        items: messages.slice(start, cut).map(toRacpItem),
+        items: origins.size === 0
+          ? items
+          : items.map((item) => {
+              const origin = origins.get(item.id);
+              return origin ? { ...item, origin } : item;
+            }),
         hasMore: start > 0,
       };
     },
+    async findMessage(sessionId, userMessageId) {
+      const result = await requireHostRpc(getHost).call<{ found?: unknown; turnId?: unknown }>(
+        "session.findMessage",
+        { sessionId, userMessageId },
+      );
+      if (!result || typeof result !== "object" || typeof result.found !== "boolean") {
+        throw new RacpError("AGENT_UNAVAILABLE", "invalid host findMessage response", { retriable: true });
+      }
+      if (!result.found) return { found: false };
+      if (result.turnId === undefined || result.turnId === null) return { found: true };
+      if (typeof result.turnId !== "string" || !result.turnId) {
+        throw new RacpError("AGENT_UNAVAILABLE", "invalid host findMessage response", { retriable: true });
+      }
+      return { found: true, turnId: result.turnId };
+    },
   };
+}
+
+/** One `session.turnOrigins` row: the message, its turn and that turn's origin. */
+type HostTurnOriginEntry = { messageId?: unknown; turnId?: unknown; origin?: unknown };
+
+function parseTurnOrigin(value: unknown): RacpTurnOrigin | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const { deviceId, label } = value as { deviceId?: unknown; label?: unknown };
+  if (typeof deviceId !== "string" || !deviceId || typeof label !== "string") return undefined;
+  return { deviceId, label };
+}
+
+/**
+ * Persisted turn origins for a session's messages (detailed design §4.12).
+ * Origin is display metadata: a Host that does not know the lookup (or answers
+ * something unexpected) leaves history without origins instead of failing it.
+ */
+async function fetchTurnOrigins(host: HostRpc | null, sessionId: string): Promise<Map<string, RacpTurnOrigin>> {
+  const origins = new Map<string, RacpTurnOrigin>();
+  if (!host) return origins;
+  let result: { entries?: HostTurnOriginEntry[] } | undefined;
+  try {
+    result = await host.call<{ entries?: HostTurnOriginEntry[] }>("session.turnOrigins", { sessionId });
+  } catch {
+    return origins;
+  }
+  if (!Array.isArray(result?.entries)) return origins;
+  for (const entry of result.entries as HostTurnOriginEntry[]) {
+    if (!entry || typeof entry !== "object") continue;
+    const origin = parseTurnOrigin(entry.origin);
+    if (typeof entry.messageId === "string" && entry.messageId && origin) origins.set(entry.messageId, origin);
+  }
+  return origins;
 }
 
 export type HostQueueEntry = {
   id: string;
   sessionId: string;
   principal: string;
+  relayScope?: string;
+  deliveryToken?: string;
   idempotencyKey?: string;
   inputHash: string;
   content: string;
@@ -131,6 +188,8 @@ export function fromHostQueueEntry(entry: HostQueueEntry): QueuedTurnRecord {
     id: entry.id,
     sessionId: entry.sessionId,
     principalSubject: entry.principal,
+    ...(entry.relayScope !== undefined ? { relayScope: entry.relayScope } : {}),
+    ...(entry.deliveryToken !== undefined ? { deliveryToken: entry.deliveryToken } : {}),
     content: entry.content,
     ...(entry.sessionMessageId ? { sessionMessageId: entry.sessionMessageId } : {}),
     ...(entry.userMessageId ? { userMessageId: entry.userMessageId } : {}),
@@ -145,43 +204,111 @@ export function fromHostQueueEntry(entry: HostQueueEntry): QueuedTurnRecord {
   };
 }
 
-/** The Host-owned turn queue persisted by host-core (schema v15, ADR 0213). */
+function queuePushParams(record: QueuedTurnRecord) {
+  return {
+    id: record.id,
+    sessionId: record.sessionId,
+    principal: record.principalSubject,
+    ...(record.relayScope !== undefined ? { relayScope: record.relayScope } : {}),
+    ...(record.idempotencyKey ? { idempotencyKey: record.idempotencyKey } : {}),
+    inputHash: record.inputHash,
+    content: record.content,
+    ...(record.sessionMessageId ? { sessionMessageId: record.sessionMessageId } : {}),
+    ...(record.userMessageId ? { userMessageId: record.userMessageId } : {}),
+    ...(record.voiceOrigin ? { voiceOrigin: record.voiceOrigin } : {}),
+    ...(record.attachments ? { attachments: record.attachments } : {}),
+    permissionMode: record.effectivePermissionMode,
+  };
+}
+
+function invalidQueueResponse(): never {
+  throw new RacpError("AGENT_UNAVAILABLE", "invalid host queue response", { retriable: true });
+}
+
+function nonempty(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+function checkedQueueEntry(entry?: HostQueueEntry): HostQueueEntry {
+  if (
+    !entry || !nonempty(entry.id) || !nonempty(entry.sessionId) || !nonempty(entry.principal) ||
+    (entry.relayScope !== undefined && !nonempty(entry.relayScope)) ||
+    (entry.deliveryToken !== undefined && !nonempty(entry.deliveryToken)) ||
+    (entry.idempotencyKey !== undefined && !nonempty(entry.idempotencyKey)) ||
+    typeof entry.content !== "string" || typeof entry.inputHash !== "string" ||
+    typeof entry.permissionMode !== "string" || typeof entry.createdAt !== "string" ||
+    !Number.isSafeInteger(entry.position) || (entry.priority !== undefined && !Number.isSafeInteger(entry.priority))
+  ) invalidQueueResponse();
+  return entry;
+}
+
+function queueFlag(value: unknown): boolean {
+  if (typeof value !== "boolean") invalidQueueResponse();
+  return value;
+}
+
+/** The Host-owned turn queue persisted by host-core (ADR 0213). */
 export function createHostQueueStore(getHost: () => HostRpc | null): QueueStore {
   return {
     async listAll() {
-      const host = getHost();
-      if (!host) return [];
-      const result = await host.call<{ entries?: HostQueueEntry[] }>("session.queueList", {});
-      return (result.entries ?? []).map(fromHostQueueEntry);
+      const result = await requireHostRpc(getHost).call<{ entries?: HostQueueEntry[] }>("session.queueList", {});
+      // An incomplete snapshot could acknowledge withdrawal while the Host still owns work.
+      if (!Array.isArray(result?.entries)) invalidQueueResponse();
+      const ids = new Set<string>();
+      return result.entries.map((raw) => {
+        const entry = checkedQueueEntry(raw);
+        if (ids.has(entry.id)) invalidQueueResponse();
+        ids.add(entry.id);
+        return fromHostQueueEntry(entry);
+      });
     },
     async push(record) {
-      await requireHostRpc(getHost).call("session.queuePush", {
-        id: record.id,
-        sessionId: record.sessionId,
-        principal: record.principalSubject,
-        ...(record.idempotencyKey ? { idempotencyKey: record.idempotencyKey } : {}),
-        inputHash: record.inputHash,
-        content: record.content,
-        ...(record.sessionMessageId ? { sessionMessageId: record.sessionMessageId } : {}),
-        ...(record.userMessageId ? { userMessageId: record.userMessageId } : {}),
-        ...(record.voiceOrigin ? { voiceOrigin: record.voiceOrigin } : {}),
-        ...(record.attachments ? { attachments: record.attachments } : {}),
-        permissionMode: record.effectivePermissionMode,
+      const params = queuePushParams(record);
+      let result: { entry?: HostQueueEntry };
+      try {
+        result = await requireHostRpc(getHost).call("session.queuePush", params);
+      } catch (error) {
+        if (error && typeof error === "object" && "errorCode" in error && error.errorCode === "IDEMPOTENCY_CONFLICT") {
+          throw new RacpError("IDEMPOTENCY_CONFLICT", "host rejected a reused queue key");
+        }
+        throw error;
+      }
+      const entry = checkedQueueEntry(result?.entry);
+      // An idempotent RPC may return an existing row. Never mirror a different or in-flight turn as new work.
+      if (
+        entry.id !== params.id || entry.sessionId !== params.sessionId || entry.principal !== params.principal ||
+        entry.relayScope !== params.relayScope || entry.deliveryToken !== undefined ||
+        entry.idempotencyKey !== params.idempotencyKey || entry.inputHash !== params.inputHash ||
+        entry.content !== params.content || entry.permissionMode !== params.permissionMode ||
+        entry.sessionMessageId !== params.sessionMessageId || entry.userMessageId !== params.userMessageId
+      ) {
+        throw new RacpError("IDEMPOTENCY_CONFLICT", "host returned a different or claimed queued turn");
+      }
+    },
+    async claim(sessionId, id) {
+      const result = await requireHostRpc(getHost).call<{ deliveryToken?: unknown }>("session.queueClaim", { sessionId, id });
+      const token = result?.deliveryToken;
+      if (token !== null && !nonempty(token)) invalidQueueResponse();
+      return token;
+    },
+    async settle(id, deliveryToken, outcome) {
+      const result = await requireHostRpc(getHost).call<{ settled?: unknown }>("session.queueSettle", {
+        id, deliveryToken, outcome,
       });
+      return queueFlag(result?.settled);
     },
     async remove(id) {
-      const result = await requireHostRpc(getHost).call<{ removed?: boolean }>("session.queueRemove", { id });
-      return result.removed === true;
+      const result = await requireHostRpc(getHost).call<{ removed?: unknown }>("session.queueRemove", { id });
+      return queueFlag(result?.removed);
     },
     async prioritize(id) {
-      await requireHostRpc(getHost).call("session.queuePrioritize", { id });
+      const result = await requireHostRpc(getHost).call<{ entry?: HostQueueEntry }>("session.queuePrioritize", { id });
+      const entry = checkedQueueEntry(result?.entry);
+      if (entry.id !== id || entry.priority === undefined || entry.deliveryToken !== undefined) invalidQueueResponse();
     },
     async reorder(id, direction) {
-      const result = await requireHostRpc(getHost).call<{ moved?: boolean }>("session.queueReorder", {
-        id,
-        direction,
-      });
-      return result.moved === true;
+      const result = await requireHostRpc(getHost).call<{ moved?: unknown }>("session.queueReorder", { id, direction });
+      return queueFlag(result?.moved);
     },
   };
 }

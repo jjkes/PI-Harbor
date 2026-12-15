@@ -25,6 +25,8 @@ export interface ApprovalPort {
     action: "approve" | "reject";
     permissionMode?: RacpPermissionMode;
     version?: number;
+    /** Recheck the active grant and return the runtime turn immediately before dispatch. */
+    requireRelayTurn?: () => string;
   }): Promise<void>;
   /** Open tool requests as Host state (`permissions.pending`). */
   listPendingTools(sessionId?: string): Promise<PendingToolRequest[]>;
@@ -120,7 +122,7 @@ export class ApprovalBroker {
     context: { turnId: string; revision: number; lifetimeMs: number; allowSession: boolean },
   ): Promise<RacpApprovalRequest[]> {
     const open = await this.port.listPendingTools(sessionId);
-    return open.map((request) =>
+    return open.filter(request => request.sessionId === sessionId && !this.results.has(request.requestId)).map((request) =>
       this.fromToolPermission(
         request,
         request.expiresAt ? { ...context, expiresAt: request.expiresAt } : context,
@@ -149,6 +151,7 @@ export class ApprovalBroker {
     response: RacpApprovalResponse,
     principal: Principal,
     currentRevision: number,
+    requireRelayTurn?: () => string,
   ): Promise<RacpApprovalResult> {
     const remembered = this.results.get(response.approvalId);
     if (remembered) return { ...remembered, alreadyResolved: true };
@@ -181,13 +184,19 @@ export class ApprovalBroker {
           throw racpError("INVALID_ARGUMENT", "a contract approval requires a permissionMode from allowedPermissionModes");
         }
       }
+      requireRelayTurn?.();
       await this.port.resolveContract({
         proposalId: entry.request.id,
         sessionId: entry.request.sessionId,
         action,
         ...(response.permissionMode ? { permissionMode: response.permissionMode } : {}),
         ...(entry.version !== undefined ? { version: entry.version } : {}),
+        ...(requireRelayTurn ? { requireRelayTurn } : {}),
       });
+    }
+    // A turn close or local settlement may win while the operation is in flight.
+    if (this.pending.get(response.approvalId) !== entry) {
+      throw racpError("APPROVAL_STALE", "the approval was already closed");
     }
     return this.settle(response.approvalId, {
       status: "resolved",

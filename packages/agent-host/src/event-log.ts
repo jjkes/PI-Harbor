@@ -112,6 +112,8 @@ export type SubscribeParams = {
   scope: "session" | "host";
   sessionId?: string;
   after?: RacpCursor;
+  /** Narrow this stream only. Omit to receive every kind. */
+  kinds?: readonly RacpEventKind[];
   /** Durable events delivered but not yet acknowledged before the Host
    * considers the subscriber too slow. */
   maxOutstanding?: number;
@@ -132,7 +134,8 @@ type Subscription = {
   sessionId?: string;
   sink: SubscriptionSink;
   maxOutstanding: number;
-  outstanding: number;
+  kinds: ReadonlySet<RacpEventKind> | undefined;
+  outstanding: number[];
   lastDelivered: RacpCursor;
 };
 
@@ -177,11 +180,23 @@ export class EventHub {
     const stream = draft.scope === "host" ? this.host : this.stream(requireSession(draft));
     const envelope = stream.append(draft);
     for (const subscription of [...this.subscriptions.values()]) {
-      if (subscription.scope !== draft.scope) continue;
-      if (draft.scope === "session" && subscription.sessionId !== draft.sessionId) continue;
-      this.deliver(subscription, envelope);
+      if (this.matches(subscription, draft)) this.deliver(subscription, envelope);
     }
     return envelope;
+  }
+
+  /**
+   * A host-scope subscription that names `kinds` also watches those kinds
+   * across sessions (android app design §6.3): one notification stream per
+   * Host without the bulk item and delta kinds. A host-scope subscription
+   * without `kinds` keeps receiving host-scope events only.
+   */
+  private matches(subscription: Subscription, draft: EventDraft): boolean {
+    if (subscription.scope === draft.scope) {
+      return draft.scope === "host" || subscription.sessionId === draft.sessionId;
+    }
+    return draft.scope === "session" && subscription.scope === "host"
+      && subscription.kinds !== undefined && subscription.kinds.has(draft.kind);
   }
 
   subscribe(params: SubscribeParams, sink: SubscriptionSink): SubscribeResult {
@@ -193,7 +208,8 @@ export class EventHub {
       sessionId: params.sessionId,
       sink,
       maxOutstanding: params.maxOutstanding ?? this.defaultMaxOutstanding,
-      outstanding: 0,
+      kinds: params.kinds ? new Set(params.kinds) : undefined,
+      outstanding: [],
       lastDelivered: params.after ?? stream.cursor(),
     };
     const decision = stream.replay(params.after);
@@ -213,7 +229,8 @@ export class EventHub {
       subscriptionId: id,
       scope: params.scope,
       sessionId: params.sessionId,
-      starting: { epoch: stream.epoch, sequence: subscription.lastDelivered.sequence + 1 },
+      // A complete replay has scanned the entire stream, including a filtered tail.
+      starting: { epoch: stream.epoch, sequence: (this.subscriptions.has(id) ? stream.lastSequence : subscription.lastDelivered.sequence) + 1 },
       replayComplete,
       ...(resyncReason ? { resyncReason } : {}),
     };
@@ -227,8 +244,11 @@ export class EventHub {
   ack(subscriptionId: string, sequence: number): void {
     const subscription = this.subscriptions.get(subscriptionId);
     if (!subscription) return;
-    if (sequence >= subscription.lastDelivered.sequence) subscription.outstanding = 0;
-    else subscription.outstanding = Math.max(0, subscription.lastDelivered.sequence - sequence);
+    // Sequence gaps can be filtered events, not outstanding deliveries.
+    const pending = subscription.outstanding;
+    let applied = 0;
+    while (applied < pending.length && pending[applied]! <= sequence) applied += 1;
+    if (applied) pending.splice(0, applied);
   }
 
   subscriptionCount(): number {
@@ -237,14 +257,24 @@ export class EventHub {
 
   private deliver(subscription: Subscription, envelope: RacpEventEnvelope): void {
     if (!this.subscriptions.has(subscription.id)) return;
-    const durable = typeof envelope.sequence === "number";
-    if (!durable) {
-      // Ephemeral events are replaceable; a lagging client just misses them.
-      if (subscription.outstanding >= subscription.maxOutstanding / 2) return;
+    if (subscription.kinds && !subscription.kinds.has(envelope.kind)) return;
+    if (subscription.scope !== envelope.scope) {
+      // Cross-scope events (a host-scope kind filter watching session kinds)
+      // are live only: they carry the session stream's cursor, so they never
+      // enter this subscription's durable acknowledgement window or its
+      // resumable cursor. A lagging subscriber misses them (§6.4).
+      if (subscription.outstanding.length >= subscription.maxOutstanding / 2) return;
       subscription.sink.deliver(envelope);
       return;
     }
-    if (subscription.outstanding >= subscription.maxOutstanding) {
+    const durable = typeof envelope.sequence === "number";
+    if (!durable) {
+      // Ephemeral events are replaceable; a lagging client just misses them.
+      if (subscription.outstanding.length >= subscription.maxOutstanding / 2) return;
+      subscription.sink.deliver(envelope);
+      return;
+    }
+    if (subscription.outstanding.length >= subscription.maxOutstanding) {
       this.subscriptions.delete(subscription.id);
       subscription.sink.close(
         racpError("CLIENT_TOO_SLOW", "subscriber did not acknowledge durable events in time", {
@@ -254,7 +284,7 @@ export class EventHub {
       );
       return;
     }
-    subscription.outstanding += 1;
+    subscription.outstanding.push(envelope.sequence!);
     subscription.lastDelivered = { epoch: envelope.epoch, sequence: envelope.sequence! };
     subscription.sink.deliver(envelope);
   }

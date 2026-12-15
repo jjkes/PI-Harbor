@@ -51,6 +51,40 @@ describe("TurnQueue", () => {
     expect(queue.find("other")?.sessionId).toBe("s2");
   });
 
+  it("restores manually reordered rows and metadata after returning the head", async () => {
+    const store = new MemoryQueueStore();
+    const queue = new TurnQueue(store, 8);
+    await queue.push(record("a"));
+    await queue.push(record("other", "s2"));
+    await queue.push(record("b", "s1", 2));
+    await queue.push(record("c", "s1", 3));
+    await queue.reorder("s1", "b", "up");
+    await queue.reorder("s1", "c", "up");
+    const before = structuredClone(queue.list("s1"));
+    expect(before.map((row) => row.id)).toEqual(["b", "c", "a"]);
+    const head = await queue.shift("s1");
+    await queue.requeueFront(head!);
+    const restarted = new TurnQueue(store, 8);
+    await restarted.restore();
+    expect(restarted.list("s1")).toEqual(before);
+    expect(restarted.list("s2")).toEqual([record("other", "s2")]);
+  });
+
+  it("uses one push and no reorder calls when a legacy store lacks front insertion", async () => {
+    const writes: string[] = [];
+    const queue = new TurnQueue({
+      listAll: async () => [record("a"), record("b"), record("c")],
+      push: async (entry) => { writes.push(entry.id); },
+      remove: async () => true,
+      reorder: async () => { writes.push("reorder"); return true; },
+    }, 8);
+    await queue.restore();
+    const head = await queue.shift("s1");
+    await queue.requeueFront(head!);
+    expect(writes).toEqual(["a"]);
+    expect(queue.list("s1").map((row) => row.id)).toEqual(["a", "b", "c"]);
+  });
+
   it("raises RacpError instances", async () => {
     const queue = new TurnQueue(new MemoryQueueStore(), 0);
     await expect(queue.push(record("a"))).rejects.toBeInstanceOf(RacpError);
