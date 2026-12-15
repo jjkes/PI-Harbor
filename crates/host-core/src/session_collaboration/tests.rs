@@ -303,6 +303,34 @@ fn queued_cancellation_keeps_the_session_and_notifies_once() {
 }
 
 #[test]
+fn turn_queue_claim_blocks_collaboration_cancellation() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open_in_dir(dir.path()).unwrap();
+    let parent = session(&db, "Parent");
+    let child = session(&db, "Child");
+    let message = send(&db, &parent, &child, "key");
+    let input = serde_json::from_value(json!({
+        "sessionId": child, "principal": "desktop", "sessionMessageId": message.id,
+        "inputHash": "hash", "content": "Review the change", "permissionMode": "ask"
+    }))
+    .unwrap();
+    let mut row = crate::turn_queue::push(&db, input).unwrap();
+    row.delivery_token = Some(
+        crate::turn_queue::claim(&db, &child, &row.id)
+            .unwrap()
+            .unwrap(),
+    );
+    let cancel = json!({"sessionId":child,"messageId":message.id});
+    let error = handle(&db, "session.collaboration.cancel", &cancel).unwrap_err();
+    assert!(error.to_string().starts_with("CONFLICT"));
+    assert_eq!(crate::turn_queue::list(&db, None).unwrap(), [row]);
+    assert_eq!(get(&db, &message.id).unwrap().unwrap().status, "queued");
+    assert!(repository::pending_callbacks(&db, Some(&parent))
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
 fn schema_v15_upgrade_preserves_sessions_and_adds_the_ledger() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("pi.sqlite");

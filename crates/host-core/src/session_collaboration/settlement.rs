@@ -177,9 +177,18 @@ pub(super) fn cancel(db: &Database, input: &Value) -> Result<Value> {
                 turn_ids.push(turn);
             }
         } else {
-            db.conn().execute(
-                "DELETE FROM turn_queue WHERE session_message_id=?1",
-                params![message.id],
+            let claimed: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM turn_queue WHERE session_id=?1
+                 AND session_message_id=?2 AND delivery_token IS NOT NULL)",
+                params![id, message.id],
+                |row| row.get(0),
+            )?;
+            if claimed {
+                return Err(anyhow!("CONFLICT: queue delivery in progress"));
+            }
+            tx.execute(
+                "DELETE FROM turn_queue WHERE session_id=?1 AND session_message_id=?2 AND delivery_token IS NULL",
+                params![id, message.id],
             )?;
             db.conn().execute("UPDATE session_collaboration_messages SET status='cancelled',updated_at=?2 WHERE id=?1 AND status='queued'",
                 params![message.id,now_ms()])?;

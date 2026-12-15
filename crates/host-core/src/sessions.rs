@@ -1549,6 +1549,85 @@ pub fn turn_permission_ceiling(db: &Database, turn_id: &str) -> Result<Option<St
         .flatten())
 }
 
+/// Persist the remote device that started a turn (schema v34, detailed design
+/// §4.12). `origin_json` is the validated JSON object `{ "deviceId", "label" }`
+/// built by the RPC layer; `None` clears it. A missing turn row returns false.
+pub fn set_turn_origin(db: &Database, turn_id: &str, origin_json: Option<&str>) -> Result<bool> {
+    Ok(db
+        .conn()
+        .prepare_cached("UPDATE turns SET origin_json = ?1 WHERE id = ?2")?
+        .execute(params![origin_json, turn_id])?
+        > 0)
+}
+
+/// The persisted origin of one turn as its stored JSON, or None.
+#[cfg(test)]
+pub fn turn_origin(db: &Database, turn_id: &str) -> Result<Option<String>> {
+    Ok(db
+        .conn()
+        .prepare_cached("SELECT origin_json FROM turns WHERE id = ?1")?
+        .query_row(params![turn_id], |row| row.get::<_, Option<String>>(0))
+        .optional()?
+        .flatten())
+}
+
+/// One persisted message together with the turn that owns it and that turn's
+/// origin (schema v34). Only turns that carry an origin appear.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnOriginEntry {
+    pub message_id: String,
+    pub turn_id: String,
+    pub origin: Value,
+}
+
+/// Every message of one session whose turn carries a persisted origin, oldest
+/// first. Rows whose stored JSON is not an object are skipped, never guessed.
+pub fn turn_origins_for_session(db: &Database, session_id: &str) -> Result<Vec<TurnOriginEntry>> {
+    let mut stmt = db.conn().prepare_cached(
+        "SELECT m.id, m.turn_id, t.origin_json
+         FROM messages m JOIN turns t ON t.id = m.turn_id
+         WHERE m.session_id = ?1 AND m.turn_id IS NOT NULL AND t.origin_json IS NOT NULL
+         ORDER BY m.seq ASC",
+    )?;
+    let rows = stmt.query_map(params![session_id], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+        ))
+    })?;
+    let mut entries = Vec::new();
+    for row in rows {
+        let (message_id, turn_id, raw) = row?;
+        if let Ok(origin @ Value::Object(_)) = serde_json::from_str::<Value>(&raw) {
+            entries.push(TurnOriginEntry {
+                message_id,
+                turn_id,
+                origin,
+            });
+        }
+    }
+    Ok(entries)
+}
+
+/// Look up one persisted message by id within a session (HP-13, detailed
+/// design §4.14). `None` means no such row; `Some(None)` is a row whose turn is
+/// no longer recorded (its turn was deleted); `Some(Some(turn))` answers it.
+pub fn find_message_turn(
+    db: &Database,
+    session_id: &str,
+    message_id: &str,
+) -> Result<Option<Option<String>>> {
+    Ok(db
+        .conn()
+        .prepare_cached("SELECT turn_id FROM messages WHERE session_id = ?1 AND id = ?2 LIMIT 1")?
+        .query_row(params![session_id, message_id], |row| {
+            row.get::<_, Option<String>>(0)
+        })
+        .optional()?)
+}
+
 /// Resolve the durable operating mode for authorization. Unknown sessions
 /// return None so callers can fail closed instead of trusting sidecar input.
 pub fn session_mode(db: &Database, id: &str) -> Result<Option<String>> {

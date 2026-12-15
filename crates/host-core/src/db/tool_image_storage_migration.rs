@@ -103,18 +103,27 @@ mod tests {
     }
 
     #[test]
-    fn fresh_database_uses_32_and_future_33_is_refused() {
+    fn fresh_database_uses_the_latest_schema_and_a_future_version_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("pi.sqlite");
         let db = Database::open(&path).unwrap();
-        assert_eq!(version(db.conn()), 32);
-        db.conn().pragma_update(None, "user_version", 33).unwrap();
+        let latest = crate::db::SCHEMA_VERSION;
+        assert_eq!(latest, 34);
+        assert_eq!(version(db.conn()), latest);
+        db.conn()
+            .pragma_update(None, "user_version", latest + 1)
+            .unwrap();
         drop(db);
         let error = Database::open(&path)
             .err()
             .expect("future schema must be refused");
-        assert!(error.to_string().contains("33 is newer than supported 32"));
-        assert_eq!(version(&Connection::open(path).unwrap()), 33);
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("{} is newer than supported {latest}", latest + 1)),
+            "{error:#}"
+        );
+        assert_eq!(version(&Connection::open(path).unwrap()), latest + 1);
     }
 
     #[test]

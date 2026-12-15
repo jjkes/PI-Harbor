@@ -1,4 +1,4 @@
-//! The Host-owned turn queue (D375 / ADR 0213 / ADR 0260, schema v20).
+//! The Host-owned turn queue (ADR 0213 / ADR 0265, schema v33).
 //!
 //! Queued prompts used to live in renderer memory, so only the window that
 //! typed them knew they existed and a reload dropped them. The table lets the
@@ -25,7 +25,7 @@ pub struct VoiceOrigin {
 pub const MAX_QUEUED_TURNS_PER_SESSION: i64 = 8;
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct QueuedTurnInput {
     /// Client-chosen id (the RACP turn id); minted when absent.
     pub id: Option<String>,
@@ -39,6 +39,7 @@ pub struct QueuedTurnInput {
     pub voice_origin: Option<VoiceOrigin>,
     pub attachments: Option<Value>,
     pub permission_mode: String,
+    pub relay_scope: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -60,6 +61,10 @@ pub struct QueuedTurn {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attachments: Option<Value>,
     pub permission_mode: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relay_scope: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delivery_token: Option<String>,
     pub position: i64,
     /// Set once the entry is promoted ("send now"). The value is the entry's
     /// place inside the session's priority block, so promotions leave in the
@@ -97,21 +102,24 @@ fn row_to_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<QueuedTurn> {
         priority: row.get(11)?,
         user_message_id: row.get(12)?,
         voice_origin,
+        relay_scope: row.get(14)?,
+        delivery_token: row.get(15)?,
         created_at: ms_to_ts(row.get::<_, i64>(9)?),
     })
 }
 
 const SELECT: &str = "SELECT id, session_id, principal, idempotency_key, input_hash, content,
         attachments_json, permission_mode, position, created_at, session_message_id, priority,
-        user_message_id, voice_origin_json
+        user_message_id, voice_origin_json, relay_scope, delivery_token
  FROM turn_queue";
 
 /// Delivery order: promoted entries first in click order (ascending
 /// `priority`), then every remaining entry in queue (`position`) order.
-const ORDER_BY: &str = "ORDER BY (priority IS NULL) ASC, priority ASC, position ASC";
+const DELIVERY_ORDER: &str = "(priority IS NULL) ASC, priority ASC, position ASC, id ASC";
 
-/// Append an entry. A reused `(session, principal, idempotencyKey)` returns
-/// the existing entry when the input hash matches and fails with
+/// Only append; releasing a claim never needs to reinsert a row.
+/// A reused `(session, principal, idempotencyKey)` returns
+/// the existing entry when the input hash and scope match and fails with
 /// `IDEMPOTENCY_CONFLICT` otherwise; a full queue fails with `QUEUE_FULL`.
 pub fn push(db: &Database, input: QueuedTurnInput) -> Result<QueuedTurn> {
     if let Some(origin) = &input.voice_origin {
@@ -130,7 +138,8 @@ pub fn push(db: &Database, input: QueuedTurnInput) -> Result<QueuedTurn> {
         }
     }
     let conn = db.conn();
-    let session_exists: bool = conn.query_row(
+    let tx = conn.unchecked_transaction()?;
+    let session_exists: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?1)",
         params![input.session_id],
         |row| row.get(0),
@@ -139,7 +148,7 @@ pub fn push(db: &Database, input: QueuedTurnInput) -> Result<QueuedTurn> {
         return Err(anyhow!("session not found: {}", input.session_id));
     }
     if let Some(key) = input.idempotency_key.as_deref() {
-        let existing = conn
+        let existing = tx
             .prepare_cached(&format!(
                 "{SELECT} WHERE session_id = ?1 AND principal = ?2 AND idempotency_key = ?3"
             ))?
@@ -149,15 +158,15 @@ pub fn push(db: &Database, input: QueuedTurnInput) -> Result<QueuedTurn> {
             )
             .optional()?;
         if let Some(existing) = existing {
-            if existing.input_hash == input.input_hash {
+            if existing.input_hash == input.input_hash && existing.relay_scope == input.relay_scope
+            {
                 return Ok(existing);
             }
             return Err(anyhow!("IDEMPOTENCY_CONFLICT"));
         }
     }
-    let tx = conn.unchecked_transaction()?;
-    let (count, max_position): (i64, i64) = tx.query_row(
-        "SELECT COUNT(*), COALESCE(MAX(position), 0) FROM turn_queue WHERE session_id = ?1",
+    let (count, position): (i64, i64) = tx.query_row(
+        "SELECT COUNT(*), COALESCE(MAX(position), 0) + 1 FROM turn_queue WHERE session_id = ?1",
         params![input.session_id],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
@@ -183,8 +192,8 @@ pub fn push(db: &Database, input: QueuedTurnInput) -> Result<QueuedTurn> {
         "INSERT INTO turn_queue (
             id, session_id, principal, idempotency_key, input_hash, content,
             attachments_json, permission_mode, position, created_at, session_message_id,
-            user_message_id, voice_origin_json
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            user_message_id, voice_origin_json, relay_scope
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         params![
             id,
             input.session_id,
@@ -194,11 +203,12 @@ pub fn push(db: &Database, input: QueuedTurnInput) -> Result<QueuedTurn> {
             input.content,
             attachments_json,
             input.permission_mode,
-            max_position + 1,
+            position,
             created_at,
             input.session_message_id,
             input.user_message_id,
-            voice_origin_json
+            voice_origin_json,
+            input.relay_scope
         ],
     )?;
     tx.commit()?;
@@ -214,8 +224,10 @@ pub fn push(db: &Database, input: QueuedTurnInput) -> Result<QueuedTurn> {
         voice_origin: input.voice_origin,
         attachments: input.attachments,
         permission_mode: input.permission_mode,
-        position: max_position + 1,
+        position,
         priority: None,
+        relay_scope: input.relay_scope,
+        delivery_token: None,
         created_at: ms_to_ts(created_at),
     })
 }
@@ -226,25 +238,88 @@ pub fn list(db: &Database, session_id: Option<&str>) -> Result<Vec<QueuedTurn>> 
     let conn = db.conn();
     let entries = match session_id {
         Some(session_id) => conn
-            .prepare_cached(&format!("{SELECT} WHERE session_id = ?1 {ORDER_BY}"))?
+            .prepare_cached(&format!(
+                "{SELECT} WHERE session_id = ?1 ORDER BY {DELIVERY_ORDER}"
+            ))?
             .query_map(params![session_id], row_to_entry)?
             .collect::<rusqlite::Result<Vec<_>>>()?,
         None => conn
-            .prepare_cached(&format!("{SELECT} ORDER BY session_id ASC, (priority IS NULL) ASC, priority ASC, position ASC"))?
+            .prepare_cached(&format!(
+                "{SELECT} ORDER BY session_id ASC, {DELIVERY_ORDER}"
+            ))?
             .query_map([], row_to_entry)?
             .collect::<rusqlite::Result<Vec<_>>>()?,
     };
     Ok(entries)
 }
 
-/// Remove one entry; `false` when it was not queued. Positions of the
-/// remaining entries keep their relative order.
-pub fn remove(db: &Database, id: &str) -> Result<bool> {
-    let removed = db
+/// Both the head check and reservation happen in one SQLite write. Even an
+/// out-of-order unresolved claim blocks all new deliveries for its session.
+pub fn claim(db: &Database, session_id: &str, id: &str) -> Result<Option<String>> {
+    let token = Uuid::new_v4().to_string();
+    let changed = db.conn().prepare_cached(&format!(
+        "UPDATE turn_queue SET delivery_token = ?3
+         WHERE session_id = ?1 AND id = ?2 AND delivery_token IS NULL
+           AND id = (SELECT id FROM turn_queue WHERE session_id = ?1 ORDER BY {DELIVERY_ORDER} LIMIT 1)
+           AND NOT EXISTS (SELECT 1 FROM turn_queue WHERE session_id = ?1 AND delivery_token IS NOT NULL)"
+    ))?.execute(params![session_id, id, token])?;
+    Ok((changed == 1).then_some(token))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClaimInput {
+    pub session_id: String,
+    pub id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SettleInput {
+    pub id: String,
+    pub delivery_token: String,
+    pub outcome: DeliveryOutcome,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DeliveryOutcome {
+    Complete,
+    Release,
+}
+
+pub fn settle(db: &Database, input: SettleInput) -> Result<bool> {
+    let sql = match input.outcome {
+        DeliveryOutcome::Complete => "DELETE FROM turn_queue WHERE id = ?1 AND delivery_token = ?2",
+        DeliveryOutcome::Release => {
+            "UPDATE turn_queue SET delivery_token = NULL WHERE id = ?1 AND delivery_token = ?2"
+        }
+    };
+    Ok(db
         .conn()
-        .prepare_cached("DELETE FROM turn_queue WHERE id = ?1")?
-        .execute(params![id])?;
-    Ok(removed > 0)
+        .prepare_cached(sql)?
+        .execute(params![input.id, input.delivery_token])?
+        == 1)
+}
+
+/// Missing is a no-op. A reserved row is a conflict, never a cancellation.
+pub fn remove(db: &Database, id: &str) -> Result<bool> {
+    let tx = db.conn().unchecked_transaction()?;
+    let removed = tx.execute(
+        "DELETE FROM turn_queue WHERE id = ?1 AND delivery_token IS NULL",
+        [id],
+    )?;
+    if removed == 0
+        && tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM turn_queue WHERE id = ?1)",
+            [id],
+            |row| row.get::<_, bool>(0),
+        )?
+    {
+        return Err(anyhow!("DELIVERY_IN_PROGRESS"));
+    }
+    tx.commit()?;
+    Ok(removed == 1)
 }
 
 /// Direction of one `reorder` step.
@@ -273,6 +348,17 @@ pub fn prioritize(db: &Database, id: &str) -> Result<Option<QueuedTurn>> {
     else {
         return Ok(None);
     };
+    // A new promotion can follow a promoted claim, but cannot leap over a
+    // plain claim or change the claimed entry itself.
+    let blocked: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM turn_queue WHERE session_id = ?1
+           AND delivery_token IS NOT NULL AND (id = ?2 OR priority IS NULL))",
+        params![session_id, id],
+        |row| row.get(0),
+    )?;
+    if blocked {
+        return Err(anyhow!("DELIVERY_IN_PROGRESS"));
+    }
     if priority.is_some() {
         return Err(anyhow!("ALREADY_PRIORITIZED"));
     }
@@ -302,7 +388,7 @@ pub fn reorder(db: &Database, id: &str, direction: ReorderDirection) -> Result<b
     let conn = db.conn();
     let tx = conn.unchecked_transaction()?;
     let Some((session_id, position, priority)) = tx
-        .prepare_cached("SELECT session_id, position, priority FROM turn_queue WHERE id = ?1")?
+        .prepare_cached("SELECT session_id, position, priority FROM turn_queue WHERE id = ?1 AND delivery_token IS NULL")?
         .query_row(params![id], |row| {
             Ok((
                 row.get::<_, String>(0)?,
@@ -346,10 +432,14 @@ pub fn reorder(db: &Database, id: &str, direction: ReorderDirection) -> Result<b
         "UPDATE turn_queue SET position = ?1 WHERE id = ?2",
         params![neighbour_position, id],
     )?;
-    tx.execute(
-        "UPDATE turn_queue SET position = ?1 WHERE id = ?2",
+    // Never skip a claimed neighbour. A failed swap rolls back both halves.
+    if tx.execute(
+        "UPDATE turn_queue SET position = ?1 WHERE id = ?2 AND delivery_token IS NULL",
         params![position, neighbour_id],
-    )?;
+    )? == 0
+    {
+        return Ok(false);
+    }
     tx.commit()?;
     Ok(true)
 }
@@ -387,6 +477,7 @@ mod tests {
             voice_origin: None,
             attachments: None,
             permission_mode: "ask".into(),
+            relay_scope: None,
         }
     }
 
@@ -572,6 +663,165 @@ mod tests {
             .into_iter()
             .map(|entry| entry.content)
             .collect()
+    }
+
+    #[test]
+    fn v32_queue_upgrade_preserves_legacy_rows_without_inventing_scope() {
+        let (dir, db, session_id) = open_with_session();
+        let mut request = input(&session_id, "legacy", Some("key"));
+        request.principal = "relay:peer".into();
+        let legacy = push(&db, request.clone()).unwrap();
+        let local = push(&db, input(&session_id, "local", None)).unwrap();
+        let local = prioritize(&db, &local.id).unwrap().unwrap();
+        db.conn()
+            .execute_batch(
+                "DROP INDEX idx_turn_queue_delivery_token;
+             ALTER TABLE turn_queue DROP COLUMN delivery_token;
+             ALTER TABLE turn_queue DROP COLUMN relay_scope;
+             PRAGMA user_version = 32;",
+            )
+            .unwrap();
+        drop(db);
+
+        let db = Database::open_in_dir(dir.path()).unwrap();
+        let path = dir.path().join("pi.sqlite");
+        let backup = crate::db::migration_backup_path(&path, 32);
+        assert!(backup.exists());
+        let version = |conn: &rusqlite::Connection| {
+            conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+                .unwrap()
+        };
+        assert_eq!(version(&rusqlite::Connection::open(backup).unwrap()), 32);
+        assert_eq!(version(db.conn()), crate::db::SCHEMA_VERSION);
+        let entries = list(&db, None).unwrap();
+        assert_eq!(entries, [local, legacy.clone()]);
+        for row in serde_json::to_value(&entries).unwrap().as_array().unwrap() {
+            assert!(row.get("relayScope").is_none());
+            assert!(row.get("deliveryToken").is_none());
+        }
+        assert_eq!(push(&db, request.clone()).unwrap(), legacy);
+        request.relay_scope = Some("later".into());
+        assert_eq!(
+            push(&db, request).unwrap_err().to_string(),
+            "IDEMPOTENCY_CONFLICT"
+        );
+        assert_eq!(list(&db, None).unwrap(), entries);
+    }
+
+    #[test]
+    fn release_restores_plain_input_in_place_across_restart() {
+        let (dir, db, session_id) = open_with_session();
+        let mut request = input(&session_id, "deferred", Some("key"));
+        request.session_message_id = Some("session-message".into());
+        request.user_message_id = Some("user-message".into());
+        request.voice_origin = Some(VoiceOrigin {
+            call_id: "call".into(),
+            operation_id: "operation".into(),
+        });
+        request.attachments = Some(serde_json::json!([{ "name": "file" }]));
+        request.permission_mode = "accept-edits".into();
+        request.principal = "relay:peer".into();
+        request.relay_scope = Some("scope-1".into());
+        let first = push(&db, request.clone()).unwrap();
+        let token = claim(&db, &session_id, &first.id).unwrap().unwrap();
+        let next = push(&db, input(&session_id, "next", None)).unwrap();
+        assert!(prioritize(&db, &first.id).is_err());
+        assert!(prioritize(&db, &next.id).is_err());
+        assert!(!reorder(&db, &first.id, ReorderDirection::Down).unwrap());
+        assert!(!reorder(&db, &next.id, ReorderDirection::Up).unwrap());
+        assert!(remove(&db, &first.id).is_err());
+        drop(db);
+        let db = Database::open_in_dir(dir.path()).unwrap();
+        let mut claimed = first.clone();
+        claimed.delivery_token = Some(token.clone());
+        assert_eq!(push(&db, request).unwrap(), claimed);
+        assert_eq!(list(&db, None).unwrap(), [claimed, next.clone()]);
+        assert_eq!(claim(&db, &session_id, &first.id).unwrap(), None);
+        assert_eq!(claim(&db, &session_id, &next.id).unwrap(), None);
+        assert!(settle(
+            &db,
+            SettleInput {
+                id: first.id.clone(),
+                delivery_token: token,
+                outcome: DeliveryOutcome::Release,
+            }
+        )
+        .unwrap());
+        assert_eq!(list(&db, Some(&session_id)).unwrap(), [first, next]);
+    }
+
+    #[test]
+    fn only_the_durable_priority_head_of_the_requested_session_can_be_claimed() {
+        let (_dir, db, session_id) = open_with_session();
+        let plain = push(&db, input(&session_id, "plain", None)).unwrap();
+        let head = push(&db, input(&session_id, "head", None)).unwrap();
+        let next = push(&db, input(&session_id, "next", None)).unwrap();
+        let head = prioritize(&db, &head.id).unwrap().unwrap();
+        assert_eq!(claim(&db, &session_id, &plain.id).unwrap(), None);
+        assert_eq!(claim(&db, "other", &head.id).unwrap(), None);
+        let token = claim(&db, &session_id, &head.id).unwrap().unwrap();
+        prioritize(&db, &next.id).unwrap();
+        assert_eq!(claim(&db, &session_id, &next.id).unwrap(), None);
+        assert!(!settle(
+            &db,
+            SettleInput {
+                id: next.id.clone(),
+                delivery_token: token.clone(),
+                outcome: DeliveryOutcome::Complete,
+            }
+        )
+        .unwrap());
+        assert!(settle(
+            &db,
+            SettleInput {
+                id: head.id.clone(),
+                delivery_token: token,
+                outcome: DeliveryOutcome::Release,
+            }
+        )
+        .unwrap());
+        assert_eq!(list(&db, None).unwrap()[0], head);
+        assert_eq!(content_order(&db, &session_id), ["head", "next", "plain"]);
+    }
+
+    #[test]
+    fn an_out_of_order_unsettled_token_still_blocks_the_session() {
+        let (_dir, db, session_id) = open_with_session();
+        let head = push(&db, input(&session_id, "head", None)).unwrap();
+        let next = push(&db, input(&session_id, "next", None)).unwrap();
+        db.conn()
+            .execute(
+                "UPDATE turn_queue SET delivery_token='unresolved' WHERE id=?1",
+                [&next.id],
+            )
+            .unwrap();
+        assert_eq!(claim(&db, &session_id, &head.id).unwrap(), None);
+        let other =
+            sessions::create_session(&db, None, Some("agent".into()), None, None, None).unwrap();
+        let independent = push(&db, input(&other.id, "direct", None)).unwrap();
+        assert!(claim(&db, &other.id, &independent.id).unwrap().is_some());
+    }
+
+    #[test]
+    fn push_cannot_replace_or_jump_a_claim_and_claims_count_toward_capacity() {
+        let (_dir, db, session_id) = open_with_session();
+        let request = input(&session_id, "head", Some("key"));
+        let mut head = push(&db, request.clone()).unwrap();
+        head.delivery_token = Some(claim(&db, &session_id, &head.id).unwrap().unwrap());
+        let mut replacement = input(&session_id, "replacement", None);
+        replacement.id = Some(head.id.clone());
+        assert!(push(&db, replacement).is_err());
+        let mut invalid = serde_json::json!({"sessionId":session_id, "principal":"desktop",
+            "content":"request", "inputHash":"hash", "permissionMode":"ask"});
+        invalid["requeueFront"] = true.into();
+        assert!(serde_json::from_value::<QueuedTurnInput>(invalid).is_err());
+        for index in 1..MAX_QUEUED_TURNS_PER_SESSION {
+            push(&db, input(&session_id, &format!("fill {index}"), None)).unwrap();
+        }
+        assert_eq!(push(&db, request).unwrap(), head);
+        assert_eq!(list(&db, None).unwrap()[0], head);
+        let full = push(&db, input(&session_id, "overflow", None)).unwrap_err();
+        assert_eq!(full.to_string(), "QUEUE_FULL");
     }
 
     #[test]

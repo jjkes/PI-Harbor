@@ -143,7 +143,11 @@ CREATE TABLE turns (
   started_at    INTEGER NOT NULL,
   ended_at      INTEGER,
   permission_ceiling TEXT
-                       CHECK (permission_ceiling IN ('ask', 'accept-edits', 'auto'))
+                       CHECK (permission_ceiling IN ('ask', 'accept-edits', 'auto')),
+  -- The remote account device that started this turn, as JSON
+  -- `{ "deviceId", "label" }` from the signed ledger (schema v34, §4.12).
+  -- NULL for local turns and every turn written before v34.
+  origin_json   TEXT
 );
 CREATE INDEX idx_turns_session ON turns(session_id, started_at DESC);
 CREATE INDEX idx_turns_ended_at ON turns(ended_at DESC);
@@ -164,12 +168,16 @@ CREATE TABLE turn_queue (
   position         INTEGER NOT NULL,
   priority         INTEGER,
   voice_origin_json TEXT,
+  relay_scope      TEXT,
+  delivery_token   TEXT CHECK (length(delivery_token) > 0),
   created_at       INTEGER NOT NULL
 );
 CREATE INDEX idx_turn_queue_session ON turn_queue(session_id, position);
 CREATE UNIQUE INDEX idx_turn_queue_idempotency
   ON turn_queue(session_id, principal, idempotency_key)
   WHERE idempotency_key IS NOT NULL;
+CREATE UNIQUE INDEX idx_turn_queue_delivery_token
+  ON turn_queue(delivery_token) WHERE delivery_token IS NOT NULL;
 
 CREATE TABLE notifications (
   id         TEXT PRIMARY KEY,

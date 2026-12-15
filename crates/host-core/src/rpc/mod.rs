@@ -19,6 +19,8 @@ mod plugin_reviews_rpc_tests;
 #[cfg(test)]
 mod project_workspace_rpc_tests;
 #[cfg(test)]
+mod reserved_secret_rpc_tests;
+#[cfg(test)]
 mod review_rpc_tests;
 #[cfg(test)]
 mod visualization_tests;
@@ -570,9 +572,11 @@ const RPC_PERMISSION_WAIT_CAP_MS: u64 = 120_000;
 /// follows its own effective tool timeout (plus permission cap and grace); all
 /// other methods use the fixed budget.
 fn request_budget_ms(method: &str, params: &Value) -> Option<u64> {
-    if method == "configSync.syncNow" {
+    if method == "configSync.syncNow" || method == "configSync.account.stageRotation" {
         // One sync may contain arbitrarily many individually bounded S3
         // requests. Keep the Host-owned workflow alive across renderer routes.
+        // `stageRotation` (§6.10 step 2) writes a whole staged vault the same
+        // way, so it is not bounded like one ordinary request either.
         return None;
     }
     if !matches!(method, "tools.execute" | "tools.workspaceExecute") {
@@ -644,6 +648,14 @@ where
     }
 }
 
+fn queue_mutation_error(error: anyhow::Error) -> JsonRpcError {
+    let message = error.to_string();
+    match message.as_str() {
+        "ALREADY_PRIORITIZED" | "DELIVERY_IN_PROGRESS" => rpc_err(1008, message, "CONFLICT"),
+        _ => rpc_err(1000, message, "INTERNAL"),
+    }
+}
+
 fn rpc_err(code: i64, message: impl Into<String>, error_code: &str) -> JsonRpcError {
     JsonRpcError {
         code,
@@ -700,10 +712,12 @@ fn config_sync_rpc_err(error: impl ToString) -> JsonRpcError {
         .to_string();
     let code = match error_code.as_str() {
         "CONFIG_SYNC_INVALID" | "CONFIG_SYNC_LIMIT_EXCEEDED" => 1002,
-        "CONFIG_SYNC_LOCKED" => 1001,
-        "CONFIG_SYNC_CONFLICT" => 1008,
+        "CONFIG_SYNC_LOCKED" | "CONFIG_SYNC_AUTH_REQUIRED" => 1001,
+        "CONFIG_SYNC_CONFLICT" | "CONFIG_SYNC_ROLLBACK_SUSPECTED" | "VAULT_ROTATION_PENDING" => {
+            1008
+        }
         "CONFIG_SYNC_UNSUPPORTED" => 1002,
-        "CONFIG_SYNC_SECURITY" => 1003,
+        "CONFIG_SYNC_SECURITY" | "VAULT_KEY_UNTRUSTED" => 1003,
         "CONFIG_SYNC_CRYPTO" | "CONFIG_SYNC_MAPPING_REQUIRED" => 1002,
         "CONFIG_SYNC_REMOTE" => 1000,
         _ => 1000,
@@ -3778,6 +3792,44 @@ async fn handle_request(
             }
             Ok(json!({ "turnId": turn_id }))
         }
+        "session.setTurnOrigin" => {
+            let turn_id = params
+                .get("turnId")
+                .and_then(Value::as_str)
+                .filter(|value| !value.trim().is_empty())
+                .ok_or_else(|| rpc_err(1002, "turnId required", "INVALID_PARAMS"))?;
+            // Account trust state resolves the origin; never accept an
+            // unbounded object from the caller. Only the two contract fields
+            // are stored, in a fixed order, so the column stays canonical.
+            let origin = match params.get("origin") {
+                None | Some(Value::Null) => None,
+                Some(Value::Object(fields)) => {
+                    let device_id = fields
+                        .get("deviceId")
+                        .and_then(Value::as_str)
+                        .filter(|value| !value.is_empty())
+                        .ok_or_else(|| {
+                            rpc_err(1002, "origin.deviceId required", "INVALID_PARAMS")
+                        })?;
+                    let label = fields
+                        .get("label")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| rpc_err(1002, "origin.label required", "INVALID_PARAMS"))?;
+                    Some(json!({ "deviceId": device_id, "label": label }).to_string())
+                }
+                Some(_) => {
+                    return Err(rpc_err(
+                        1002,
+                        "origin must be an object or null",
+                        "INVALID_PARAMS",
+                    ))
+                }
+            };
+            let st = state.lock().await;
+            let updated = sessions::set_turn_origin(&st.db, turn_id, origin.as_deref())
+                .map_err(|error| rpc_err(1000, error.to_string(), "INTERNAL"))?;
+            Ok(json!({ "ok": updated }))
+        }
         "session.recordUsage" => {
             let session_id = params
                 .get("sessionId")
@@ -3846,6 +3898,8 @@ async fn handle_request(
                     rpc_err(1008, message, "AGENT_BUSY")
                 } else if message == "IDEMPOTENCY_CONFLICT" {
                     rpc_err(1008, message, "IDEMPOTENCY_CONFLICT")
+                } else if message.starts_with("INVALID_ARGUMENT:") {
+                    rpc_err(1002, message, "INVALID_PARAMS")
                 } else if message.starts_with("session not found") {
                     rpc_err(1007, message, "SESSION_NOT_FOUND")
                 } else {
@@ -3861,14 +3915,29 @@ async fn handle_request(
                 .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?;
             Ok(json!({ "entries": entries }))
         }
+        "session.queueClaim" => {
+            let input: turn_queue::ClaimInput = serde_json::from_value(params)
+                .map_err(|e| rpc_err(1002, e.to_string(), "INVALID_PARAMS"))?;
+            let st = state.lock().await;
+            let token = turn_queue::claim(&st.db, &input.session_id, &input.id)
+                .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?;
+            Ok(json!({ "deliveryToken": token }))
+        }
+        "session.queueSettle" => {
+            let input: turn_queue::SettleInput = serde_json::from_value(params)
+                .map_err(|e| rpc_err(1002, e.to_string(), "INVALID_PARAMS"))?;
+            let st = state.lock().await;
+            let settled = turn_queue::settle(&st.db, input)
+                .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?;
+            Ok(json!({ "settled": settled }))
+        }
         "session.queueRemove" => {
             let id = params
                 .get("id")
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| rpc_err(1002, "id required", "INVALID_PARAMS"))?;
             let st = state.lock().await;
-            let removed = turn_queue::remove(&st.db, id)
-                .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?;
+            let removed = turn_queue::remove(&st.db, id).map_err(queue_mutation_error)?;
             Ok(json!({ "removed": removed }))
         }
         "session.queuePrioritize" => {
@@ -3878,14 +3947,7 @@ async fn handle_request(
                 .ok_or_else(|| rpc_err(1002, "id required", "INVALID_PARAMS"))?;
             let st = state.lock().await;
             let entry = turn_queue::prioritize(&st.db, id)
-                .map_err(|e| {
-                    let message = e.to_string();
-                    if message == "ALREADY_PRIORITIZED" {
-                        rpc_err(1008, message, "CONFLICT")
-                    } else {
-                        rpc_err(1000, message, "INTERNAL")
-                    }
-                })?
+                .map_err(queue_mutation_error)?
                 .ok_or_else(|| rpc_err(1007, "queue entry not found", "NOT_FOUND"))?;
             Ok(json!({ "entry": entry }))
         }
@@ -3913,6 +3975,39 @@ async fn handle_request(
             let moved = turn_queue::reorder(&st.db, id, direction)
                 .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?;
             Ok(json!({ "moved": moved }))
+        }
+
+        "session.turnOrigins" => {
+            let session_id = params
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| rpc_err(1002, "sessionId required", "INVALID_PARAMS"))?;
+            let st = state.lock().await;
+            let entries = sessions::turn_origins_for_session(&st.db, session_id)
+                .map_err(|error| rpc_err(1000, error.to_string(), "INTERNAL"))?;
+            Ok(json!({ "entries": entries }))
+        }
+        "session.findMessage" => {
+            let session_id = params
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .filter(|value| !value.trim().is_empty())
+                .ok_or_else(|| rpc_err(1002, "sessionId required", "INVALID_PARAMS"))?;
+            let message_id = params
+                .get("userMessageId")
+                .and_then(Value::as_str)
+                .filter(|value| !value.trim().is_empty())
+                .ok_or_else(|| rpc_err(1002, "userMessageId required", "INVALID_PARAMS"))?;
+            let st = state.lock().await;
+            let found = sessions::find_message_turn(&st.db, session_id, message_id)
+                .map_err(|error| rpc_err(1000, error.to_string(), "INTERNAL"))?;
+            Ok(match found {
+                None => json!({ "found": false }),
+                Some(turn_id) => match turn_id {
+                    Some(turn_id) => json!({ "found": true, "turnId": turn_id }),
+                    None => json!({ "found": true }),
+                },
+            })
         }
 
         "notification.list" => {
@@ -6700,6 +6795,10 @@ mod tests {
     #[test]
     fn config_sync_request_has_no_wall_clock_budget() {
         assert_eq!(request_budget_ms("configSync.syncNow", &json!({})), None);
+        assert_eq!(
+            request_budget_ms("configSync.account.stageRotation", &json!({}),),
+            None
+        );
     }
     #[test]
     fn request_budget_for_tools_execute_follows_tool_timeout() {
@@ -7847,6 +7946,87 @@ mod tests {
         assert_eq!(
             groups_after_delete["groups"][0]["primaryPath"],
             json!(remaining_canonical)
+        );
+    }
+
+    #[tokio::test]
+    async fn turn_queue_delivery_is_private_and_requires_the_current_claim() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = AppState::open(dir.path()).unwrap();
+        app.handshook = true;
+        let state = Arc::new(Mutex::new(app));
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let call = |method: &'static str, params: Value| {
+            handle_request(state.clone(), method, params, tx.clone())
+        };
+        let created = call("session.create", json!({ "mode": "agent" }))
+            .await
+            .unwrap();
+        let session = &created["session"]["id"];
+        let push = json!({"sessionId": session, "id": "head", "principal": "relay:peer",
+            "inputHash": "hash", "idempotencyKey": "key", "content": "request",
+            "permissionMode": "ask", "relayScope": "scope-1"});
+        let mut forged = push.clone();
+        forged["deliveryToken"] = json!("caller");
+        assert_eq!(
+            call("session.queuePush", forged).await.unwrap_err().code,
+            1002
+        );
+        let inserted = call("session.queuePush", push.clone()).await.unwrap();
+        assert_eq!(inserted["entry"]["relayScope"], "scope-1");
+        assert!(inserted["entry"].get("deliveryToken").is_none());
+        let target = json!({"sessionId": session, "id": "head"});
+        let claim = call("session.queueClaim", target.clone()).await.unwrap();
+        let token = claim["deliveryToken"].as_str().unwrap();
+        assert!(!token.is_empty());
+        assert_eq!(
+            call("session.queueClaim", target.clone()).await.unwrap(),
+            json!({"deliveryToken":null})
+        );
+        assert_eq!(
+            call("session.queueRemove", target.clone())
+                .await
+                .unwrap_err()
+                .code,
+            1008
+        );
+        let retry = call("session.queuePush", push).await.unwrap();
+        assert_eq!(retry["entry"]["deliveryToken"], token);
+        let settle = |outcome: &str, token: &str| {
+            call(
+                "session.queueSettle",
+                json!({"id":"head", "deliveryToken":token, "outcome":outcome}),
+            )
+        };
+        assert_eq!(settle("unknown", token).await.unwrap_err().code, 1002);
+        assert_eq!(
+            settle("complete", "stale").await.unwrap(),
+            json!({"settled":false})
+        );
+        assert_eq!(
+            settle("release", token).await.unwrap(),
+            json!({"settled":true})
+        );
+        let restored = call("session.queueList", json!({})).await.unwrap();
+        assert_eq!(restored["entries"], json!([inserted["entry"]]));
+        let next = call("session.queueClaim", target).await.unwrap();
+        let second = next["deliveryToken"].as_str().unwrap();
+        assert_ne!(token, second);
+        assert_eq!(
+            settle("complete", token).await.unwrap(),
+            json!({"settled":false})
+        );
+        assert_eq!(
+            settle("complete", second).await.unwrap(),
+            json!({"settled":true})
+        );
+        assert_eq!(
+            settle("complete", second).await.unwrap(),
+            json!({"settled":false})
+        );
+        assert_eq!(
+            call("session.queueList", json!({})).await.unwrap(),
+            json!({"entries":[]})
         );
     }
 
@@ -12162,5 +12342,270 @@ mod tool_progress_tests {
 
         // A chunk inside the cap is untouched.
         assert_eq!(truncate_progress_chunk("short", 16), "short");
+    }
+}
+
+#[cfg(test)]
+mod turn_origin_rpc_tests {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use serde_json::{json, Value};
+    use tokio::sync::{mpsc, Mutex};
+
+    use super::handle_request;
+    use crate::sessions;
+    use crate::state::AppState;
+
+    fn state_for(path: &Path) -> Arc<Mutex<AppState>> {
+        let mut app = AppState::open(path).unwrap();
+        app.handshook = true;
+        Arc::new(Mutex::new(app))
+    }
+
+    /// A session with one running turn, one persisted user message bound to it,
+    /// and (when `origin` is given) that turn's persisted origin.
+    async fn seeded(state: &Arc<Mutex<AppState>>, origin: Option<Value>) -> (String, String) {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let call = |method: &'static str, params: Value| {
+            handle_request(state.clone(), method, params, tx.clone())
+        };
+        let created = call("session.create", json!({ "mode": "agent" }))
+            .await
+            .unwrap();
+        let session_id = created["session"]["id"].as_str().unwrap().to_string();
+        let turn = call("session.beginTurn", json!({ "sessionId": session_id }))
+            .await
+            .unwrap();
+        let turn_id = turn["turnId"].as_str().unwrap().to_string();
+        call(
+            "session.appendMessage",
+            json!({
+                "sessionId": session_id,
+                "turnId": turn_id,
+                "message": {
+                    "id": "row-1",
+                    "role": "user",
+                    "content": "hello from the phone",
+                    "createdAt": "2026-12-01T00:00:00.000Z",
+                    "status": "complete",
+                },
+            }),
+        )
+        .await
+        .unwrap();
+        if let Some(origin) = origin {
+            let set = call(
+                "session.setTurnOrigin",
+                json!({ "turnId": turn_id, "origin": origin }),
+            )
+            .await
+            .unwrap();
+            assert_eq!(set, json!({ "ok": true }));
+        }
+        (session_id, turn_id)
+    }
+
+    #[tokio::test]
+    async fn turn_origin_round_trips_and_history_entries_report_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = state_for(dir.path());
+        let (session_id, turn_id) = seeded(
+            &state,
+            Some(json!({ "deviceId": "phone", "label": "Pixel 8" })),
+        )
+        .await;
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let call = |method: &'static str, params: Value| {
+            handle_request(state.clone(), method, params, tx.clone())
+        };
+        // Only the two contract fields are stored, in a canonical object.
+        let stored = {
+            let st = state.lock().await;
+            sessions::turn_origin(&st.db, &turn_id).unwrap().unwrap()
+        };
+        assert_eq!(
+            serde_json::from_str::<Value>(&stored).unwrap(),
+            json!({ "deviceId": "phone", "label": "Pixel 8" })
+        );
+        let entries = call("session.turnOrigins", json!({ "sessionId": session_id }))
+            .await
+            .unwrap();
+        assert_eq!(
+            entries["entries"],
+            json!([{
+                "messageId": "row-1",
+                "turnId": turn_id,
+                "origin": { "deviceId": "phone", "label": "Pixel 8" },
+            }])
+        );
+        // A session without origins answers with no entries, not an error.
+        let other = call("session.create", json!({ "mode": "agent" }))
+            .await
+            .unwrap();
+        let other_id = other["session"]["id"].as_str().unwrap().to_string();
+        assert_eq!(
+            call("session.turnOrigins", json!({ "sessionId": other_id }))
+                .await
+                .unwrap(),
+            json!({ "entries": [] })
+        );
+    }
+
+    #[tokio::test]
+    async fn set_turn_origin_rejects_malformed_input_and_clears_with_null() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = state_for(dir.path());
+        let (session_id, turn_id) = seeded(
+            &state,
+            Some(json!({ "deviceId": "phone", "label": "Pixel 8" })),
+        )
+        .await;
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let call = |method: &'static str, params: Value| {
+            handle_request(state.clone(), method, params, tx.clone())
+        };
+        for invalid in [
+            json!({ "turnId": turn_id, "origin": { "deviceId": "", "label": "Pixel 8" } }),
+            json!({ "turnId": turn_id, "origin": { "deviceId": "phone" } }),
+            json!({ "turnId": turn_id, "origin": { "label": "Pixel 8" } }),
+            json!({ "turnId": turn_id, "origin": "phone" }),
+            json!({ "turnId": "", "origin": { "deviceId": "phone", "label": "Pixel 8" } }),
+        ] {
+            assert_eq!(
+                call("session.setTurnOrigin", invalid.clone())
+                    .await
+                    .unwrap_err()
+                    .code,
+                1002,
+                "{invalid}"
+            );
+        }
+        // An unknown turn is answered, not treated as a write failure.
+        assert_eq!(
+            call(
+                "session.setTurnOrigin",
+                json!({ "turnId": "missing-turn", "origin": { "deviceId": "phone", "label": "Pixel 8" } })
+            )
+            .await
+            .unwrap(),
+            json!({ "ok": false })
+        );
+        // `null` clears the persisted origin and the history entry disappears.
+        assert_eq!(
+            call(
+                "session.setTurnOrigin",
+                json!({ "turnId": turn_id, "origin": null })
+            )
+            .await
+            .unwrap(),
+            json!({ "ok": true })
+        );
+        assert_eq!(
+            call("session.turnOrigins", json!({ "sessionId": session_id }))
+                .await
+                .unwrap(),
+            json!({ "entries": [] })
+        );
+    }
+
+    #[tokio::test]
+    async fn find_message_answers_the_turn_of_a_persisted_user_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = state_for(dir.path());
+        let (session_id, turn_id) = seeded(&state, None).await;
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let call = |method: &'static str, params: Value| {
+            handle_request(state.clone(), method, params, tx.clone())
+        };
+        assert_eq!(
+            call(
+                "session.findMessage",
+                json!({ "sessionId": session_id, "userMessageId": "row-1" })
+            )
+            .await
+            .unwrap(),
+            json!({ "found": true, "turnId": turn_id })
+        );
+        assert_eq!(
+            call(
+                "session.findMessage",
+                json!({ "sessionId": session_id, "userMessageId": "row-missing" })
+            )
+            .await
+            .unwrap(),
+            json!({ "found": false })
+        );
+        // Another session does not see this message.
+        let other = call("session.create", json!({ "mode": "agent" }))
+            .await
+            .unwrap();
+        let other_id = other["session"]["id"].as_str().unwrap().to_string();
+        assert_eq!(
+            call(
+                "session.findMessage",
+                json!({ "sessionId": other_id, "userMessageId": "row-1" })
+            )
+            .await
+            .unwrap(),
+            json!({ "found": false })
+        );
+        for invalid in [
+            json!({ "sessionId": session_id, "userMessageId": "  " }),
+            json!({ "sessionId": "", "userMessageId": "row-1" }),
+            json!({ "sessionId": session_id }),
+            json!({ "userMessageId": "row-1" }),
+        ] {
+            assert_eq!(
+                call("session.findMessage", invalid.clone())
+                    .await
+                    .unwrap_err()
+                    .code,
+                1002,
+                "{invalid}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn turn_origin_and_find_message_survive_a_host_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pi.sqlite");
+        let (session_id, turn_id) = {
+            let state = state_for(&path);
+            let seeded = seeded(
+                &state,
+                Some(json!({ "deviceId": "phone", "label": "Pixel 8" })),
+            )
+            .await;
+            drop(state);
+            seeded
+        };
+        // Reopen the database: the origin lives on the turn row, so history
+        // answers it without any in-memory state.
+        let reopened = state_for(&path);
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let call = |method: &'static str, params: Value| {
+            handle_request(reopened.clone(), method, params, tx.clone())
+        };
+        assert_eq!(
+            call("session.turnOrigins", json!({ "sessionId": session_id }))
+                .await
+                .unwrap(),
+            json!({ "entries": [{
+                "messageId": "row-1",
+                "turnId": turn_id,
+                "origin": { "deviceId": "phone", "label": "Pixel 8" },
+            }] })
+        );
+        assert_eq!(
+            call(
+                "session.findMessage",
+                json!({ "sessionId": session_id, "userMessageId": "row-1" })
+            )
+            .await
+            .unwrap(),
+            json!({ "found": true, "turnId": turn_id })
+        );
     }
 }
