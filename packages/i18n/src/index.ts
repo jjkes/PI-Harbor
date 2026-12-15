@@ -18,6 +18,7 @@ export { ptBR } from "./locales/pt-BR/index.js";
 export { default as ptBRDefault } from "./locales/pt-BR/index.js";
 
 export * from "./locale-info.js";
+export * from "./account-errors.js";
 
 import { en, type EnglishCatalog } from "./locales/en/index.js";
 import { zhCN } from "./locales/zh-CN/index.js";
