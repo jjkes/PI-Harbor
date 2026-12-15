@@ -24,6 +24,7 @@ import {
   writeConfigSyncDraft,
 } from "../../features/settings/config-sync-preferences";
 import { ConfigSyncError } from "./ConfigSyncError";
+import { ConfigSyncBackendSelect } from "./ConfigSyncBackendSelect";
 import { ConfigSyncConnectionFields } from "./ConfigSyncConnectionFields";
 import { ConfigSyncScopeFields } from "./ConfigSyncScopeFields";
 import { ConfigSyncVaultSettings } from "./ConfigSyncVaultSettings";
@@ -424,6 +425,7 @@ export function ConfigSyncPage() {
       aria-busy={loading || undefined}
     >
       <p className="settings-config-sync-intro">{t("settings.configSync.connectionDescription")}</p>
+      <ConfigSyncBackendSelect state={state} disabled={controlsBusy} />
       {loading && !state ? (
         <div className="settings-config-sync-refresh" role="status">
           <IconRefresh size={14} />

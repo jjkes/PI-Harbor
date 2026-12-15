@@ -1,3 +1,4 @@
+import type { QueuedTurnSummary } from "@pi-harbor/shared";
 import type { ComposerDraftSnapshot } from "./composer-smart-stop";
 
 export type QueuedPrompt = {
@@ -12,6 +13,7 @@ export type QueuedPrompt = {
    * ordered until the Host delivers or cancels them.
    */
   priority?: number;
+  review?: QueuedTurnSummary["review"];
 };
 
 export type QueuedPromptDirection = "up" | "down";
@@ -71,7 +73,7 @@ export function nextSendableQueuedPrompt(
   queue: readonly QueuedPrompt[],
 ): QueuedPrompt | undefined {
   return queue.find(
-    (item) => !isPendingQueuedPrompt(item) && !isPromotedQueuedPrompt(item),
+    (item) => !item.review && !isPendingQueuedPrompt(item) && !isPromotedQueuedPrompt(item),
   );
 }
 
@@ -87,7 +89,7 @@ export function promoteQueuedPrompt(
   const queue = queues[sessionId];
   if (!queue) return queues;
   const item = queue.find((candidate) => candidate.id === promptId);
-  if (!item || isPromotedQueuedPrompt(item)) return queues;
+  if (!item || item.review || isPromotedQueuedPrompt(item)) return queues;
   const remaining = queue.filter((candidate) => candidate.id !== promptId);
   const promoted = remaining.filter(isPromotedQueuedPrompt);
   const waiting = remaining.filter((candidate) => !isPromotedQueuedPrompt(candidate));
@@ -120,6 +122,7 @@ export function reorderQueuedPrompt(
   const targetIndex = direction === "up" ? index - 1 : index + 1;
   const target = queue[targetIndex];
   if (!target || isPromotedQueuedPrompt(target)) return queues;
+  if (item.review || target.review) return queues;
   const next = [...queue];
   next[index] = target;
   next[targetIndex] = item;

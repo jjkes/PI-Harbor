@@ -295,6 +295,11 @@ export const MessageRow = memo(function MessageRow({
     >
       <div className="message-col">
         {message.sessionMessage ? <SessionMessageOrigin origin={message.sessionMessage} /> : null}
+        {message.origin ? (
+          <div className="session-message-origin turn-origin" role="note" title={message.origin.deviceId}>
+            {t("chat.turnOrigin", { device: message.origin.label })}
+          </div>
+        ) : null}
         {isUser || displayed ? (
           <div className="message-bubble">
             {editing && editableUserMessage ? (

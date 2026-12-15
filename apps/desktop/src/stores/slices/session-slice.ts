@@ -1,4 +1,5 @@
 import i18n from "i18next";
+import { clearLocalSessionState } from "./project-slice";
 import type {
   Mode,
   PendingInteractiveRequests,
@@ -38,7 +39,7 @@ import {
 } from "../../lib/sidebar-preferences";
 import { api } from "../../lib/api";
 import { dropAskDraft } from "../../lib/pending-asks";
-import { isRemoteSession, safeSessionSummary, sessionAllows } from "../../lib/remote-session-safety";
+import { isRelaySessionId, isRemoteSession, safeSessionSummary, sessionAllows } from "../../lib/remote-session-safety";
 import { createRefreshCoordinator } from "../../lib/refresh-coordinator";
 import { openRemoteProjectSession, remoteProjectForSession } from "../../lib/remote-project-session";
 import {
@@ -161,6 +162,7 @@ export function createSessionSlice({
   persistSessionAndSelect,
 }: SessionSliceDependencies): Pick<
   AppState,
+  | "clearRelaySessions"
   | "refreshSessions"
   | "restorePendingInteractive"
   | "restorePendingPlan"
@@ -175,11 +177,37 @@ export function createSessionSlice({
   | "abortSession"
 > {
   const pendingInteractiveRestoreGenerations = new Map<string, number>();
+  let relayGeneration = 0;
+
+  const relaySessionIds = () => {
+    const state = get();
+    return new Set([
+      state.activeSessionId, state.selectingSessionId, ...state.retainedSessionIds,
+      ...state.sessions.map((session) => session.id), ...runtime.sessionTranscriptCache.keys(),
+      ...state.navStack.map((entry) => entry.sessionId),
+    ].filter(isRelaySessionId));
+  };
+
+  const discardRelaySessions = (ids: Set<string>) => {
+    const selecting = get().selectingSessionId;
+    if (selecting && ids.has(selecting)) runtime.beginNavigationIntent();
+    for (const id of ids) clearLocalSessionState({ get, set, runtime, withoutRecordKey }, id);
+  };
 
   const refreshSessionList = createRefreshCoordinator(async () => {
+    const generation = relayGeneration;
+    // The global list includes the complete relay catalog. A session opened
+    // after this read started must not be invalidated by an older snapshot.
+    const missing = relaySessionIds();
     const result = await api.listSessions();
+    if (generation === relayGeneration && missing.size) {
+      for (const session of result.sessions) missing.delete(session.id);
+      discardRelaySessions(missing);
+    }
     set((state) => {
-      const next = result.sessions.map(safeSessionSummary);
+      const next = result.sessions
+        .filter((session) => generation === relayGeneration || !isRelaySessionId(session.id))
+        .map(safeSessionSummary);
       const active = state.sessions.find((session) => session.id === state.activeSessionId);
       // A disconnected host may temporarily disappear from inventory; keep the
       // active identity fail-closed until an authoritative detail/list replaces it.
@@ -190,6 +218,10 @@ export function createSessionSlice({
   });
 
   return {
+    clearRelaySessions: () => {
+      relayGeneration++;
+      discardRelaySessions(relaySessionIds());
+    },
     setNewSessionScope: (scope) => set({ newSessionScope: scope }),
     refreshSessions: async (options) => {
       const previousSessions = get().sessions;

@@ -23,8 +23,8 @@ import type {
   AccountSignInRequest,
   AccountState,
 } from "@pi-harbor/shared";
-import type { RelayErrorCode } from "@pi-harbor/shared/relay";
-import { api } from "../../lib/api";
+import { accountErrorKey as relayAccountErrorKey, isRelayErrorKey } from "@pi-harbor/i18n";
+import { api, type VaultRollbackChoice } from "../../lib/api";
 
 /** A failure the user can be told about: copy key plus the raw code. */
 export type AccountFailure = {
@@ -36,37 +36,6 @@ export type AccountFailure = {
 
 const FALLBACK_KEY = "settings.account.errors.generic";
 
-/**
- * Every code the account surface can produce, folded into the handful of
- * situations a user can act on. Codes arrive from the relay (through main) and
- * from main itself when it refuses a request before it leaves the machine.
- */
-const ERROR_KEYS: Record<RelayErrorCode, string> = {
-  RELAY_BAD_REQUEST: FALLBACK_KEY,
-  RELAY_AUTH_REQUIRED: "settings.account.errors.auth",
-  RELAY_SETUP_CODE_REQUIRED: "settings.account.errors.setupCode",
-  RELAY_ACCOUNT_DISABLED: "settings.account.errors.disabled",
-  RELAY_FORBIDDEN: "settings.account.errors.auth",
-  RELAY_NOT_FOUND: FALLBACK_KEY,
-  RELAY_INTERNAL: FALLBACK_KEY,
-  RELAY_RATE_LIMITED: "settings.account.errors.rateLimited",
-  RELAY_PRECONDITION_FAILED: FALLBACK_KEY,
-  RELAY_NOT_CONFIGURED: "settings.account.errors.unavailable",
-  RELAY_ORIGIN_MISMATCH: "settings.account.errors.unavailable",
-  DEVICE_PENDING: "settings.account.errors.devicePending",
-  DEVICE_BLOCKED: "settings.account.errors.deviceBlocked",
-  DEVICE_LIMIT: "settings.account.errors.deviceLimit",
-  LEDGER_INVALID: "settings.account.errors.trust",
-  LEDGER_FULL: "settings.account.errors.trust",
-  LEDGER_CONFLICT: "settings.account.errors.trust",
-  LEDGER_RATE_LIMITED: "settings.account.errors.rateLimited",
-  LEDGER_FORK: "settings.account.errors.trust",
-  PAIRING_EXPIRED: "settings.account.errors.pairingExpired",
-  VAULT_KEY_UNTRUSTED: "settings.account.errors.vault",
-  VAULT_QUOTA_EXCEEDED: "settings.account.errors.vault",
-  VAULT_ROTATION_PENDING: "settings.account.errors.vault",
-  RECOVERY_KEY_INVALID: "settings.account.errors.recoveryKey",
-};
 
 /** Codes main raises on its own side of the bridge. */
 const LOCAL_ERROR_KEYS: Record<string, string> = {
@@ -81,14 +50,12 @@ const LOCAL_ERROR_KEYS: Record<string, string> = {
   UNSUPPORTED: "settings.account.errors.generic",
 };
 
-function isRelayCode(code: string): code is RelayErrorCode {
-  return Object.prototype.hasOwnProperty.call(ERROR_KEYS, code);
-}
-
 /** The copy key for one code; unknown codes stay generic. */
 export function accountErrorKey(code: string | null): string {
   if (!code) return FALLBACK_KEY;
-  if (isRelayCode(code)) return ERROR_KEYS[code];
+  // The relay's codes are mapped once, in `@pi-harbor/i18n`, so the phone's
+  // sign-in and pairing screens say the same thing as this page.
+  if (isRelayErrorKey(code)) return relayAccountErrorKey(code);
   return LOCAL_ERROR_KEYS[code] ?? FALLBACK_KEY;
 }
 
@@ -150,6 +117,8 @@ export const accountClient = {
     call(() => api.accountChangePassword(input)),
   setDeviceLabel: (input: AccountSetDeviceLabelRequest) =>
     call(() => api.accountSetDeviceLabel(input)),
+  createControlCode: () => call(() => api.accountCreateControlCode()),
+  authorizeControlCode: (code: string) => call(() => api.accountAuthorizeControlCode({ code })),
   /** The only answer that carries a pairing code; the UI shows it once (§7.2). */
   pairingCreate: () => call(() => api.accountPairingCreate()),
   pairingJoin: (input: AccountPairingJoinRequest) =>
@@ -172,6 +141,19 @@ export const accountClient = {
   setSharing: (input: AccountSetSharingRequest) => call(() => api.accountSetSharing(input)),
   setSharingPolicy: (input: AccountSetSharingPolicyRequest) =>
     call(() => api.accountSetSharingPolicy(input)),
+  /**
+   * Vault sync (detailed design §7.2, P-12, P-13). `enabled` is the whole
+   * request: choosing the account vault on the Cloud sync page is `true`,
+   * switching back to S3 is `false`.
+   */
+  accountSetVaultSync: (enabled: boolean) =>
+    call(() => api.accountSetVaultSync({ enabled })),
+  /** Resolves a suspected vault rollback by keeping the remote or local side. */
+  accountResolveVaultRollback: (choice: VaultRollbackChoice) =>
+    call(() => api.accountResolveVaultRollback({ choice })),
+  /** Marks one notice as read on this device only (P-19). */
+  accountDismissAlert: (alertId: string) =>
+    call(() => api.accountDismissAlert({ alertId })),
   /** Fires whenever main's snapshot changes; the payload is the whole state. */
   subscribe: (listener: (state: AccountState) => void) => api.onAccountChanged(listener),
 };

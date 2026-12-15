@@ -7,7 +7,7 @@
  * until the user confirms which devices to keep, and the key is typed again to
  * prove it is still the one in force.
  */
-import { useCallback, useState, type FormEvent } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import type { AccountState } from "@pi-harbor/shared";
 import { Badge, Button, Checkbox, Input } from "../../ui";
@@ -19,46 +19,67 @@ import {
 } from "../../../features/account/account-client";
 import { applyAccountState } from "../../../features/account/useAccountState";
 
-/** What the window holds after minting a key: shown once, then forgotten. */
-interface ShownKey {
-  recoveryKey: string;
-  effectiveAt: string | null;
-}
+/** Only a replacement has an effective time. Genesis drafts are not active. */
+type ShownKey =
+  | { kind: "draft"; recoveryKey: string }
+  | { kind: "replacement"; recoveryKey: string; effectiveAt: string | null };
 
 export function RecoverySection({ state }: { state: AccountState }) {
   const { t } = useTranslation();
   const [failure, setFailure] = useState<AccountFailure | null>(null);
   const [busy, setBusy] = useState(false);
   const [shown, setShown] = useState<ShownKey | null>(null);
+  const [saved, setSaved] = useState(false);
   const [keyInput, setKeyInput] = useState("");
   const [currentKey, setCurrentKey] = useState("");
   const [drop, setDrop] = useState<readonly string[]>([]);
 
   const review = state.trust === "recoveryReview";
-  const canMint = state.trust === "genesisPending" || state.trust === "trusted";
+  const genesis = state.trust === "genesisPending";
   const canUse = state.trust === "pendingPairing";
   const canReplace = state.trust === "trusted";
+
+  // The page keys this section by account, device and trust. A late reply from
+  // an old section must not overwrite the new account's shared snapshot.
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   const write = useCallback(async (run: () => Promise<AccountState>) => {
     setFailure(null);
     try {
-      applyAccountState(await run());
+      const next = await run();
+      if (mounted.current) applyAccountState(next);
     } catch (error) {
       setFailure(toAccountFailure(error));
     }
   }, []);
 
   const create = async () => {
+    if (!genesis || busy || shown || saved) return;
     setBusy(true);
     setFailure(null);
     try {
       const created = await accountClient.recoveryCreate();
-      setShown({ recoveryKey: created.recoveryKey, effectiveAt: null });
+      if (mounted.current) setShown({ kind: "draft", recoveryKey: created.recoveryKey });
     } catch (error) {
       setFailure(toAccountFailure(error));
     } finally {
       setBusy(false);
     }
+  };
+
+  const completeGenesis = async () => {
+    if (!genesis || busy || shown) return;
+    setBusy(true);
+    // Confirmation is single-use, even when the write fails. Main holds the key.
+    setSaved(false);
+    await write(() => accountClient.completeGenesis({ includeRecovery: saved }));
+    setBusy(false);
   };
 
   const replace = async () => {
@@ -68,11 +89,12 @@ export function RecoverySection({ state }: { state: AccountState }) {
       const replaced = await accountClient.recoveryReplace(
         currentKey.length === 0 ? {} : { currentRecoveryKey: currentKey },
       );
-      setShown({ recoveryKey: replaced.recoveryKey, effectiveAt: replaced.effectiveAt });
+      if (!mounted.current) return;
+      setShown({ kind: "replacement", recoveryKey: replaced.recoveryKey, effectiveAt: replaced.effectiveAt });
       setCurrentKey("");
       // The chain moved, so the snapshot has to be re-read even though the reply
       // carried no state.
-      applyAccountState(await accountClient.getState());
+      await write(() => accountClient.getState());
     } catch (error) {
       setFailure(toAccountFailure(error));
     } finally {
@@ -132,26 +154,67 @@ export function RecoverySection({ state }: { state: AccountState }) {
         <SettingsRow
           title={t("settings.account.recovery.keyShownOnce")}
           detail={
-            shown.effectiveAt === null
-              ? t("settings.account.recovery.effectiveNow")
-              : t("settings.account.recovery.effectiveAt", { at: shown.effectiveAt })
+            shown.kind === "draft"
+              ? t("settings.account.local.genesisHint")
+              : shown.effectiveAt === null
+                ? t("settings.account.recovery.effectiveNow")
+                : t("settings.account.recovery.effectiveAt", { at: shown.effectiveAt })
           }
         >
           <div className="space-y-2">
             <div className="font-mono text-sm break-all" data-testid="recovery-key">
               {shown.recoveryKey}
             </div>
-            <Button type="button" variant="secondary" onClick={() => setShown(null)}>
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => {
+                setSaved(shown.kind === "draft");
+                setShown(null);
+              }}
+            >
               {t("settings.account.recovery.keySaved")}
             </Button>
+            {shown.kind === "draft" ? (
+              <Button type="button" variant="ghost" onClick={() => setShown(null)}>
+                {t("settings.account.cancel")}
+              </Button>
+            ) : null}
           </div>
         </SettingsRow>
       ) : null}
 
-      {canMint && shown === null ? (
-        <SettingsRow title={t("settings.account.recovery.createAction")} detail={t("settings.account.recovery.createHint")}>
-          <Button type="button" disabled={busy} onClick={() => void create()}>
-            {t("settings.account.recovery.createAction")}
+      {genesis && shown === null ? (
+        saved ? (
+          <SettingsRow title={t("settings.account.recovery.keySaved")}>
+            <Button type="button" variant="ghost" onClick={() => setSaved(false)}>
+              {t("settings.account.cancel")}
+            </Button>
+          </SettingsRow>
+        ) : (
+          <SettingsRow
+            title={t("settings.account.recovery.createAction")}
+            detail={t("settings.account.recovery.createHint")}
+          >
+            <Button type="button" disabled={busy} onClick={() => void create()}>
+              {t("settings.account.recovery.createAction")}
+            </Button>
+          </SettingsRow>
+        )
+      ) : null}
+
+      {genesis ? (
+        <SettingsRow
+          title={t("settings.account.local.completeGenesis")}
+          detail={t("settings.account.local.completeGenesisHint")}
+        >
+          <Button
+            type="button"
+            variant="primary"
+            disabled={busy || shown !== null}
+            onClick={() => void completeGenesis()}
+          >
+            {busy ? t("settings.account.busy") : t("settings.account.local.completeGenesis")}
           </Button>
         </SettingsRow>
       ) : null}

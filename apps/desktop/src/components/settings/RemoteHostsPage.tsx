@@ -26,6 +26,7 @@ import { OverlayBackdrop,
   portalOverlay,
 } from "../ui";
 import { IconLink, IconPlus } from "../icons";
+import { RemoteHostSessions } from "./RemoteHostSessions";
 
 type AddMode = "ssh" | "pair";
 
@@ -73,6 +74,8 @@ export function RemoteHostsPage() {
   const showToast = useAppStore((state) => state.showToast);
   const openProject = useAppStore((state) => state.openProject);
   const [hosts, setHosts] = useState<RemoteHostSummary[] | null>(null);
+  const [readerKey, setReaderKey] = useState<string | null>(null);
+  const reader = hosts?.find((host) => host.transport === "relay" && host.hostKey === readerKey && host.connected);
   const [error, setError] = useState<string | null>(null);
   const [form, setForm] = useState<PairForm>(EMPTY_FORM);
   const [pairing, setPairing] = useState(false);
@@ -91,6 +94,7 @@ export function RemoteHostsPage() {
       const result = await api.listRemoteHosts();
       if (!alive.current || generation !== refreshGeneration.current) return;
       setHosts(result.hosts);
+      setReaderKey((key) => result.hosts.some((host) => host.hostKey === key && host.connected) ? key : null);
       setError(null);
     } catch (caught) {
       if (!alive.current || generation !== refreshGeneration.current) return;
@@ -103,7 +107,15 @@ export function RemoteHostsPage() {
     alive.current = true;
     void refresh();
     const unsubscribe = api.onSessionsChanged(() => void refresh());
-    return () => { alive.current = false; refreshGeneration.current++; unsubscribe(); };
+    const unsubscribeAccount = api.onAccountChanged(({ trust, sharing }) => {
+      if (trust !== "trusted" || sharing.enabled === false) {
+        refreshGeneration.current++;
+        setReaderKey(null);
+        setHosts((current) => current?.filter((host) => host.transport !== "relay") ?? null);
+      }
+      void refresh();
+    });
+    return () => { alive.current = false; refreshGeneration.current++; unsubscribe(); unsubscribeAccount(); };
   }, [refresh]);
 
   const closeAddForm = useCallback(() => {
@@ -336,7 +348,7 @@ export function RemoteHostsPage() {
               <div className="settings-remote-host-copy">
                 <div className="settings-remote-host-name">{host.label}</div>
                 <div className="settings-remote-host-meta">
-                  {host.transport === "ssh"
+                  {host.transport === "relay" ? t("team.readOnly") : host.transport === "ssh"
                     ? t("settings.remoteHosts.transportSsh")
                     : host.url}
                 </div>
@@ -345,27 +357,38 @@ export function RemoteHostsPage() {
                 <Badge tone={host.connected ? "success" : host.status === "action-required" ? "warning" : "neutral"}>
                   {t(remoteHostStatusKey(host))}
                 </Badge>
-                <Button variant="secondary" onClick={() => void openProject({ remoteHostKey: host.hostKey })}>
-                  {remoteT("newProject")}
-                </Button>
+                {host.transport === "relay" ? (
+                  <Button variant="secondary" disabled={!host.connected || reconnecting === host.hostKey}
+                    aria-expanded={reader?.hostKey === host.hostKey}
+                    onClick={() => setReaderKey(readerKey === host.hostKey ? null : host.hostKey)}>
+                    {t("nav.sessions")}
+                  </Button>
+                ) : (
+                  <Button variant="secondary" onClick={() => void openProject({ remoteHostKey: host.hostKey })}>
+                    {remoteT("newProject")}
+                  </Button>
+                )}
                 <Button variant="ghost" disabled={reconnecting !== null} onClick={() => void reconnect(host)}>
                   {reconnecting === host.hostKey ? remoteT("loading") : remoteT("reconnect")}
                 </Button>
-                <Button
-                  variant="ghost"
-                  type="button"
-                  disabled={removing === host.hostKey}
-                  onClick={() => void remove(host)}
-                >
-                  {removing === host.hostKey
-                    ? t("settings.remoteHosts.removing")
-                    : t("settings.remoteHosts.remove")}
-                </Button>
+                {host.transport !== "relay" && (
+                  <Button
+                    variant="ghost"
+                    type="button"
+                    disabled={removing === host.hostKey}
+                    onClick={() => void remove(host)}
+                  >
+                    {removing === host.hostKey
+                      ? t("settings.remoteHosts.removing")
+                      : t("settings.remoteHosts.remove")}
+                  </Button>
+                )}
               </span>
             </article>
           ))
         )}
       </div>
+      {reader && <RemoteHostSessions key={reader.hostKey} host={reader} onClose={() => setReaderKey(null)} />}
 
       {addMode !== null &&
         portalOverlay(

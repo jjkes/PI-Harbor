@@ -3,8 +3,10 @@ import type { WebAccessConfigureInput, WebAccessStatus } from "@pi-harbor/shared
 import { guardRemoteInvocation } from "./remote-ipc-safety";
 import { isRemoteSession, safeSessionSummary } from "./remote-session-safety";
 import type {
+  AccountAuthorizeControlCodeRequest,
   AccountChangePasswordRequest,
   AccountCompleteGenesisRequest,
+  AccountControlCodeCreated,
   AccountPairingAcceptRequest,
   AccountPairingCancelRequest,
   AccountPairingCreated,
@@ -51,7 +53,7 @@ import type {
   AgentStopResponse,
   AgentStopSubagentsRequest,
   AgentStopSubagentsResponse,
-  AgentQueueChangedEvent,
+  AgentQueueNotification,
   AgentQueuePushRequest,
   QueuedTurnSummary,
   AgentStatus,
@@ -194,6 +196,10 @@ import type {
   RemoteHostPairResult,
   RemoteHostSummary,
   RemoteInteractionUpdate,
+  RelayDecisionsChanged,
+  RelayPendingDecisions,
+  RelayRespondApproval,
+  RelayRespondInput,
   UpdateState,
   WindowControlAction,
   CloseBehavior,
@@ -401,6 +407,22 @@ declare global {
       getDroppedFilePath?: (file: File) => string | null;
     };
   }
+}
+
+function isQueueNotification(value: unknown): value is AgentQueueNotification {
+  if (!value || typeof value !== "object" || !("sessionId" in value) ||
+      typeof value.sessionId !== "string" || !value.sessionId) return false;
+  if ("entries" in value) {
+    if ("reason" in value || "hostKey" in value || !Array.isArray(value.entries)) return false;
+    return value.entries.every(entry => entry && entry.sessionId === value.sessionId &&
+      typeof entry.id === "string" && typeof entry.content === "string" &&
+      (entry.review === undefined || entry.review === "legacy" || entry.review === "unresolved") &&
+      (entry.attachments === undefined || (Array.isArray(entry.attachments) &&
+        entry.attachments.every((file: unknown) => file && typeof file === "object" &&
+          "path" in file && typeof file.path === "string" && "name" in file && typeof file.name === "string"))));
+  }
+  return "reason" in value && value.reason === "remote.queue.changed" &&
+    "hostKey" in value && typeof value.hostKey === "string" && value.hostKey.length > 0;
 }
 
 async function invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
@@ -758,6 +780,24 @@ function normalizePlansChangedEvent(value: unknown): PlanningStateEvent {
   };
 }
 
+/** Which side wins when the account vault suspects a rollback (§6.9, P-12). */
+export type VaultRollbackChoice = "remote" | "local";
+
+/**
+ * Resolves one of the account channels §7.2 adds without touching the shared
+ * table from here: the table names them `account<Action>` like every other
+ * account channel, while early tables carried the bare action name. Both
+ * spellings are looked up and the documented channel value is the fallback, so
+ * the renderer keeps working whichever the shared table ships.
+ */
+function accountActionChannel(
+  action: "setVaultSync" | "resolveVaultRollback" | "dismissAlert",
+): string {
+  const table = IPC.invoke as unknown as Record<string, string | undefined>;
+  const camel = `${action.charAt(0).toUpperCase()}${action.slice(1)}`;
+  return table[`account${camel}`] ?? table[action] ?? `pi-harbor/account/${action}`;
+}
+
 export const api = {
   getVersion: () => invoke<AppVersionInfo>(IPC.invoke.appGetVersion),
   health: () => invoke<HostHealth>(IPC.invoke.appHealth),
@@ -978,6 +1018,9 @@ export const api = {
     invoke<AccountState>(IPC.invoke.accountChangePassword, input),
   accountSetDeviceLabel: (input: AccountSetDeviceLabelRequest) =>
     invoke<AccountState>(IPC.invoke.accountSetDeviceLabel, input),
+  accountCreateControlCode: () => invoke<AccountControlCodeCreated>(IPC.invoke.accountCreateControlCode),
+  accountAuthorizeControlCode: (input: AccountAuthorizeControlCodeRequest) =>
+    invoke<AccountState>(IPC.invoke.accountAuthorizeControlCode, input),
   accountPairingCreate: () => invoke<AccountPairingCreated>(IPC.invoke.accountPairingCreate),
   accountPairingJoin: (input: AccountPairingJoinRequest) =>
     invoke<AccountState>(IPC.invoke.accountPairingJoin, input),
@@ -1002,6 +1045,17 @@ export const api = {
     invoke<AccountState>(IPC.invoke.accountSetSharing, input),
   accountSetSharingPolicy: (input: AccountSetSharingPolicyRequest) =>
     invoke<AccountState>(IPC.invoke.accountSetSharingPolicy, input),
+  /**
+   * Vault sync (detailed design §7.2, P-12, P-13). The Cloud sync page picks
+   * the account vault through `accountSetVaultSync` too; the account channel
+   * stays the single writer for `vaultSync`.
+   */
+  accountSetVaultSync: (input: { enabled: boolean }) =>
+    invoke<AccountState>(accountActionChannel("setVaultSync"), input),
+  accountResolveVaultRollback: (input: { choice: VaultRollbackChoice }) =>
+    invoke<AccountState>(accountActionChannel("resolveVaultRollback"), input),
+  accountDismissAlert: (input: { alertId: string }) =>
+    invoke<AccountState>(accountActionChannel("dismissAlert"), input),
   onAccountChanged: (listener: (state: AccountState) => void) => {
     if (!window.piDesktop?.on) return () => undefined;
     return window.piDesktop.on(IPC.event.accountChanged, (payload) =>
@@ -1381,7 +1435,11 @@ export const api = {
   queuePrompt: (req: AgentQueuePushRequest) =>
     invoke<QueuedTurnSummary>(IPC.invoke.agentQueuePush, req),
   listQueuedPrompts: (sessionId: string) =>
-    invoke<{ entries: QueuedTurnSummary[] }>(IPC.invoke.agentQueueList, { sessionId }),
+    invoke<{ entries: QueuedTurnSummary[]; queueHeld?: boolean }>(IPC.invoke.agentQueueList, { sessionId }),
+  resumeQueue: (sessionId: string) =>
+    invoke<{ released: boolean; queued: number }>(IPC.invoke.agentQueueResume, { sessionId }),
+  dismissReviewed: (sessionId: string, turnId: string, kind: NonNullable<QueuedTurnSummary["review"]>) =>
+    invoke<{ ok: true }>(IPC.invoke.agentQueueDismissReviewed, { sessionId, turnId, kind }),
   removeQueuedPrompt: (turnId: string) =>
     invoke(IPC.invoke.agentQueueRemove, { turnId }),
   prioritizeQueuedPrompt: (turnId: string) =>
@@ -2165,11 +2223,11 @@ export const api = {
     if (!window.piDesktop?.on) return () => undefined;
     return window.piDesktop.on(IPC.event.btwMessage, (payload) => listener(payload));
   },
-  onAgentQueueChanged: (listener: (event: AgentQueueChangedEvent) => void) => {
+  onAgentQueueChanged: (listener: (event: AgentQueueNotification) => void) => {
     if (!window.piDesktop?.on) return () => undefined;
-    return window.piDesktop.on(IPC.event.agentQueueChanged, (payload) =>
-      listener(payload as AgentQueueChangedEvent),
-    );
+    return window.piDesktop.on(IPC.event.agentQueueChanged, (payload) => {
+      if (isQueueNotification(payload)) listener(payload);
+    });
   },
   onPlansChanged: (listener: (event: PlanningStateEvent) => void) => {
     if (!window.piDesktop?.on) return () => undefined;
@@ -2277,6 +2335,20 @@ export const api = {
     invoke<FsReadResult>(IPC.invoke.fsRead, { sessionId, path }),
   remoteWorkspaceDiff: (sessionId: string) =>
     invoke<WorkspaceDiff>(IPC.invoke.workspaceDiff, { sessionId }),
+  relayPendingDecisions: (sessionId: string) =>
+    invoke<RelayPendingDecisions>(IPC.invoke.relayPendingDecisions, { sessionId }),
+  relayRespondApproval: (request: RelayRespondApproval) =>
+    invoke<{ ok: boolean }>(IPC.invoke.relayRespondApproval, request),
+  relayRespondInput: (request: RelayRespondInput) =>
+    invoke<{ ok: boolean }>(IPC.invoke.relayRespondInput, request),
+  onRelayDecisionsChanged: (listener: (event: RelayDecisionsChanged) => void) => {
+    if (!window.piDesktop?.on) return () => undefined;
+    return window.piDesktop.on(IPC.event.relayDecisionsChanged, payload => {
+      if (!payload || typeof payload !== "object" || !("hostKey" in payload) || !("sessionId" in payload)) return;
+      const { hostKey, sessionId } = payload;
+      if (typeof hostKey === "string" && typeof sessionId === "string") listener({ hostKey, sessionId });
+    });
+  },
   onRemoteInteractions: (listener: (event: RemoteInteractionUpdate) => void) => {
     if (!window.piDesktop?.on) return () => undefined;
     return window.piDesktop.on(IPC.event.remoteInteractions, (payload) => listener(payload as RemoteInteractionUpdate));

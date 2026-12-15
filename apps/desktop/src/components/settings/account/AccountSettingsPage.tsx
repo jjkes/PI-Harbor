@@ -9,13 +9,12 @@
  * page says so and offers nothing to configure — there is deliberately no field
  * for an address, a host, or a server anywhere on this surface.
  */
-import { useCallback, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { Badge, Button, PasswordInput } from "../../ui";
 import { SettingsCard, SettingsRow } from "../../../features/settings/primitives";
 import {
   accountSections,
-  disabledReasonKey,
   trustHintKey,
   trustLabelKey,
   trustTone,
@@ -33,7 +32,10 @@ import {
   useAccountState,
 } from "../../../features/account/useAccountState";
 
-import { AccountDialog } from "./AccountDialog";
+import { AccountAlerts } from "./AccountAlerts";
+import { SignOutDialog } from "./SignOutDialog";
+import { VaultSyncSection } from "./VaultSyncSection";
+import { ControlCodeSection } from "./ControlCodeSection";
 import { SignInSection } from "./SignInSection";
 import { DevicesSection } from "./DevicesSection";
 import { SharingSection } from "./SharingSection";
@@ -44,23 +46,6 @@ export function AccountSettingsPage() {
   const { t } = useTranslation();
   const snapshot = useAccountState();
   const [signOutOpen, setSignOutOpen] = useState(false);
-  const [completing, setCompleting] = useState(false);
-  const [failure, setFailure] = useState<AccountFailure | null>(null);
-
-  const completeGenesis = useCallback(async () => {
-    setCompleting(true);
-    setFailure(null);
-    try {
-      // The recovery key is offered later, so the first device finishes without
-      // one here instead of blocking on a key the renderer never receives.
-      applyAccountState(await accountClient.completeGenesis({ includeRecovery: false }));
-    } catch (error) {
-      setFailure(toAccountFailure(error));
-    } finally {
-      setCompleting(false);
-    }
-  }, []);
-
   const state = snapshot.state;
 
   if (snapshot.status === "loading" && !state) {
@@ -95,10 +80,10 @@ export function AccountSettingsPage() {
 
   const sections = accountSections(state);
   const trustHint = trustHintKey(state.trust);
-  const disabledReason = disabledReasonKey(state.disabledReason);
 
   return (
     <div className="settings-stack">
+      <AccountAlerts state={state} />
       {sections.account ? (
         state.email === null ? (
           <SignInSection />
@@ -134,101 +119,39 @@ export function AccountSettingsPage() {
                   </div>
                 ) : null}
                 {trustHint ? <div>{t(trustHint)}</div> : null}
-                {disabledReason ? <div>{t(disabledReason)}</div> : null}
               </>
             }
           >
             <Badge tone={trustTone(state.trust)}>{t(trustLabelKey(state.trust))}</Badge>
           </SettingsRow>
-
-          {state.trust === "genesisPending" ? (
-            <SettingsRow
-              title={t("settings.account.local.completeGenesis")}
-              detail={t("settings.account.local.completeGenesisHint")}
-            >
-              <Button
-                type="button"
-                variant="primary"
-                disabled={completing}
-                onClick={() => void completeGenesis()}
-              >
-                {completing
-                  ? t("settings.account.busy")
-                  : t("settings.account.local.completeGenesis")}
-              </Button>
-            </SettingsRow>
-          ) : null}
-
-          {failure ? (
-            <SettingsRow title={t(failure.messageKey)} detail={failure.code ?? undefined}>
-              {null}
-            </SettingsRow>
-          ) : null}
         </SettingsCard>
+      ) : null}
+
+      {state.email !== null && (state.trust === "trusted" || state.trust === "pendingPairing") ? (
+        <ControlCodeSection
+          key={JSON.stringify(["controlCode", state.relay.origin, state.email, state.self?.deviceId, state.trust])}
+          state={state}
+        />
       ) : null}
 
       {sections.devices ? <DevicesSection state={state} /> : null}
 
       {sections.sharing ? <SharingSection state={state} /> : null}
 
+      {sections.local ? <VaultSyncSection state={state} /> : null}
+
       {sections.pairing ? <PairingSection state={state} /> : null}
-      {sections.pairing ? <RecoverySection state={state} /> : null}
+      {sections.pairing ? (
+        <RecoverySection
+          key={JSON.stringify([state.relay.origin, state.email, state.self?.deviceId, state.trust])}
+          state={state}
+        />
+      ) : null}
 
       {sections.advanced ? <AdvancedSection /> : null}
 
       {signOutOpen ? <SignOutDialog onClose={() => setSignOutOpen(false)} /> : null}
     </div>
-  );
-}
-
-/** Signing out is the only way to hand this device to another account. */
-function SignOutDialog({ onClose }: { onClose: () => void }) {
-  const { t } = useTranslation();
-  const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState<AccountFailure | null>(null);
-
-  const signOut = async () => {
-    setBusy(true);
-    setFailure(null);
-    try {
-      applyAccountState(await accountClient.signOut());
-      onClose();
-    } catch (error) {
-      setFailure(toAccountFailure(error));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <AccountDialog
-      titleId="account-sign-out-title"
-      title={t("settings.account.signOutTitle")}
-      busy={busy}
-      onClose={onClose}
-      footer={
-        <>
-          <Button type="button" variant="ghost" disabled={busy} onClick={onClose}>
-            {t("settings.account.cancel")}
-          </Button>
-          <Button
-            type="button"
-            variant="primary"
-            disabled={busy}
-            onClick={() => void signOut()}
-          >
-            {busy ? t("settings.account.busy") : t("settings.account.signOut")}
-          </Button>
-        </>
-      }
-    >
-      <p className="settings-row-detail">{t("settings.account.signOutBody")}</p>
-      {failure ? (
-        <p className="settings-row-detail" role="alert">
-          {t(failure.messageKey)}
-        </p>
-      ) : null}
-    </AccountDialog>
   );
 }
 

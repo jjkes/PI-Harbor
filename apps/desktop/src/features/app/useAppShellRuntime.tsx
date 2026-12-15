@@ -660,9 +660,9 @@ export function useAppShellRuntime() {
 
   useEffect(() => {
     const offEvent = api.onAgentEvent(handleAgentEvent);
-    const offQueueChanged = api.onAgentQueueChanged((event) =>
-      useAppStore.getState().applyQueueChanged(event),
-    );
+    const offQueueChanged = api.onAgentQueueChanged((event) => {
+      if ("entries" in event) useAppStore.getState().applyQueueChanged(event);
+    });
     const offPlansChanged = api.onPlansChanged(handlePlansChanged);
     const offTodosChanged = api.onTodosChanged((snapshot) =>
       useAppStore.getState().applyTodosChanged(snapshot),

@@ -71,11 +71,18 @@ export function createQueueSlice({
   | "editQueuedPrompt"
   | "sendQueuedNow"
   | "refreshQueuedPrompts"
+  | "resumeQueue"
   | "applyQueueChanged"
   | "sendPrompt"
   | "steerPrompt"
 > {
   const queuedDrafts = new Map<string, ComposerDraftSnapshot>();
+  const queueReads = new Map<string, symbol>();
+
+  function localQueue(sessionId: string): boolean {
+    const session = get().sessions.find(row => row.id === sessionId);
+    return !isRemoteSession(session ?? { id: sessionId });
+  }
   const pendingSubmissions = new Set<string>();
 
   function toQueuedPrompt(entry: QueuedTurnSummary): QueuedPrompt {
@@ -97,6 +104,7 @@ export function createQueueSlice({
       createdAt: Date.parse(entry.createdAt) || Date.now(),
       // The Host owns ordering and priority: entries arrive in delivery order.
       ...(entry.priority === undefined ? {} : { priority: entry.priority }),
+      ...(entry.review ? { review: entry.review } : {}),
     };
   }
 
@@ -104,6 +112,7 @@ export function createQueueSlice({
     sessionId: string,
     entries: QueuedTurnSummary[],
   ): void {
+    if (!localQueue(sessionId) || entries.some(entry => entry.sessionId !== sessionId)) return;
     set((state) => {
       const current = state.queuedPrompts[sessionId] ?? [];
       const pending = current.filter(isPendingQueuedPrompt);
@@ -200,9 +209,9 @@ export function createQueueSlice({
 
     removeQueuedPrompt: async (promptId) => {
       const sessionId = get().activeSessionId;
-      if (!sessionId) return;
+      if (!sessionId || !localQueue(sessionId)) return;
       const item = queuedPromptForSession(get().queuedPrompts, sessionId, promptId);
-      if (!item || isPendingQueuedPrompt(item)) return;
+      if (!item || item.review || isPendingQueuedPrompt(item)) return;
       try {
         // The Host arbitrates cancellation against delivery. Keep the row
         // visible until it confirms that this input will not be executed.
@@ -223,13 +232,13 @@ export function createQueueSlice({
     /** Return one waiting row to the composer as an editable draft. */
     editQueuedPrompt: (promptId) => {
       const sessionId = get().activeSessionId;
-      if (!sessionId) return;
+      if (!sessionId || !localQueue(sessionId)) return;
       const item = queuedPromptForSession(
         get().queuedPrompts,
         sessionId,
         promptId,
       );
-      if (!item || isPendingQueuedPrompt(item) || isPromotedQueuedPrompt(item)) {
+      if (!item || item.review || isPendingQueuedPrompt(item) || isPromotedQueuedPrompt(item)) {
         return;
       }
       // `item.content` is token-stripped; the row's captured draft is the text
@@ -248,7 +257,7 @@ export function createQueueSlice({
     /** Move one waiting row past its neighbour; promoted rows stay locked. */
     moveQueuedPrompt: async (promptId, direction) => {
       const sessionId = get().activeSessionId;
-      if (!sessionId) return;
+      if (!sessionId || !localQueue(sessionId)) return;
       const item = queuedPromptForSession(
         get().queuedPrompts,
         sessionId,
@@ -264,7 +273,7 @@ export function createQueueSlice({
         promptId,
         direction,
       );
-      // A promoted neighbour means the row already sits at its block boundary.
+      // Promoted and review-only rows are fixed boundaries, in either direction.
       if (moved === before) return;
       set({ queuedPrompts: moved });
       try {
@@ -280,13 +289,13 @@ export function createQueueSlice({
 
     sendQueuedNow: async (promptId) => {
       const sessionId = get().activeSessionId;
-      if (!sessionId) return;
+      if (!sessionId || !localQueue(sessionId)) return;
       const item = queuedPromptForSession(
         get().queuedPrompts,
         sessionId,
         promptId,
       );
-      if (!item || isPendingQueuedPrompt(item) || isPromotedQueuedPrompt(item)) {
+      if (!item || item.review || isPendingQueuedPrompt(item) || isPromotedQueuedPrompt(item)) {
         return;
       }
       set((state) => ({
@@ -308,16 +317,39 @@ export function createQueueSlice({
     },
 
     refreshQueuedPrompts: async (sessionId) => {
+      if (!localQueue(sessionId)) return;
+      const read = Symbol();
+      queueReads.set(sessionId, read);
       try {
-        const { entries } = await api.listQueuedPrompts(sessionId);
-        applyQueueEntries(sessionId, entries);
+        const { entries, queueHeld } = await api.listQueuedPrompts(sessionId);
+        if (queueReads.get(sessionId) === read) {
+          applyQueueEntries(sessionId, entries);
+          set((state) => ({ queueHeld: { ...state.queueHeld, [sessionId]: queueHeld === true } }));
+        }
       } catch {
         // The next queue event resynchronizes the mirror.
+      } finally {
+        if (queueReads.get(sessionId) === read) queueReads.delete(sessionId);
       }
     },
 
     applyQueueChanged: (event: AgentQueueChangedEvent) => {
+      queueReads.delete(event.sessionId);
       applyQueueEntries(event.sessionId, event.entries);
+      void get().refreshQueuedPrompts(event.sessionId);
+    },
+
+    resumeQueue: async (sessionId) => {
+      if (!localQueue(sessionId)) return false;
+      try {
+        const { released } = await api.resumeQueue(sessionId);
+        if (released) set((state) => ({ queueHeld: { ...state.queueHeld, [sessionId]: false } }));
+        await get().refreshQueuedPrompts(sessionId);
+        return released;
+      } catch (error) {
+        get().showToast(error instanceof Error ? error.message : String(error), { variant: "error" });
+        return false;
+      }
     },
 
     steerPrompt: async (content, draft) => {

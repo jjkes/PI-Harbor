@@ -9,12 +9,16 @@
  * whether the account feature exists in this build.
  */
 import type {
+  AccountAlert,
+  AccountAlertKind,
   AccountDeviceView,
   AccountDisabledReason,
   AccountPendingDeviceView,
   AccountSharingView,
   AccountState,
   AccountTrust,
+  AccountVaultSyncView,
+  ConfigSyncState,
   PermissionCeiling,
   SharingStatus,
 } from "@pi-harbor/shared";
@@ -267,6 +271,69 @@ export function sortPendingDevicesForDisplay(
   return [...pending].sort((left, right) => right.seenAt.localeCompare(left.seenAt));
 }
 
+/* ---------------------------------------------------------------- alerts --- */
+
+/**
+ * How a notice is announced. Only what stops the account feature interrupts
+ * the user; everything else is announced politely (design §7.4 P-19).
+ */
+export type AlertRole = "alert" | "status";
+
+/**
+ * Disabled reasons that stop the account feature (design §7.7). The chain was
+ * reset (`genesis_changed`) leads back to pairing instead (P-21), so it is
+ * announced like the notices rather than as an alert.
+ */
+const STOPPING_REASONS: readonly AccountDisabledReason[] = [
+  "ledger_invalid",
+  "ledger_fork",
+  "unsigned_self",
+];
+
+export function disabledReasonRole(reason: AccountDisabledReason): AlertRole {
+  return STOPPING_REASONS.includes(reason) ? "alert" : "status";
+}
+
+/** Alert kinds that stop the account feature: none of them today (P-19). */
+const STOPPING_ALERT_KINDS: ReadonlySet<AccountAlertKind> = new Set<AccountAlertKind>();
+
+export function alertRole(kind: AccountAlertKind): AlertRole {
+  return STOPPING_ALERT_KINDS.has(kind) ? "alert" : "status";
+}
+
+export const ALERT_LABEL_KEYS: Record<AccountAlertKind, string> = {
+  recovery_join: "settings.account.alerts.recoveryJoin",
+  recovery_pending: "settings.account.alerts.recoveryPending",
+  device_removed: "settings.account.alerts.deviceRemoved",
+  ledger_stale: "settings.account.alerts.ledgerStale",
+};
+
+export function alertLabelKey(kind: AccountAlertKind): string {
+  return ALERT_LABEL_KEYS[kind];
+}
+
+/**
+ * Interpolation values for an alert's copy: the device label when the alert
+ * carries one, and the notice's own time through the shared date helper.
+ */
+export function alertCopyParams(
+  alert: AccountAlert,
+  fallbackDevice: string,
+): { device: string; date: string } {
+  const label = alert.deviceLabel?.trim() ?? "";
+  return {
+    device: label === "" ? fallbackDevice : label,
+    date: shortDate(alert.at),
+  };
+}
+
+/** Newest first; the id breaks ties so arrival order never decides the list. */
+export function sortAlertsForDisplay(alerts: readonly AccountAlert[]): AccountAlert[] {
+  return [...alerts].sort(
+    (left, right) => right.at.localeCompare(left.at) || left.id.localeCompare(right.id),
+  );
+}
+
 /* --------------------------------------------------------------- actions --- */
 
 export type AccountActionId =
@@ -282,7 +349,10 @@ export type AccountActionId =
   | "setSharing"
   | "setSharingPolicy"
   | "changePassword"
-  | "setDeviceLabel";
+  | "setDeviceLabel"
+  | "setVaultSync"
+  | "resolveVaultRollback"
+  | "dismissAlert";
 
 /**
  * Which controls the current state allows. An action that is disabled is still
@@ -320,6 +390,12 @@ export function isAccountActionEnabled(
       return trusted;
     case "setSharingPolicy":
       return trusted && state.sharing.enabled;
+    case "setVaultSync":
+      return vaultSyncSwitchGate(state).enabled;
+    case "resolveVaultRollback":
+      return vaultRollbackChoiceEnabled(state);
+    case "dismissAlert":
+      return signedIn;
     default:
       return false;
   }
@@ -503,4 +579,156 @@ export function shortDate(value: string): string {
   const parsed = Date.parse(value);
   if (Number.isNaN(parsed)) return value;
   return new Date(parsed).toISOString().slice(0, 10);
+}
+
+/* ------------------------------------------------------------ vault sync --- */
+
+export const VAULT_SYNC_BACKEND_KEYS: Record<"account" | "s3" | "none", string> = {
+  account: "settings.account.vaultSync.backendAccount",
+  s3: "settings.account.vaultSync.backendS3",
+  none: "settings.account.vaultSync.backendNone",
+};
+
+/** The storage label for `vaultSync.backend`; `null` means nothing is set up. */
+export function vaultSyncBackendKey(backend: AccountVaultSyncView["backend"]): string {
+  return VAULT_SYNC_BACKEND_KEYS[backend ?? "none"];
+}
+
+export function vaultSyncBackendTone(backend: AccountVaultSyncView["backend"]): UiTone {
+  return backend === "account" ? "success" : "neutral";
+}
+
+/** The switch's own state line, linked to the switch through `aria-describedby`. */
+export function vaultSyncStatusKey(enabled: boolean): string {
+  return enabled ? "settings.account.vaultSync.statusOn" : "settings.account.vaultSync.statusOff";
+}
+
+/** Whether a control is live, and the copy key explaining why it is not. */
+export type ActionGate = { enabled: boolean; reasonKey: string | null };
+
+/**
+ * P-12 / T-UI-02: the vault sync switch needs a trusted device and must not
+ * fight the S3 bucket chosen on the Cloud sync page. A disabled switch keeps
+ * its reason visible instead of silently doing nothing.
+ */
+export function vaultSyncSwitchGate(state: AccountState | null): ActionGate {
+  if (!state || !state.relay.configured) {
+    return { enabled: false, reasonKey: "settings.account.vaultSync.unavailable" };
+  }
+  if (state.vaultSync.backend === "s3") {
+    return { enabled: false, reasonKey: "settings.account.vaultSync.s3Disabled" };
+  }
+  if (state.trust !== "trusted") {
+    return { enabled: false, reasonKey: "settings.account.vaultSync.untrusted" };
+  }
+  return { enabled: true, reasonKey: null };
+}
+
+/** The badge tone for the sync state; anything needing attention warns. */
+export function vaultSyncStatusTone(vaultSync: AccountVaultSyncView): UiTone {
+  if (
+    vaultSync.rollback ||
+    vaultSync.fork ||
+    vaultSync.rotationPending ||
+    vaultSync.authRequired
+  ) {
+    return "warning";
+  }
+  return vaultSync.enabled ? "success" : "neutral";
+}
+
+/** A rollback choice needs a suspected rollback on a trusted, account-backed device. */
+export function vaultRollbackChoiceEnabled(state: AccountState | null): boolean {
+  if (!state || state.trust !== "trusted") return false;
+  return state.vaultSync.rollback && state.vaultSync.backend !== "s3";
+}
+
+export type VaultSyncNotice = { id: string; key: string; role: AlertRole };
+
+/**
+ * What the vault sync state has to say, in reading order. What needs a
+ * decision (a suspected rollback, a fork) announces itself; what is merely in
+ * progress stays polite. Conflicts ride along with their count.
+ */
+export function vaultSyncNotices(vaultSync: AccountVaultSyncView): VaultSyncNotice[] {
+  const notices: VaultSyncNotice[] = [];
+  if (vaultSync.rollback) {
+    notices.push({ id: "rollback", key: "settings.account.vaultSync.rollback", role: "alert" });
+  }
+  if (vaultSync.fork) {
+    notices.push({ id: "fork", key: "settings.account.vaultSync.fork", role: "alert" });
+  }
+  if (vaultSync.rotationPending) {
+    notices.push({
+      id: "rotation",
+      key: "settings.account.vaultSync.rotationPending",
+      role: "status",
+    });
+  }
+  if (vaultSync.authRequired) {
+    notices.push({ id: "auth", key: "settings.account.vaultSync.authRequired", role: "status" });
+  }
+  if (vaultSync.conflicts > 0) {
+    notices.push({ id: "conflicts", key: "settings.account.vaultSync.conflicts", role: "status" });
+  }
+  return notices;
+}
+
+/* ------------------------------------------------- config sync backend --- */
+
+/** P-13: the two storage choices the Cloud sync page offers. */
+export type ConfigSyncBackendChoice = "s3" | "account";
+
+export const CONFIG_SYNC_BACKEND_LABEL_KEYS: Record<ConfigSyncBackendChoice, string> = {
+  s3: "settings.configSync.backendSelect.optionS3",
+  account: "settings.configSync.backendSelect.optionAccount",
+};
+
+/**
+ * P-13: the account vault is offered only to a signed-in, trusted device. The
+ * reason is returned with the gate so the option can say why it is off.
+ */
+export function configSyncBackendOption(
+  account: AccountState | null,
+  backend: ConfigSyncBackendChoice,
+): ActionGate {
+  if (backend === "s3") return { enabled: true, reasonKey: null };
+  if (!account || !account.relay.configured) {
+    return { enabled: false, reasonKey: "settings.configSync.backendSelect.unavailable" };
+  }
+  if (account.email === null) {
+    return { enabled: false, reasonKey: "settings.configSync.backendSelect.signInRequired" };
+  }
+  if (account.trust !== "trusted") {
+    return { enabled: false, reasonKey: "settings.configSync.backendSelect.trustRequired" };
+  }
+  return { enabled: true, reasonKey: null };
+}
+
+/**
+ * Which backend the Cloud sync state reports. Hosts from before HC-11 omit the
+ * discriminator, so `account` detail or a configured S3 connection decides.
+ */
+export function configSyncBackendOf(
+  state: Pick<ConfigSyncState, "backend" | "configured" | "account"> | null,
+): ConfigSyncBackendChoice | null {
+  if (!state) return null;
+  if (state.backend === "account" || state.backend === "s3") return state.backend;
+  if (state.account !== undefined) return "account";
+  return state.configured ? "s3" : null;
+}
+
+/* ------------------------------------------------------- alert actions --- */
+
+/** P-19: the per-notice dismiss button's visible and accessible copy keys. */
+export const ALERT_DISMISS_KEY = "settings.account.alerts.dismiss";
+export const ALERT_DISMISS_ARIA_KEY = "settings.account.alerts.dismissAria";
+
+/**
+ * P-19 / P-21: a stopped or removed device only leaves the alert list by
+ * signing out, so the alert card offers that way out explicitly.
+ */
+export function alertSignOutAvailable(state: AccountState | null): boolean {
+  if (!state || !state.relay.configured || state.email === null) return false;
+  return state.trust === "disabled" || state.trust === "removed";
 }

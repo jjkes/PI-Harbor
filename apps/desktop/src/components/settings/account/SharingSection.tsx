@@ -1,22 +1,14 @@
-/**
- * Remote sharing: the switch, its status, and the two limits that decide what a
- * remote device may do on this machine.
- *
- * Turning sharing on is the moment this machine becomes reachable from the
- * account, so it asks first. Loosening the ceiling is warned about inline
- * because it changes what happens without anyone clicking again.
- */
-import { useState } from "react";
+/** Sharing and policy changes always display the last snapshot from main. */
+import { useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { AccountState, PermissionCeiling } from "@pi-harbor/shared";
-import { Badge, Checkbox, SettingsToggle } from "../../ui";
+import { Badge, Button, Checkbox, SettingsToggle } from "../../ui";
 import { SettingsCard, SettingsRow } from "../../../features/settings/primitives";
 import { SettingsMenuSelect } from "../SettingsMenuSelect";
 import {
   CEILING_ORDER,
   ceilingLabelKey,
   isAccountActionEnabled,
-  isCeilingRelaxed,
   sharingOnlineSummary,
   sharingStatusKey,
   sharingStatusTone,
@@ -28,28 +20,56 @@ import {
 } from "../../../features/account/account-client";
 import { applyAccountState } from "../../../features/account/useAccountState";
 import { AccountDialog } from "./AccountDialog";
-import { Button } from "../../ui";
+
+type Confirmation = "enable" | { ceiling: PermissionCeiling } | { localApprovalOnly: false };
 
 export function SharingSection({ state }: { state: AccountState }) {
+  // Consent belongs to this device, account and policy, not the next snapshot
+  // after a sign-in, revocation or concurrent change to the same settings.
+  const { relay, self, email, trust, sharing } = state;
+  const key = JSON.stringify([
+    relay.origin, email, self?.deviceId, self?.platform, trust,
+    sharing.enabled, sharing.ceiling, sharing.localApprovalOnly,
+  ]);
+  return <SharingControls key={key} state={state} />;
+}
+
+function SharingControls({ state }: { state: AccountState }) {
   const { t } = useTranslation();
-  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<AccountFailure | null>(null);
+  const current = useRef<AccountState | null>(state);
+  useLayoutEffect(() => {
+    current.current = state;
+    return () => { current.current = null; };
+  }, [state]);
 
   const sharing = state.sharing;
+  const ceiling = sharing.ceiling ?? "ask";
+  const localApprovalOnly = sharing.localApprovalOnly ?? true;
   const canSwitch = isAccountActionEnabled(state, "setSharing");
-  const canPolicy = isAccountActionEnabled(state, "setSharingPolicy");
+  const canPolicy = isAccountActionEnabled(state, "setSharingPolicy") &&
+    !!state.self?.deviceId && ["darwin", "win32", "linux", "macos", "windows"].includes(state.self.platform.toLowerCase());
   const summary = sharingOnlineSummary(sharing);
 
   const write = async (run: () => Promise<AccountState>) => {
+    if (busy || current.current !== state) return;
     setBusy(true);
     setFailure(null);
     try {
-      applyAccountState(await run());
+      const next = await run();
+      if (current.current === state && next.email === state.email &&
+          next.relay.origin === state.relay.origin && next.self?.deviceId === state.self?.deviceId) {
+        applyAccountState(next);
+      }
     } catch (error) {
-      setFailure(toAccountFailure(error));
+      if (current.current) setFailure(toAccountFailure(error));
     } finally {
-      setBusy(false);
+      if (current.current) {
+        setConfirmation(null);
+        setBusy(false);
+      }
     }
   };
 
@@ -59,12 +79,39 @@ export function SharingSection({ state }: { state: AccountState }) {
       void write(() => accountClient.setSharing({ enabled: false }));
       return;
     }
-    setConfirmOpen(true);
+    setConfirmation("enable");
   };
 
-  const ceilingOptions = CEILING_ORDER.map((ceiling) => ({
-    id: ceiling,
-    label: t(ceilingLabelKey(ceiling)),
+  const changeCeiling = (id: string) => {
+    const next = CEILING_ORDER.find((value) => value === id);
+    if (!canPolicy || busy || !next || next === ceiling) return;
+    if (CEILING_ORDER.indexOf(next) > CEILING_ORDER.indexOf(ceiling)) {
+      setConfirmation({ ceiling: next });
+    } else {
+      void write(() => accountClient.setSharingPolicy({ ceiling: next }));
+    }
+  };
+
+  const toggleLocalApproval = () => {
+    if (!canPolicy || busy) return;
+    if (localApprovalOnly) {
+      setConfirmation({ localApprovalOnly: false });
+    } else {
+      void write(() => accountClient.setSharingPolicy({ localApprovalOnly: true }));
+    }
+  };
+
+  const confirm = () => {
+    if (confirmation === "enable") {
+      if (canSwitch && !sharing.enabled) void write(() => accountClient.setSharing({ enabled: true }));
+    } else if (confirmation && canPolicy) {
+      void write(() => accountClient.setSharingPolicy(confirmation));
+    }
+  };
+
+  const ceilingOptions = CEILING_ORDER.map((value) => ({
+    id: value,
+    label: t(ceilingLabelKey(value)),
   }));
 
   return (
@@ -88,7 +135,7 @@ export function SharingSection({ state }: { state: AccountState }) {
           <SettingsToggle
             checked={sharing.enabled}
             label={t("settings.account.sharing.label")}
-            pending={busy}
+            busy={busy}
             disabled={!canSwitch}
             onChange={toggle}
           />
@@ -97,21 +144,15 @@ export function SharingSection({ state }: { state: AccountState }) {
 
       <SettingsRow
         title={t("settings.account.sharing.ceiling")}
-        detail={
-          isCeilingRelaxed(sharing.ceiling)
-            ? t("settings.account.sharing.ceilingWarning")
-            : t("settings.account.sharing.ceilingHint")
-        }
+        detail={t("settings.account.sharing.ceilingHint")}
       >
         <SettingsMenuSelect
-          value={sharing.ceiling}
+          value={ceiling}
           label={t("settings.account.sharing.ceiling")}
           options={ceilingOptions}
           disabled={!canPolicy}
           busy={busy}
-          onChange={(id) =>
-            void write(() => accountClient.setSharingPolicy({ ceiling: id as PermissionCeiling }))
-          }
+          onChange={changeCeiling}
         />
       </SettingsRow>
 
@@ -120,14 +161,10 @@ export function SharingSection({ state }: { state: AccountState }) {
         detail={t("settings.account.sharing.localApprovalOnlyHint")}
       >
         <Checkbox
-          checked={sharing.localApprovalOnly}
+          checked={localApprovalOnly}
           disabled={!canPolicy || busy}
           label={<span className="sr-only">{t("settings.account.sharing.localApprovalOnly")}</span>}
-          onChange={() =>
-            void write(() =>
-              accountClient.setSharingPolicy({ localApprovalOnly: !sharing.localApprovalOnly }),
-            )
-          }
+          onChange={toggleLocalApproval}
         />
       </SettingsRow>
 
@@ -143,48 +180,43 @@ export function SharingSection({ state }: { state: AccountState }) {
       ) : null}
 
       {failure ? (
-        <SettingsRow title={t(failure.messageKey)} detail={failure.code ?? undefined}>
-          {null}
-        </SettingsRow>
+        <p className="settings-row-detail" role="alert">{t(failure.messageKey)}</p>
       ) : null}
 
-      {confirmOpen ? (
+      {confirmation ? (
         <AccountDialog
           titleId="account-sharing-confirm-title"
-          title={t("settings.account.sharing.confirmTitle")}
+          title={confirmation === "enable"
+            ? t("settings.account.sharing.confirmTitle")
+            : t("settings.account.sharing.policyConfirmTitle")}
           busy={busy}
-          onClose={() => setConfirmOpen(false)}
+          onClose={() => setConfirmation(null)}
           footer={
             <>
               <Button
                 type="button"
                 variant="ghost"
                 disabled={busy}
-                onClick={() => setConfirmOpen(false)}
+                onClick={() => setConfirmation(null)}
               >
                 {t("settings.account.cancel")}
               </Button>
-              <Button
-                type="button"
-                variant="primary"
-                disabled={busy}
-                onClick={() =>
-                  void write(() => accountClient.setSharing({ enabled: true })).then(() =>
-                    setConfirmOpen(false),
-                  )
-                }
-              >
-                {t("settings.account.sharing.confirmAction")}
+              <Button type="button" variant="primary" disabled={busy} onClick={confirm}>
+                {confirmation === "enable"
+                  ? t("settings.account.sharing.confirmAction")
+                  : t("settings.account.sharing.policyConfirmAction")}
               </Button>
             </>
           }
         >
-          <p className="settings-row-detail">{t("settings.account.sharing.confirmBody")}</p>
-          {sharing.localApprovalOnly ? null : (
+          {confirmation !== "enable" ? (
             <p className="settings-row-detail">
-              {t("settings.account.sharing.confirmBodyApprovals")}
+              {"ceiling" in confirmation
+                ? t("settings.account.sharing.ceilingWarning", { ceiling: t(ceilingLabelKey(confirmation.ceiling)) })
+                : t("settings.account.sharing.confirmBodyApprovals")}
             </p>
-          )}
+          ) : null}
+          <p className="settings-row-detail">{t("settings.account.sharing.confirmBody")}</p>
         </AccountDialog>
       ) : null}
     </SettingsCard>

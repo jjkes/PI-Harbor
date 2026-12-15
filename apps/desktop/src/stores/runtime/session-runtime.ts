@@ -1,3 +1,4 @@
+import { isRelaySessionId } from "../../lib/remote-session-safety";
 import type {
   AgentEventEnvelope,
   SessionSummary,
@@ -233,6 +234,9 @@ export function createSessionRuntime({ get, set }: StoreAccess): SessionRuntime 
       contentLimit?: number;
     },
   ) {
+    // A relay read can outlive sign-out. Only the selection that still owns
+    // the navigation intent may commit its result to the transcript cache.
+    if (isRelaySessionId(id)) return api.getSession(id, options);
     const active = sessionDetailLoads.get(id);
     if (active && options?.messageBefore === undefined) return active;
     const request = api.getSession(id, options).then((detail) => {

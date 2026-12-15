@@ -75,6 +75,7 @@ export function createInitialState(): AppStateData {
     pendingAsks: {},
     askDrafts: {},
     queuedPrompts: {},
+    queueHeld: {},
     planningStates: {},
     pendingPlans: {},
     planCheckpoints: {},

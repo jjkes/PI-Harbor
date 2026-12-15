@@ -29,8 +29,9 @@ export function RemoteProjectPicker({ busy, initialHostKey, onChange, onBrowsing
 
   useEffect(() => {
     let active = true;
-    void api.listRemoteHosts().then(({ hosts }) => {
+    void api.listRemoteHosts().then((result) => {
       if (!active) return;
+      const hosts = result.hosts.filter((host) => host.transport !== "relay");
       setHosts(hosts);
       setHostKey(hosts.find((host) => host.hostKey === initialHostKey)?.hostKey ?? hosts.find((host) => host.connected)?.hostKey ?? hosts[0]?.hostKey ?? "");
     }).catch((error: unknown) => {

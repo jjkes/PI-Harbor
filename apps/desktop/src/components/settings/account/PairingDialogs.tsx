@@ -233,11 +233,12 @@ export function PairingSection({ state }: { state: AccountState }) {
 
       {acceptOpen && incoming ? (
         <AcceptPairingDialog
+          key={incoming.pairingId}
           pairingId={incoming.pairingId}
           label={incoming.label}
           platform={incoming.platform}
           fingerprint={incoming.fingerprint}
-          canGrantVault={state.self !== undefined}
+          canGrantVault={incoming.canGrantVault === true}
           onDone={(next) => {
             applyAccountState(next);
             setAcceptOpen(false);
@@ -275,7 +276,7 @@ function AcceptPairingDialog({
     setBusy(true);
     setFailure(null);
     try {
-      onDone(await accountClient.pairingAccept({ pairingId, grantVault }));
+      onDone(await accountClient.pairingAccept({ pairingId, grantVault: canGrantVault && grantVault }));
     } catch (error) {
       setFailure(toAccountFailure(error));
     } finally {
@@ -320,18 +321,16 @@ function AcceptPairingDialog({
       <p className="settings-row-detail">{t("settings.account.pairing.acceptBody")}</p>
       <p className="settings-row-detail font-mono">{fingerprint}</p>
       <p className="settings-row-detail">{platform}</p>
-      <Checkbox
-        checked={grantVault && canGrantVault}
-        disabled={!canGrantVault || busy}
-        label={
-          <span className="settings-row-detail">
-            {canGrantVault
-              ? t("settings.account.pairing.grantVault")
-              : t("settings.account.pairing.grantVaultUnavailable")}
-          </span>
-        }
-        onChange={() => setGrantVault((current) => !current)}
-      />
+      {canGrantVault ? (
+        <Checkbox
+          checked={grantVault}
+          disabled={busy}
+          label={<span className="settings-row-detail">{t("settings.account.pairing.grantVault")}</span>}
+          onChange={() => setGrantVault((current) => !current)}
+        />
+      ) : (
+        <p className="settings-row-detail">{t("settings.account.pairing.grantVaultUnavailable")}</p>
+      )}
       {failure ? (
         <p className="settings-row-detail" role="alert">
           {t(failure.messageKey)}

@@ -196,6 +196,8 @@ export type AppState = {
   askDrafts: AskDrafts;
   /** Renderer-owned, in-memory prompt queue, isolated by session. */
   queuedPrompts: QueuedPrompts;
+  /** Sessions whose restored queue waits for a local `queue/resume` (§4.8). */
+  queueHeld: Record<string, boolean>;
   /** Planning state is durable per session, including sessions outside view. */
   planningStates: Record<string, PlanningState>;
   /** Live host approval rows keyed by session; only pending rows form the gate. */
@@ -222,6 +224,7 @@ export type AppState = {
   /** Whether the current error is worth a one-click retry. */
   errorRetriable?: boolean | null;
   bootstrap: () => Promise<void>;
+  clearRelaySessions: () => void;
   refreshSessions: (options?: RefreshSessionsOptions) => Promise<void>;
   prefetchSession: (id: string) => Promise<void>;
   /**
@@ -285,6 +288,8 @@ export type AppState = {
   editQueuedPrompt: (promptId: string) => void;
   sendQueuedNow: (promptId: string) => Promise<void>;
   refreshQueuedPrompts: (sessionId: string) => Promise<void>;
+  /** Release a held local queue (`queue/resume`, detailed design §4.8). */
+  resumeQueue: (sessionId: string) => Promise<boolean>;
   applyQueueChanged: (event: AgentQueueChangedEvent) => void;
   compactContext: () => Promise<void>;
   retryAssistantMessage: (messageId: string) => Promise<void>;

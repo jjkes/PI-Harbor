@@ -15,8 +15,8 @@ import { ConversationWidthHandles } from "./ConversationWidthHandles";
 import { useAppStore } from "../stores/app-store";
 import { headPermission } from "../lib/pending-permissions";
 import { headAsk } from "../lib/pending-asks";
-
-import { isRemoteSession } from "../lib/remote-session-safety";
+import { isRelaySessionId, isRemoteSession, sessionAllows } from "../lib/remote-session-safety";
+import { RelayComposer } from "../features/chat/composer/RelayComposer";
 const StableComposer = memo(Composer);
 
 function i18nHasError(t: (key: string) => string, code: string) {
@@ -71,6 +71,14 @@ export const ChatSurface = memo(function ChatSurface({
       ? state.sessions.find((session) => session.id === state.activeSessionId)
       : undefined,
   );
+  const target = activeSession ?? (activeSessionId ? { id: activeSessionId } : undefined);
+  const readOnly = isRemoteSession(target) && !sessionAllows(target, "canPrompt") && !sessionAllows(target, "canStop");
+  const composer = (variant: "home" | "docked") => {
+    if (activeSession && isRelaySessionId(activeSession.id)) {
+      return <RelayComposer key={activeSession.id} session={activeSession} variant={variant} visible={visible} />;
+    }
+    return readOnly ? <span role="status">{t("team.readOnly")}</span> : <StableComposer variant={variant} />;
+  };
 
   // A pending permission or ask is itself transcript content, so the empty
   // state must yield to it. Each pane subscribes to its own queues; the surface
@@ -167,7 +175,7 @@ export const ChatSurface = memo(function ChatSurface({
               <HomeMascotLogo />
             </div>
             <h1>
-              {heroProject ? (
+              {readOnly ? activeSession?.title || t("team.readOnly") : heroProject ? (
                 <>
                   {emptyTitleParts.before}
                   <HomeProjectSwitcher name={heroProject} path={isRemoteSession(activeSession) ? null : workspace?.path || activeSession?.projectPath || null} />
@@ -184,7 +192,7 @@ export const ChatSurface = memo(function ChatSurface({
         </div>
       </div>
       <div className="home-composer-wrap">
-        <StableComposer variant="home" />
+        {composer("home")}
       </div>
     </div>
   ) : (
@@ -198,7 +206,7 @@ export const ChatSurface = memo(function ChatSurface({
           />
         ))}
       </div>
-      <StableComposer variant="docked" />
+      {composer("docked")}
     </>
   );
 
@@ -244,7 +252,7 @@ export const ChatSurface = memo(function ChatSurface({
                 {t("errors.action.openSettings")}
               </button>
             )}
-            {errorRetriable && !isRunning ? (
+            {!readOnly && errorRetriable && !isRunning ? (
               <button
                 type="button"
                 className="chat-error-action"

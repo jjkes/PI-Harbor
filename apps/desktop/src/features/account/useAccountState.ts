@@ -41,6 +41,18 @@ export function applyAccountState(state: AccountState): void {
   publish({ status: "ready", state, failure: null });
 }
 
+/**
+ * Runs one account mutation and publishes the whole snapshot it answers.
+ * Vault sync and alert dismissal both follow this shape (design §7.2).
+ */
+export async function mutateAccountState(
+  run: () => Promise<AccountState>,
+): Promise<AccountState> {
+  const state = await run();
+  applyAccountState(state);
+  return state;
+}
+
 async function load(): Promise<void> {
   const current = ++generation;
   if (snapshot.state === null) publish({ ...snapshot, status: "loading", failure: null });

@@ -136,11 +136,11 @@ async function createNamedProjectGroup(
 }
 
 /**
- * Purge renderer-local state for one session whose durable row is already gone
- * (deleted directly, or removed together with its project). This never talks to
- * the host: records and transcripts are deleted before it runs.
+ * Purge renderer-local state for one session that is no longer accessible
+ * (deleted directly, removed with its project, or lost on account sign-out).
+ * This never talks to the host.
  */
-function clearLocalSessionState(
+export function clearLocalSessionState(
   {
     get,
     set,
