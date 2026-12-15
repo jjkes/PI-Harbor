@@ -25,7 +25,7 @@ export interface RelayTransportOptions {
 }
 
 export interface RelayRequest<T extends TSchema> {
-  method: "GET" | "POST" | "PATCH" | "DELETE";
+  method: "GET" | "PUT" | "POST" | "PATCH" | "DELETE";
   /** Path plus query string, starting with `/`. */
   path: string;
   body?: unknown;
@@ -34,7 +34,7 @@ export interface RelayRequest<T extends TSchema> {
 }
 
 export interface RelayVoidRequest {
-  method: "GET" | "POST" | "PATCH" | "DELETE";
+  method: "GET" | "PUT" | "POST" | "PATCH" | "DELETE";
   path: string;
   body?: unknown;
   auth?: boolean;

@@ -13,11 +13,14 @@ import {
   SIGNING_CONTEXTS,
   type TokenResponse,
   type UnsignedLedgerEntry,
+  type WrapObject,
+  WrapObjectSchema,
 } from "@pi-harbor/shared/relay";
 import * as Value from "typebox/value";
 import { createNodeSigningPort } from "../src/node.js";
 import type { FetchLike } from "../src/account/transport.js";
 import type { WebSocketFactory } from "../src/protocol/crypto.js";
+import type { VaultHostPort } from "../src/account/vault-rotator.js";
 import {
   cryptoSecretProtector,
   type MemoryAccountStore,
@@ -175,6 +178,10 @@ export class FakeRelay {
   devices = new Map<string, RelayDevice>();
   /** Pairing mailboxes by id (§2.7); the MACs are stored opaque. */
   pairings = new Map<string, FakeMailbox>();
+  /** Wrapped vault keys by `vaultId/recipient` (`/v1/vaults/{vaultId}/keys/{recipient}`). */
+  wraps = new Map<string, WrapObject>();
+  /** Vault ids passed to `DELETE /v1/vaults/{vaultId}`, in order. */
+  deletedVaults: string[] = [];
   requests: RecordedRequest[] = [];
   refreshCalls = 0;
   loginCalls = 0;
@@ -200,7 +207,7 @@ export class FakeRelay {
   head(): LedgerHead | null {
     const last: LedgerRecord | undefined = this.records[this.records.length - 1];
     if (last === undefined) return null;
-    return { seq: last.entry.seq, headHash: entryHash(last.entry) };
+    return { seq: last.entry.seq, headHash: entryHash(last.entry, nodeCrypto) };
   }
 
   inject(entry: LedgerEntry): void {
@@ -300,7 +307,49 @@ export class FakeRelay {
     }
     const pairing = this.pairingRoute(method, path, body);
     if (pairing !== null) return pairing;
+    const vault = this.vaultRoute(method, path, body);
+    if (vault !== null) return vault;
     return json(404, { code: "RELAY_NOT_FOUND", message: `no route for ${method} ${path}` });
+  }
+
+  /**
+   * The vault key store (§2.9): `PUT`/`GET /v1/vaults/{vaultId}/keys/{recipient}`
+   * and `DELETE /v1/vaults/{vaultId}`. The fake checks only that the caller is
+   * signed in and that a wrap belongs to the path it is stored under.
+   */
+  private vaultRoute(method: string, path: string, body: unknown): Response | null {
+    const keys = /^\/v1\/vaults\/([^/]+)\/keys\/([^/]+)$/.exec(path);
+    if (keys !== null) {
+      if (!this.authorized()) return unauthorized();
+      const vaultId = decodeURIComponent(keys[1] ?? "");
+      const recipient = decodeURIComponent(keys[2] ?? "");
+      const key = `${vaultId}/${recipient}`;
+      if (method === "PUT") {
+        const wrap = body as WrapObject;
+        if (!Value.Check(WrapObjectSchema, wrap) || wrap.vaultId !== vaultId || wrap.recipient !== recipient) {
+          return json(403, { code: "VAULT_KEY_UNTRUSTED", message: "the wrapped key belongs to another vault or recipient" });
+        }
+        this.wraps.set(key, wrap);
+        return empty(204);
+      }
+      if (method === "GET") {
+        const wrap = this.wraps.get(key);
+        if (wrap === undefined) return json(404, { code: "RELAY_NOT_FOUND", message: "there is no wrapped key for that recipient" });
+        return json(200, wrap);
+      }
+      return null;
+    }
+    const single = /^\/v1\/vaults\/([^/]+)$/.exec(path);
+    if (single !== null && method === "DELETE") {
+      if (!this.authorized()) return unauthorized();
+      const vaultId = decodeURIComponent(single[1] ?? "");
+      this.deletedVaults.push(vaultId);
+      for (const key of [...this.wraps.keys()]) {
+        if (key.startsWith(`${vaultId}/`)) this.wraps.delete(key);
+      }
+      return empty(204);
+    }
+    return null;
   }
 
   /**
@@ -358,6 +407,7 @@ export class FakeRelay {
     const valid =
       publicKey !== null &&
       verifyContent(
+        nodeCrypto,
         SIGNING_CONTEXTS.login,
         { relayOrigin: this.origin, deviceId: descriptor.deviceId, challenge: proof.challenge },
         publicKey,
@@ -441,7 +491,7 @@ export class FakeRelay {
     if (next === null) throw new Error("the relay just appended an entry but has no head");
     return json(200, {
       seq: request.entry.seq,
-      entryHash: entryHash(request.entry),
+      entryHash: entryHash(request.entry, nodeCrypto),
       head: next,
       relayAppendedAt,
     });
@@ -533,6 +583,8 @@ export function createAccountHarness(
     sockets?: WebSocketFactory;
     /** Where the recovery wrapping public key comes from (§3.9). */
     recoveryWrap?: RecoveryWrapPort;
+    /** host-core's `configSync.account.*` port; absent disables the vault flows. */
+    vaultHost?: VaultHostPort;
   } = {},
 ): AccountHarness {
   const clock = new FakeClock();
@@ -561,6 +613,7 @@ export function createAccountHarness(
     now: clock.now,
     ...(options.sockets === undefined ? {} : { sockets: options.sockets }),
     ...(options.recoveryWrap === undefined ? {} : { recoveryWrap: options.recoveryWrap }),
+    ...(options.vaultHost === undefined ? {} : { vaultHost: options.vaultHost }),
   });
   service.onChange((snapshot) => snapshots.push(snapshot));
   service.onAccessToken((event) => accessTokens.push(event.token));
@@ -570,5 +623,5 @@ export function createAccountHarness(
 /** True when `signature` is a valid Ed25519 signature of `message` by `publicKey`. */
 export function signatureValid(publicKey: Uint8Array, message: Uint8Array, signature: string): boolean {
   const bytes = decodeBase64Url(signature, 64);
-  return bytes !== null && verifyStrict(publicKey, message, bytes);
+  return bytes !== null && verifyStrict(publicKey, message, bytes, nodeCrypto);
 }

@@ -24,7 +24,7 @@ import {
   verifyAcceptMac,
   verifyJoinMac,
 } from "../protocol/pairing-codes.js";
-import { RelayError } from "./errors.js";
+import { invalidRequest, RelayError } from "./errors.js";
 
 /**
  * What the UI shows (detailed design §3.8). `created`/`joined`/`confirming` are
@@ -210,6 +210,9 @@ export class PairingController {
     const session = this.session;
     if (session === null || session.role !== "creator") throw this.expired();
     if (session.state !== "confirming" || session.join === undefined) throw this.expired();
+    if (input.grantVault && session.join.descriptor.wrapPub === null) {
+      throw invalidRequest("vault access requires a wrapping public key");
+    }
     const { genesisHash, headHash } = await this.options.admitDevice({
       descriptor: session.join.descriptor,
       pairingId: session.pairingId,

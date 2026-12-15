@@ -140,6 +140,7 @@ describe("DeviceLink handshake", () => {
     expect(auth).toBeDefined();
     expect(
       verifyContent(
+        nodeCrypto,
         SIGNING_CONTEXTS.link,
         { relayOrigin: TESTS_ORIGIN, deviceId: rig.device.descriptor.deviceId, nonce: challenge },
         rig.device.signPub,
@@ -363,6 +364,63 @@ describe("DeviceLink routes", () => {
   const ROUTE_ID = "AAAAAAAAAAAAAAAAAAAAAA";
   const HS1 = encodeBase64Url(nodeCrypto.randomBytes(96));
 
+  it("does not reopen a route closed synchronously by the handshake consumer", () => {
+    const rig = createRig({
+      onRouteFrame(frame) {
+        if (frame.type === "route.accept") rig.link.closeRoute(frame.routeId, "PEER_UNTRUSTED");
+      },
+    });
+    rig.link.start();
+    const socket = reachReady(rig);
+    rig.link.openRoute({ routeId: ROUTE_ID, to: rig.device.descriptor.deviceId, hs1: HS1 });
+    socket.receive({ type: "route.accept", routeId: ROUTE_ID, hs2: HS1 });
+    expect(rig.link.routes()).toEqual([]);
+    expect(rig.routes.map((event) => event.type)).toEqual(["closed"]);
+    expect(rig.assist.routeOpened).not.toHaveBeenCalled();
+  });
+
+  it("shares 32 slots across both directions, including pending routes", () => {
+    const rig = createRig();
+    rig.link.start();
+    const socket = reachReady(rig);
+    const to = rig.device.descriptor.deviceId;
+    const input = { routeId: ROUTE_ID, to, hs1: HS1 };
+    expect(rig.link.openRoute(input)).toBe(true);
+    expect(rig.link.openRoute(input)).toBe(false);
+    const incoming = (index: number) => ({
+      type: "route.incoming", routeId: encodeBase64Url(new Uint8Array(16).fill(index)), from: to, hs1: HS1,
+    });
+    for (let i = 1; i <= 32; i += 1) socket.receive(incoming(i));
+    expect(rig.link.routes()).toHaveLength(32);
+    expect(rig.routeFrames).toHaveLength(31);
+    expect(socket.framesOf("route.reject")).toEqual([
+      { type: "route.reject", routeId: incoming(32).routeId, code: "ROUTE_LIMIT" },
+    ]);
+    const next = { ...input, routeId: incoming(33).routeId };
+    expect(rig.link.openRoute(next)).toBe(false);
+    rig.link.closeRoute(ROUTE_ID, "PEER_OFFLINE");
+    expect(rig.link.openRoute(next)).toBe(true);
+  });
+
+  it("limits outbound opens to 30 per rolling minute across reconnects", () => {
+    const rig = createRig();
+    rig.link.start();
+    const input = { routeId: ROUTE_ID, to: rig.device.descriptor.deviceId, hs1: HS1 };
+    expect(rig.link.openRoute(input)).toBe(false);
+    const socket = reachReady(rig);
+    for (let i = 0; i < 30; i += 1) {
+      expect(rig.link.openRoute({ ...input, routeId: encodeBase64Url(new Uint8Array(16).fill(i)) })).toBe(true);
+    }
+    socket.drop();
+    rig.clock.advance(1_000);
+    const next = reachReady(rig);
+    rig.clock.advance(58_999);
+    expect(rig.link.openRoute(input)).toBe(false);
+    expect(next.framesOf("route.open")).toEqual([]);
+    rig.clock.advance(1);
+    expect(rig.link.openRoute(input)).toBe(true);
+  });
+
   it("tracks an outbound route until the relay accepts it", () => {
     const rig = createRig();
     rig.link.start();
@@ -439,6 +497,83 @@ describe("DeviceLink routes", () => {
   });
 });
 
+describe("DeviceLink binary data", () => {
+  const id = Uint8Array.from({ length: 16 }, (_, i) => 255 - i);
+  const routeId = encodeBase64Url(id);
+  const sealed = Uint8Array.of(4, 0, 255);
+  const wire = Uint8Array.of(1, 1, ...id, ...sealed);
+  const hs = encodeBase64Url(id);
+
+  it("sends a v1 frame and delivers ws Buffer views and native ArrayBuffers only on an open route", () => {
+    const onData = vi.fn();
+    const rig = createRig({ onData });
+    rig.link.start();
+    const socket = reachReady(rig);
+    const input = { routeId, to: rig.device.descriptor.deviceId, hs1: hs };
+    expect(rig.link.openRoute({ ...input, routeId: "B".repeat(22) })).toBe(false);
+    expect(rig.link.openRoute(input)).toBe(true);
+    expect(rig.link.sendData(routeId, sealed)).toBe(false);
+    socket.receiveRaw(wire);
+    expect(onData).not.toHaveBeenCalled();
+    socket.receive({ type: "route.accept", routeId, hs2: hs });
+    expect(rig.link.sendData(routeId, new Uint8Array())).toBe(false);
+    expect(rig.link.sendData(routeId, new Uint8Array(65_536))).toBe(false);
+    expect(rig.link.sendData(routeId, new Uint8Array(65_535))).toBe(true);
+    expect(rig.link.sendData(routeId, sealed)).toBe(true);
+    expect(socket.sent.at(-1)).toEqual(wire);
+    const view = Buffer.from([0, ...wire, 0]).subarray(1, -1);
+    socket.receiveRaw(view);
+    Reflect.apply(socket.receiveRaw, socket, [wire.buffer]);
+    expect(onData.mock.calls).toEqual([[routeId, sealed], [routeId, sealed]]);
+    rig.link.closeRoute(routeId, "PEER_OFFLINE");
+    socket.receiveRaw(wire);
+    expect(onData).toHaveBeenCalledTimes(2);
+    expect(rig.link.sendData(routeId, sealed)).toBe(false);
+    expect(rig.link.state()).toBe("ready");
+  });
+
+  it.each([
+    ["short", wire.slice(0, 17)], ["empty", wire.slice(0, 18)],
+    ["version", Uint8Array.of(2, ...wire.slice(1))], ["kind", Uint8Array.of(1, 2, ...wire.slice(2))],
+    ["oversized", new Uint8Array(18 + 65_536)],
+  ] as const)("drops a %s frame and cleans up the route", (_, bytes) => {
+    const onData = vi.fn();
+    const rig = createRig({ onData });
+    rig.link.start();
+    const socket = reachReady(rig);
+    socket.receive({ type: "route.incoming", routeId, from: rig.device.descriptor.deviceId, hs1: hs });
+    expect(rig.link.acceptRoute(routeId, hs)).toBe(true);
+    socket.receiveRaw(bytes);
+    expect(onData).not.toHaveBeenCalled();
+    expect(rig.link.state()).toBe("backoff");
+    expect(rig.link.routes()).toEqual([]);
+    expect(rig.assist.routeClosed).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects data before link.ready", () => {
+    const rig = createRig();
+    rig.link.start();
+    rig.sockets.latest.open();
+    rig.sockets.latest.receiveRaw(wire);
+    expect(rig.link.state()).toBe("backoff");
+  });
+
+  it("contains transport and consumer errors without logging payloads", () => {
+    const rig = createRig({ onData: () => { throw new Error("private bytes"); } });
+    rig.link.start();
+    const socket = reachReady(rig);
+    socket.receive({ type: "route.incoming", routeId, from: rig.device.descriptor.deviceId, hs1: hs });
+    expect(rig.link.acceptRoute(routeId, hs)).toBe(true);
+    vi.spyOn(socket, "send").mockImplementationOnce(() => { throw new Error("private bytes"); });
+    expect(rig.link.sendData(routeId, sealed)).toBe(false);
+    socket.receiveRaw(wire);
+    expect(rig.link.routes()).toEqual([]);
+    expect(socket.framesOf("route.close")).toHaveLength(1);
+    expect(rig.logs.join(" ")).not.toContain("private bytes");
+    expect(rig.link.state()).toBe("ready");
+  });
+});
+
 describe("linkUrl", () => {
   it("maps the relay origin to the upgrade endpoint", () => {
     expect(linkUrl("https://relay.example")).toBe("wss://relay.example/v1/link");
@@ -489,7 +624,7 @@ describe("DeviceLink handshake guards", () => {
     const rig = createRig();
     rig.link.start();
     const socket = reachReady(rig);
-    const ROUTE_ID = "BBBBBBBBBBBBBBBBBBBBBB";
+    const ROUTE_ID = encodeBase64Url(new Uint8Array(16).fill(1));
     const hs = encodeBase64Url(nodeCrypto.randomBytes(96));
     socket.receive({ type: "route.incoming", routeId: ROUTE_ID, from: rig.device.descriptor.deviceId, hs1: hs });
     socket.receive({ type: "route.credit", routeId: ROUTE_ID, bytes: 1024 });
@@ -501,7 +636,7 @@ describe("DeviceLink handshake guards", () => {
     const rig = createRig();
     rig.link.start();
     const socket = reachReady(rig);
-    const ROUTE_ID = "CCCCCCCCCCCCCCCCCCCCCC";
+    const ROUTE_ID = encodeBase64Url(new Uint8Array(16).fill(2));
     socket.receive({ type: "pairing.event", pairingId: "AAECAwQFBgc", event: "joined" });
     expect(rig.pairing).toEqual([{ pairingId: "AAECAwQFBgc", event: "joined" }]);
 

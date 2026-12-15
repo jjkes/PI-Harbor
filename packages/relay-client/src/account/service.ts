@@ -1,20 +1,26 @@
 import type { DeviceDescriptor, LedgerHead, LoginDevice, LoginRequest, RecoveryDescriptor } from "@pi-harbor/shared/relay";
 import type { CryptoProvider, WebSocketFactory } from "../protocol/crypto.js";
-import { type TrustState, recoveryAt } from "../protocol/ledger-fold.js";
+import { type TrustState, entryHash, recoveryAt } from "../protocol/ledger-fold.js";
+import { RelayChannels } from "../e2e/channel.js";
+import type { RelayHostAccept, RelayTransportConnection } from "../e2e/transport.js";
 import {
   decodeRecoveryKey,
   deriveRecoverySignSeed,
   encodeRecoveryKey,
   RECOVERY_CODE_CHARACTERS,
   RECOVERY_KEY_BYTES,
+  recoveryRecipient,
   recoverySignPub,
 } from "../protocol/recovery-codes.js";
-import { encodeBase64Url } from "../protocol/encoding.js";
+import { decodeBase64Url, encodeBase64Url } from "../protocol/encoding.js";
+import { verifyWrapObject } from "../vault-keys.js";
 import { RECOVERY_PENDING_MS } from "../protocol/ledger-fold.js";
 import { RelayAccountClient } from "./client.js";
+import { authorizedControllers, matchesLedgerIdentity, mintControlCode, verifyController } from "./control-code.js";
 import { AccountStateError, invalidRequest, isRelayError, RELAY_CLIENT_ERROR_CODES, RelayError } from "./errors.js";
 import {
   createDeviceIdentity,
+  type CreateDeviceIdentityOptions,
   type DeviceIdentity,
   descriptorOf,
   fromStoredIdentity,
@@ -42,6 +48,7 @@ import {
 } from "./store.js";
 import { type AccessTokenEvent, TokenManager } from "./tokens.js";
 import { type FetchLike, RelayTransport } from "./transport.js";
+import { type Withdrawal, Withdrawals, type WithdrawalReason } from "./withdrawals.js";
 import { DeviceLink, type DevicePresence, type LinkTimerPort, systemTimers } from "./link.js";
 import {
   type ConnectionPathPort,
@@ -49,6 +56,17 @@ import {
   type DirectChannel,
   type P2pDialer,
 } from "./path.js";
+import {
+  type RotationResult,
+  type VaultActor,
+  type VaultChainPort,
+  type VaultChainSnapshot,
+  type VaultCreationResult,
+  type VaultHostPort,
+  type VaultRecoveryResult,
+  vaultRelayPort,
+  VaultRotator,
+} from "./vault-rotator.js";
 
 /** The seven states of detailed design §3.13. */
 export const ACCOUNT_STATES = [
@@ -79,6 +97,18 @@ export interface HostCandidate {
 }
 
 /**
+ * One relay-reported device row that has not joined yet (detailed design §2.4).
+ * It is unsigned: Main renders it only to identify and clear it (P-08).
+ */
+export interface PendingDeviceRow {
+  readonly deviceId: string;
+  readonly label: string;
+  readonly platform: string;
+  readonly createdAt: string;
+  readonly lastSeenAt: string | null;
+}
+
+/**
  * What Main may render. `state` is the state machine; the rest is either
  * persisted account data or the folded trust chain. `trust` is Main-only and
  * never reaches the renderer (design §3.13).
@@ -97,6 +127,20 @@ export interface AccountSnapshot {
   readonly secretProtection: "os" | "fallback";
   readonly trust: TrustState | null;
   readonly hosts: readonly HostCandidate[];
+  readonly authorizedControllerIds?: readonly string[];
+  /** Local sharing participation, not permission to control this device. */
+  readonly sharingEnabled?: boolean;
+  readonly relayHostReady?: boolean;
+  /** Display hints only. Older snapshot producers may omit link information. */
+  readonly relayReachable?: boolean | null;
+  readonly devicePresence?: ReadonlyMap<string, Pick<DevicePresence, "online" | "sharing">>;
+  /**
+   * Relay-reported rows that have not joined the chain yet (§2.4). Only filled
+   * while the account is `trusted`: a pending device only ever sees itself.
+   */
+  readonly pendingDevices: readonly PendingDeviceRow[];
+  /** Withdrawals still waiting for their matching `bye.ack` (§3.12, P-18, P-20). */
+  readonly withdrawals: readonly Withdrawal[];
 }
 
 export interface SignInInput {
@@ -133,14 +177,30 @@ export interface PairingService {
 }
 
 /**
+ * What host-core answers for a recovery key's wrapping half (§6.8
+ * `recoveryWrapPub`): the X25519 wrapping public key, plus the vault-API
+ * recipient id it is addressed by (`recovery-` and the key's fingerprint).
+ */
+export interface RecoveryWrapKey {
+  /** `wrapPub` as base64url, for the recovery descriptor. */
+  readonly wrapPub: string;
+  /** The recipient id relay-client addresses the recovery wrap to. */
+  readonly recipient: string;
+}
+
+/**
  * Where the recovery key's wrapping public key comes from (§3.9, §6.7). That
  * derivation runs in host-core and nowhere else, so the service asks for the
  * public half instead of computing it — two implementations of a clamp is how a
  * recovery key ends up unlocking nothing.
  */
 export interface RecoveryWrapPort {
-  /** `wrapPub` as base64url, for the recovery descriptor; throws if it cannot derive. */
-  wrapPubOf(recoveryKey: Uint8Array): Promise<string>;
+  /**
+   * `{ wrapPub, recipient }` for the recovery key; throws if host-core cannot
+   * derive it. A bare `wrapPub` string from an older host build is still
+   * accepted as a fallback and the recipient is derived locally.
+   */
+  wrapPubOf(recoveryKey: Uint8Array): Promise<RecoveryWrapKey | string>;
 }
 
 /**
@@ -207,6 +267,8 @@ export interface AccountServiceOptions {
   signing: SigningPort;
   platform: string;
   hostId?: string | null;
+  /** Explicit local capability, never inferred from the display platform. */
+  identityMode?: CreateDeviceIdentityOptions["identityMode"];
   /** Default label for a fresh device identity. */
   deviceLabel?: string;
   fetch?: FetchLike;
@@ -217,6 +279,10 @@ export interface AccountServiceOptions {
    * presence, no routes, no connection paths.
    */
   sockets?: WebSocketFactory;
+  /** Desktop only, invoked after end-to-end authentication and local consent. */
+  acceptRelay?: RelayHostAccept;
+  /** Resolve only after the verified relay subject's queued turns are durably cancelled. */
+  onWithdrawal?(subject: string): Promise<void>;
   /** Timers for the link and the path selector; defaults to the platform timers. */
   timers?: LinkTimerPort;
   /** Jitter source for the link's backoff. Defaults to `Math.random`. */
@@ -239,6 +305,13 @@ export interface AccountServiceOptions {
    * instead of writing a genesis entry with an unusable recovery key.
    */
   recoveryWrap?: RecoveryWrapPort;
+  /**
+   * host-core's private `configSync.account.*` port (§6.8): vault key
+   * creation, wrapping, the rotation state machine and the backend switch.
+   * Absent disables every vault flow, so a service without host-core behaves
+   * exactly as before.
+   */
+  vaultHost?: VaultHostPort;
 }
 
 export type Unsubscribe = () => void;
@@ -254,16 +327,15 @@ export type Unsubscribe = () => void;
  * sign-out and dispose, and feeds presence and route events back into
  * `onChange`. Pairing mailboxes (§3.8) are owned here too, through `pairing`:
  * the same link delivers their `pairing.event` frames, and the creator's
- * `device.add` is appended with this device's ledger client. Out of scope here,
- * and deliberately absent: recovery keys (§3.9), the end-to-end channel
- * (§3.11), connectors (§3.12) and vault keys (§6). The state `recoveryReview`
- * exists so a later implementation can enter it without changing the shape
- * Main consumes.
+ * `device.add` is appended with this device's ledger client. Each device link
+ * owns an encrypted route manager; account state stays authoritative for grants.
  */
 export class DefaultAccountService {
   private readonly options: AccountServiceOptions;
   private readonly clock: () => number;
   private readonly documents: AccountDocuments;
+  private readonly withdrawals: Withdrawals;
+  private withdrawing = false;
   private readonly transport: RelayTransport;
   private readonly client: RelayAccountClient;
   private readonly tokens: TokenManager;
@@ -285,12 +357,23 @@ export class DefaultAccountService {
   private identity: DeviceIdentity | null = null;
   private ledgerClient: LedgerClient | null = null;
   private link: DeviceLink | null = null;
+  private channels: RelayChannels | null = null;
   /** The ledger pull the link asked for, while it is running. */
   private pullInFlight: Promise<void> | null = null;
   private state: AccountState = "signedOut";
   private disabledReason: DisabledReason | null = null;
   private loaded = false;
   private disposed = false;
+  /** Relay-reported pending rows; replaced, never mutated (§2.4). */
+  private pendingDevices: readonly PendingDeviceRow[] = [];
+  /** The vault flows (§6.10); `null` when no host-core port is wired. */
+  private readonly vault: VaultRotator | null;
+  /** The vault this session already joined or rotated to, so a pull does not redo it. */
+  private vaultCurrent: { readonly vaultId: string; readonly generation: number } | null = null;
+  /** host-core's rotation record was already reconciled in this session (§6.10 crash recovery). */
+  private rotationReconciled = false;
+  /** The last vault step failure, kept for diagnostics instead of being swallowed. */
+  private vaultFailure: string | null = null;
 
   constructor(options: AccountServiceOptions) {
     this.options = options;
@@ -299,6 +382,7 @@ export class DefaultAccountService {
       relayOrigin: options.relayOrigin,
       now: this.clock,
     });
+    this.withdrawals = new Withdrawals(this.documents, options.crypto, this.clock);
     let tokens: TokenManager | null = null;
     this.transport = new RelayTransport({
       relayOrigin: options.relayOrigin,
@@ -343,6 +427,18 @@ export class DefaultAccountService {
     });
     this.pairing = this.createPairingPort(this.pairingController);
     this.recovery = this.createRecoveryPort();
+    const vaultHost = options.vaultHost;
+    this.vault =
+      vaultHost === undefined
+        ? null
+        : new VaultRotator({
+            crypto: options.crypto,
+            host: vaultHost,
+            relay: vaultRelayPort(this.client),
+            chain: this.vaultChainPort(),
+            now: this.clock,
+            actor: () => this.vaultActor(),
+          });
   }
 
   /** Self-check, load, refresh, pull. Safe to call more than once. */
@@ -368,6 +464,8 @@ export class DefaultAccountService {
         throw error;
       }
       await this.refreshChain();
+      if (this.state === "trusted") await this.refreshPendingDevices();
+      if (this.state === "trusted") await this.runVaultFlows();
       this.ensureLink();
     });
   }
@@ -399,9 +497,34 @@ export class DefaultAccountService {
     const document = this.documents.current();
     const trust = this.ledgerClient?.state() ?? null;
     const identity = this.identity;
+    const linkState = this.link?.state();
+    const sharingEnabled = this.sharingEnabled();
+    const relayReachable = linkState === "ready" ? true : linkState === "backoff" ? false : null;
+    // Never expose the mutable relay table or use it to establish trust. It
+    // also includes pending devices and stale sharing flags for offline peers.
+    const devicePresence = new Map<string, Pick<DevicePresence, "online" | "sharing">>();
+    const presence = this.presence();
+    if (relayReachable && this.state === "trusted" && trust !== null) {
+      for (const deviceId of trust.devices.keys()) {
+        if (deviceId === identity?.deviceId) {
+          devicePresence.set(deviceId, { online: true, sharing: sharingEnabled });
+          continue;
+        }
+        const peer = presence.get(deviceId);
+        if (peer?.online && !peer.signedOut) {
+          devicePresence.set(deviceId, { online: true, sharing: peer.sharing });
+        }
+      }
+    }
     return {
+      relayReachable,
+      sharingEnabled,
+      relayHostReady: this.channels?.hostReady() ?? false,
+      devicePresence,
       state: this.state,
       disabledReason: this.disabledReason,
+      pendingDevices: this.state === "trusted" ? this.pendingDevices : [],
+      withdrawals: this.withdrawals.list(),
       accountId: document?.accountId ?? null,
       email: document?.email ?? null,
       deviceId: identity?.deviceId ?? document?.identity?.deviceId ?? null,
@@ -412,6 +535,7 @@ export class DefaultAccountService {
       head: trust === null ? null : { seq: trust.headSeq, headHash: trust.headHash },
       secretProtection: this.options.protector.protection,
       trust,
+      authorizedControllerIds: this.authorizedControllerIds(),
       hosts: hostCandidates(trust, identity?.deviceId ?? null, this.presence()),
     };
   }
@@ -448,14 +572,24 @@ export class DefaultAccountService {
         device,
       };
       const response = await this.client.login(request);
-      await this.documents.update((document) => ({
+      // A new login must not inherit a previous session's link or sharing choice.
+      if (this.state === "trusted" && response.account.accountId !== this.documents.current()?.accountId) {
+        await this.withdraw("signed_out");
+      }
+      this.stopLink();
+      await this.documents.update(({ sharing: _sharing, ...document }) => ({
         ...document,
         accountId: response.account.accountId,
         email: input.email,
       }));
       await this.tokens.adopt(response);
       this.ledgerClient = this.createLedger(identity);
+      this.vaultCurrent = null;
+      this.rotationReconciled = false;
+      this.vaultFailure = null;
       await this.refreshChain();
+      if (this.state === "trusted") await this.refreshPendingDevices();
+      if (this.state === "trusted") await this.runVaultFlows();
       this.ensureLink();
     });
   }
@@ -497,6 +631,9 @@ export class DefaultAccountService {
   async signOut(): Promise<void> {
     await this.queue.run(async () => {
       this.assertUsable();
+      await this.withdraw("signed_out");
+      // Stop admitting routes before waiting for the relay to revoke the session.
+      this.stopLink();
       const hadSession =
         this.tokens.currentAccessToken() !== null || this.tokens.refreshExpiresAt() !== null;
       if (hadSession) {
@@ -508,10 +645,11 @@ export class DefaultAccountService {
           if (!isRelayError(error)) throw error;
         }
       }
-      this.stopLink();
       await this.tokens.clear();
       if (this.state === "disabled") await this.discardTrust();
       this.ledgerClient = null;
+      this.vaultCurrent = null;
+      this.rotationReconciled = false;
       this.setState("signedOut");
     });
   }
@@ -559,7 +697,194 @@ export class DefaultAccountService {
       this.assertUsable();
       if (this.state !== "trusted") throw new AccountStateError("clearPendingDevice", this.state);
       await this.client.deleteDevice(deviceId);
+      if (this.pendingDevices.some((row) => row.deviceId === deviceId)) {
+        this.pendingDevices = this.pendingDevices.filter((row) => row.deviceId !== deviceId);
+        this.emit();
+      }
     });
+  }
+
+  async createControlCode(): Promise<{ code: string; expiresAt: string }> {
+    return this.queue.run(async () => {
+      this.requireControlSession("createControlCode");
+      const device = descriptorOf(this.requireIdentity());
+      const code = mintControlCode(this.options.crypto);
+      const { expiresAt } = await this.client.createControlCode({ code, device });
+      this.requireControlSession("createControlCode");
+      return { code, expiresAt };
+    });
+  }
+
+  async refreshControlAuthorization(): Promise<void> {
+    await this.queue.run(async () => {
+      this.requireControlSession("refreshControlAuthorization");
+      await this.refreshChain();
+    });
+  }
+
+  async authorizeControlCode(code: string): Promise<void> {
+    await this.queue.run(async () => {
+      this.requireControlHost();
+      await this.refreshChain();
+      const { self, hostId } = this.requireControlHost();
+      const { device } = await this.client.redeemControlCode({ code });
+      const { devices } = await this.client.devices();
+      verifyController(device, self.deviceId, devices, this.options.crypto);
+      const { trust } = this.requireControlHost();
+      if (!trust.devices.has(device.deviceId)) {
+        const ledger = this.requireLedger();
+        const add = ledger.buildDeviceAdd(device, {
+          via: "pairing",
+          pairingId: encodeBase64Url(this.options.crypto.randomBytes(8)),
+          vaultAccess: false,
+        });
+        await ledger.append((state) => {
+          // Recheck on every conflict retry, before signing another entry.
+          this.requireControlHost();
+          if (!state || state.everSeen.has(device.deviceId)) throw invalidRequest("device already seen");
+          return add(state);
+        });
+      }
+      const current = this.requireControlHost().trust;
+      if (!matchesLedgerIdentity(device, current)) throw invalidRequest("control device differs from ledger");
+      const grant = {
+        accountId: current.account, genesisHash: current.genesisHash,
+        localDeviceId: self.deviceId, hostId,
+        deviceId: device.deviceId, signPub: device.signPub, noisePub: device.noisePub,
+      };
+      await this.documents.update((document) => {
+        this.requireControlHost();
+        const others = (document.controlGrants ?? []).filter((item) =>
+          item.deviceId !== grant.deviceId || item.localDeviceId !== grant.localDeviceId ||
+          item.accountId !== grant.accountId);
+        return { ...document, controlGrants: [...others, grant] };
+      });
+      this.emit();
+    });
+  }
+
+  /** The Desktop confirmation changes sharing only, never the directed grants. */
+  async setSharing(enabled: boolean): Promise<void> {
+    await this.queue.run(async () => {
+      this.assertUsable();
+      if (this.options.sharing) throw new AccountStateError("setSharing", this.state);
+      if (!enabled && this.sharingEnabled()) await this.withdraw("sharing_disabled");
+      await this.documents.update(({ sharing: _sharing, ...document }) => {
+        const { self, hostId, trust } = this.requireControlHost("setSharing");
+        if (!enabled) return document;
+        return {
+          ...document,
+          sharing: { accountId: trust.account, genesisHash: trust.genesisHash, localDeviceId: self.deviceId, hostId },
+        };
+      });
+      this.publishSharing();
+      this.emit();
+    });
+  }
+
+  private async withdraw(reason: WithdrawalReason): Promise<void> {
+    const device = this.trustedDevice();
+    if (!device) return;
+    const targets: string[] = [];
+    for (const { descriptor } of device.trust.devices.values()) {
+      if (descriptor.deviceId !== device.self.deviceId && descriptor.hostId && descriptor.wrapPub) {
+        targets.push(descriptor.deviceId);
+      }
+    }
+    this.withdrawing = true;
+    try {
+      this.link?.revalidateInboundControl();
+      if (targets.length) {
+        await this.withdrawals.enqueue(targets, reason);
+        await this.channels?.withdrawExisting();
+      }
+      if (reason === "signed_out" && this.link?.state() === "ready") {
+        this.link.send({ type: "presence.set", sharing: false, signedOut: true });
+      }
+    } finally {
+      this.withdrawing = false;
+    }
+  }
+
+  /** Re-read external consent without restarting the device link or changing grants. */
+  refreshSharing(): void {
+    if (this.disposed || !this.options.sharing) return;
+    this.publishSharing();
+    this.emit();
+  }
+
+  private sharingEnabled(): boolean {
+    if (this.withdrawing) return false;
+    if (this.options.identityMode === "controlOnly") {
+      return this.trustedDevice() !== null && (this.options.sharing?.() ?? false);
+    }
+    const host = this.controlHost();
+    if (!host) return false;
+    if (this.options.sharing) return this.options.sharing();
+    const choice = this.documents.current()?.sharing;
+    return choice !== undefined && choice.accountId === host.trust.account &&
+      choice.genesisHash === host.trust.genesisHash && choice.localDeviceId === host.self.deviceId &&
+      choice.hostId === host.hostId;
+  }
+
+  private publishSharing(): void {
+    this.channels?.revalidate();
+    if (this.link?.state() === "ready") {
+      this.link.send({ type: "presence.set", sharing: this.sharingEnabled() });
+    }
+  }
+
+  /** A retained factory must never dial as a different login. */
+  transportFactory(targetDeviceId: string): () => Promise<RelayTransportConnection> {
+    const channels = this.channels;
+    return async () => {
+      if (!channels || this.channels !== channels) {
+        throw new RelayError({ code: "PEER_OFFLINE", message: "device link unavailable" });
+      }
+      return channels.connect(targetDeviceId);
+    };
+  }
+
+  canControlThisHost(deviceId: string): boolean {
+    return this.authorizedControllerIds().includes(deviceId);
+  }
+
+  private authorizedControllerIds(): string[] {
+    const document = this.documents.current();
+    const trust = this.trust();
+    if (this.disposed || this.state !== "trusted" || !document?.controlGrants?.length ||
+        !trust || !this.identity || this.tokens.currentAccessToken() === null) return [];
+    return authorizedControllers(document, descriptorOf(this.identity), trust);
+  }
+
+  private requireControlSession(operation: string): void {
+    this.assertUsable();
+    if ((this.state !== "pendingPairing" && this.state !== "trusted") || this.tokens.currentAccessToken() === null) {
+      throw new AccountStateError(operation, this.state);
+    }
+  }
+
+  private trustedDevice() {
+    if (this.disposed || this.state !== "trusted" || !this.identity || this.tokens.currentAccessToken() === null) {
+      return null;
+    }
+    const self = descriptorOf(this.identity);
+    const trust = this.trust();
+    if (!trust || trust.account !== this.documents.current()?.accountId || !matchesLedgerIdentity(self, trust)) return null;
+    return { self, trust };
+  }
+
+  private controlHost() {
+    const device = this.trustedDevice();
+    if (!device || device.self.hostId === null || device.self.wrapPub === null) return null;
+    return { ...device, hostId: device.self.hostId };
+  }
+
+  private requireControlHost(operation = "authorizeControlCode") {
+    this.assertUsable();
+    const host = this.controlHost();
+    if (!host) throw new AccountStateError(operation, this.state);
+    return host;
   }
 
   /** The folded trust state, or `null` before genesis. */
@@ -735,11 +1060,12 @@ export class DefaultAccountService {
       for (const deviceId of remove) {
         await ledger.append(ledger.buildDeviceRemove(deviceId, "recovery_review"));
       }
-      // §3.9 also unpacks the recovery-wrapped vault key here and marks a
-      // rotation pending. The vault object store (§6.9) is not built yet, so a
-      // chain without `vault.set` has nothing to unpack and the review completes.
+      // §3.9: open the recovery wrap and close the old vault's upload gate
+      // before leaving the review; a chain without `vault.set` skips both.
+      await this.unpackRecoveryVault(key);
       await this.documents.update((document) => ({ ...document, reviewPending: false }));
       this.setState("trusted");
+      await this.runVaultFlows();
     } finally {
       key.fill(0);
     }
@@ -756,20 +1082,13 @@ export class DefaultAccountService {
   private async recoveryReplace(input: RecoveryReplaceInput = {}): Promise<RecoveryReplacement> {
     this.assertUsable();
     if (this.state !== "trusted") throw new AccountStateError("recoveryReplace", this.state);
-    const port = this.options.recoveryWrap;
-    if (port === undefined) {
-      throw new RelayError({
-        code: RELAY_CLIENT_ERROR_CODES.unsupported,
-        message: "this build cannot derive a recovery wrapping key",
-      });
-    }
     const next = this.options.crypto.randomBytes(RECOVERY_KEY_BYTES);
     let nextSeed: Uint8Array | null = null;
     let oldKey: Uint8Array | null = null;
     let oldSeed: Uint8Array | null = null;
     let oldCosigner: RecoveryCosigner | null = null;
     try {
-      const wrapPub = await port.wrapPubOf(next);
+      const { wrapPub } = await this.recoveryWrapKeyFor(next);
       nextSeed = deriveRecoverySignSeed(next, this.options.crypto);
       const descriptor: RecoveryDescriptor = {
         signPub: encodeBase64Url(recoverySignPub(next, this.options.crypto)),
@@ -825,14 +1144,7 @@ export class DefaultAccountService {
     options: { recovery: RecoveryDescriptor; cosign: EntryCosign };
     seed: Uint8Array;
   }> {
-    const port = this.options.recoveryWrap;
-    if (port === undefined) {
-      throw new RelayError({
-        code: RELAY_CLIENT_ERROR_CODES.unsupported,
-        message: "this build cannot derive a recovery wrapping key",
-      });
-    }
-    const wrapPub = await port.wrapPubOf(key);
+    const { wrapPub } = await this.recoveryWrapKeyFor(key);
     const seed = deriveRecoverySignSeed(key, this.options.crypto);
     return {
       options: {
@@ -844,6 +1156,231 @@ export class DefaultAccountService {
       },
       seed,
     };
+  }
+
+  /**
+   * The recovery key's wrapping half from host-core (§3.9, §6.8). The port is
+   * required: without it no genesis or replacement carrying a recovery key can
+   * be written. An older host build answering only `wrapPub` is still
+   * accepted, and the recipient is derived here as a fallback; when host-core
+   * answers `{ wrapPub, recipient }`, its recipient is the one used to
+   * address the recovery wrap.
+   */
+  private async recoveryWrapKeyFor(key: Uint8Array): Promise<RecoveryWrapKey> {
+    const port = this.options.recoveryWrap;
+    if (port === undefined) {
+      throw new RelayError({
+        code: RELAY_CLIENT_ERROR_CODES.unsupported,
+        message: "this build cannot derive a recovery wrapping key",
+      });
+    }
+    const answer = await port.wrapPubOf(key);
+    if (typeof answer === "string") {
+      return { wrapPub: answer, recipient: recoveryRecipientOf(answer, this.options.crypto) };
+    }
+    return { wrapPub: requireWrapPub(answer.wrapPub), recipient: requireRecipient(answer.recipient) };
+  }
+
+  /** The last vault step failure for diagnostics; `null` after a clean step. */
+  vaultError(): string | null {
+    return this.vaultFailure;
+  }
+
+  /**
+   * Turn on the account vault for this device (§10.4, §6.10): the first device
+   * with vault access creates the vault key, wraps it for every vault-access
+   * device and the recovery key in force, publishes `vault.set { generation: 1 }`
+   * and switches host-core with mode `create`. When the chain already points
+   * at a vault, this device joins it instead (mode `join`). Errors propagate to
+   * the caller: this is an explicit user action.
+   */
+  async enableVaultSync(): Promise<void> {
+    await this.queue.run(async () => {
+      this.assertUsable();
+      if (this.state !== "trusted") throw new AccountStateError("enableVaultSync", this.state);
+      const rotator = this.vault;
+      if (rotator === null) {
+        throw new RelayError({
+          code: RELAY_CLIENT_ERROR_CODES.unsupported,
+          message: "this build has no account vault port",
+        });
+      }
+      await this.refreshChain();
+      if (this.state !== "trusted") throw new AccountStateError("enableVaultSync", this.state);
+      const snapshot = this.vaultChainSnapshot();
+      if (snapshot === null) throw invalidRequest("the account has no trust chain");
+      let result: VaultCreationResult;
+      const existing = snapshot.state.vault;
+      if (
+        existing !== undefined &&
+        this.vaultCurrent?.vaultId === existing.vaultId &&
+        this.vaultCurrent.generation === existing.generation
+      ) {
+        return;
+      }
+      if (existing === undefined) {
+        result = await rotator.create();
+      } else {
+        const join = await rotator.join(snapshot);
+        result = { status: "joined", vaultId: existing.vaultId, generation: existing.generation, join };
+      }
+      this.vaultFailure = null;
+      this.vaultCurrent = { vaultId: result.vaultId, generation: result.generation };
+      this.emit();
+    });
+  }
+
+  /**
+   * The vault steps that follow a trust-chain refresh while this device is
+   * trusted: reconcile host-core's rotation record once per session, join the
+   * chain's vault when this device is not on it, and rotate when trigger
+   * entries appeared after the latest `vault.set` (§6.10). A failure is kept in
+   * `vaultError()` and logged instead of escaping into a link pull; the next
+   * refresh retries.
+   */
+  private async runVaultFlows(): Promise<void> {
+    const rotator = this.vault;
+    if (rotator === null || this.disposed || this.state !== "trusted") return;
+    if (this.vaultActor() === null) return;
+    try {
+      await this.reconcileVaultOnce(rotator);
+      await this.joinVaultIfNeeded(rotator);
+      await this.rotateVaultIfNeeded(rotator);
+      this.vaultFailure = null;
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      this.vaultFailure = detail;
+      this.options.log?.(`vault step failed: ${detail}`);
+    }
+  }
+
+  /** §6.10 crash recovery: reconcile host-core's rotation record against the chain after login. */
+  private async reconcileVaultOnce(rotator: VaultRotator): Promise<void> {
+    if (this.rotationReconciled) return;
+    const result: VaultRecoveryResult = await rotator.recover();
+    if (result.status === "committed") {
+      this.vaultCurrent = { vaultId: result.vaultId, generation: result.generation };
+    } else if (result.status === "aborted" && result.join.status === "joined") {
+      this.vaultCurrent = { vaultId: result.join.vaultId, generation: result.join.generation };
+    }
+    this.rotationReconciled = true;
+  }
+
+  /** §6.10 step 6: fetch this device's wrap for the chain's vault, unwrap and switch to it. */
+  private async joinVaultIfNeeded(rotator: VaultRotator): Promise<void> {
+    const snapshot = this.vaultChainSnapshot();
+    const vault = snapshot?.state.vault;
+    if (snapshot === null || vault === undefined) return;
+    if (this.vaultCurrent?.vaultId === vault.vaultId && this.vaultCurrent.generation === vault.generation) {
+      return;
+    }
+    const self = this.requireIdentity().deviceId;
+    if (snapshot.state.devices.get(self)?.vaultAccess !== true) return;
+    const joined = await rotator.join(snapshot);
+    if (joined.status === "joined") {
+      this.vaultCurrent = { vaultId: joined.vaultId, generation: joined.generation };
+    } else if (joined.reason === "no_wrap") {
+      this.options.log?.("the relay holds no wrapped vault key for this device yet");
+    }
+  }
+
+  /** §6.10 step 0–6: rotate when a trigger entry follows the latest `vault.set`. */
+  private async rotateVaultIfNeeded(rotator: VaultRotator): Promise<void> {
+    const snapshot = this.vaultChainSnapshot();
+    if (snapshot === null || snapshot.state.vault === undefined) return;
+    const self = this.requireIdentity().deviceId;
+    if (snapshot.state.devices.get(self)?.vaultAccess !== true) return;
+    if (rotator.needsRotation(snapshot).length === 0) return;
+    const result: RotationResult = await rotator.rotate();
+    if (result.status === "committed") {
+      this.vaultCurrent = { vaultId: result.vaultId, generation: result.generation };
+    } else if (result.status === "aborted") {
+      this.vaultCurrent =
+        result.join.status === "joined"
+          ? { vaultId: result.join.vaultId, generation: result.join.generation }
+          : { vaultId: result.vaultId, generation: result.generation };
+    }
+  }
+
+  private vaultActor(): VaultActor | null {
+    const identity = this.identity;
+    const accountId = this.documents.current()?.accountId ?? null;
+    if (this.disposed || identity === null || accountId === null) return null;
+    if (this.tokens.currentAccessToken() === null) return null;
+    return {
+      relayOrigin: this.options.relayOrigin,
+      accountId,
+      deviceId: identity.deviceId,
+      signSeed: identity.signSeed,
+    };
+  }
+
+  private vaultChainSnapshot(): VaultChainSnapshot | null {
+    const ledger = this.ledgerClient;
+    const state = ledger?.state() ?? null;
+    if (ledger === null || state === null) return null;
+    return { state, headAppendedAt: ledger.headAppendedAt(), records: ledger.ledgerRecords() };
+  }
+
+  private vaultChainPort(): VaultChainPort {
+    return {
+      snapshot: () => this.vaultChainSnapshot(),
+      refresh: async () => {
+        await this.refreshChain();
+        return this.vaultChainSnapshot();
+      },
+      appendVaultSet: async ({ expectedHead, vaultId, generation }) => {
+        const ledger = this.requireLedger();
+        return ledger.appendOnce(ledger.buildVaultSet(vaultId, generation), expectedHead);
+      },
+    };
+  }
+
+  /**
+   * §3.9 `confirmReview`: a device admitted with the recovery key opens the
+   * recovery wrap and closes the old vault's upload gate, so the rotation that
+   * the review's `device.remove` entries trigger can read the old vault. A
+   * chain without `vault.set`, or a build without host-core, skips this.
+   */
+  private async unpackRecoveryVault(recoveryKey: Uint8Array): Promise<void> {
+    const host = this.options.vaultHost;
+    if (host === undefined) return;
+    const ledger = this.requireLedger();
+    const trust = ledger.state();
+    const vault = trust?.vault;
+    if (trust === null || trust === undefined || vault === undefined) return;
+    const at = ledger.headAppendedAt();
+    const active = at === null ? null : recoveryAt(trust, at);
+    if (active === null) return;
+    const wrap = await this.recoveryWrapKeyFor(recoveryKey);
+    if (wrap.wrapPub !== active.wrapPub) {
+      throw invalidRequest("host-core's recovery wrapping key differs from the one this account's chain holds");
+    }
+    const found = await this.client.getVaultWrap(vault.vaultId, wrap.recipient);
+    if (found === null) {
+      throw new RelayError({
+        code: "VAULT_KEY_UNTRUSTED",
+        message: "the relay holds no wrapped vault key for the recovery key",
+      });
+    }
+    const verified = verifyWrapObject(found, trust, { crypto: this.options.crypto, recipient: wrap.recipient });
+    if (!verified.ok) {
+      throw new RelayError({
+        code: "VAULT_KEY_UNTRUSTED",
+        message: `the recovery wrap was refused: ${verified.reason}`,
+        reason: verified.reason,
+      });
+    }
+    await host.unwrapVaultKey({
+      accountId: trust.account,
+      vaultId: vault.vaultId,
+      generation: vault.generation,
+      recipient: wrap.recipient,
+      enc: found.enc,
+      ct: found.ct,
+      recoveryKey: encodeBase64Url(recoveryKey),
+    });
+    await host.markRotationPending({ vaultId: vault.vaultId });
   }
 
   private forgetRecoveryKey(): void {
@@ -938,7 +1475,7 @@ export class DefaultAccountService {
     // Without an access token there is nothing to present in `link.hello`; the
     // next sign-in calls this again.
     if (this.tokens.currentAccessToken() === null) return;
-    const link = new DeviceLink({
+    const link: DeviceLink = new DeviceLink({
       relayOrigin: this.options.relayOrigin,
       deviceId: identity.deviceId,
       signSeed: identity.signSeed,
@@ -947,22 +1484,63 @@ export class DefaultAccountService {
       sockets,
       timers: this.timers,
       assist: this.connectionPathSelector,
-      pullLedger: () => this.pullChainFromLink(),
+      pullLedger: async () => {
+        await channels.refresh();
+        if (this.link === link) this.emit();
+      },
+      onRouteFrame: (frame) => channels.frame(frame),
+      onData: (id, bytes) => channels.data(id, bytes),
+      inboundControlRefusal: (deviceId) => {
+        if (!this.canControlThisHost(deviceId)) return "PEER_UNTRUSTED";
+        return this.sharingEnabled() ? null : "PEER_NOT_SHARING";
+      },
       presence: () => ({
-        sharing: this.options.sharing?.() ?? false,
+        sharing: this.sharingEnabled(),
         // The link is stopped on sign-out, so this is only ever `true` in the
         // window between the tokens clearing and `stopLink` running.
         signedOut: this.tokens.currentAccessToken() === null,
       }),
-      onPresenceChanged: () => this.emit(),
-      onRoute: () => this.emit(),
-      onStateChange: () => this.emit(),
+      onPresenceChanged: () => {
+        channels.revalidate();
+        this.emit();
+      },
+      onRoute: (event) => {
+        if (event.type === "closed") channels.closed(event.route.routeId, event.code);
+        this.emit();
+      },
+      onStateChange: (state) => {
+        if (state !== "ready") {
+          channels.reset();
+          this.pullInFlight = null;
+        }
+        this.emit();
+      },
       onLedgerAcked: () => this.emit(),
       onPairingEvent: (event) => this.onPairingEvent(event),
       onBlocked: () => this.onDeviceBlocked(),
       ...(this.options.log === undefined ? {} : { log: this.options.log }),
       ...(this.options.random === undefined ? {} : { random: this.options.random }),
     });
+    const channels = new RelayChannels({
+      link,
+      timers: this.timers,
+      crypto: this.options.crypto,
+      deviceId: identity.deviceId,
+      secret: identity.noiseSecret,
+      trust: () => this.trustedDevice()?.trust ?? null,
+      sharing: () => this.sharingEnabled(),
+      authorize: (id) => this.canControlThisHost(id),
+      accept: identity.hostId && identity.wrapSecret ? this.options.acceptRelay : undefined,
+      withdrawals: this.withdrawals,
+      onWithdrawal: this.options.onWithdrawal,
+      hashAt: (seq) => {
+        const record = this.documents.current()?.records.find(({ entry }) => entry.seq === seq);
+        return record ? entryHash(record.entry, this.options.crypto) : undefined;
+      },
+      onFork: () => this.setState("disabled", "ledger_fork"),
+      pull: () => this.pullChainFromLink(),
+    });
+    this.channels = channels;
     this.link = link;
     link.start();
   }
@@ -975,8 +1553,13 @@ export class DefaultAccountService {
   private pullChainFromLink(): Promise<void> {
     const inFlight = this.pullInFlight;
     if (inFlight !== null) return inFlight;
-    const started: Promise<void> = this.refreshChain()
-      .then(() => undefined)
+    const link = this.link;
+    const started = this.queue.run(async () => {
+      if (this.disposed || !link || this.link !== link || this.state === "removed" || this.state === "disabled") return;
+      await this.refreshChain();
+      if (this.state === "trusted") await this.refreshPendingDevices();
+      if (this.state === "trusted") await this.runVaultFlows();
+    })
       .finally(() => {
         if (this.pullInFlight === started) this.pullInFlight = null;
       });
@@ -988,6 +1571,8 @@ export class DefaultAccountService {
   private stopLink(): void {
     const link = this.link;
     this.link = null;
+    this.channels = null;
+    this.pullInFlight = null;
     link?.stop();
     this.connectionPathSelector.reset();
   }
@@ -1004,9 +1589,21 @@ export class DefaultAccountService {
     return this.link?.presence() ?? EMPTY_PRESENCE;
   }
 
+  // AccountDocuments caches a read before validating the document. Retain a
+  // failed load so a retry cannot mistake that empty cache for a new install.
+  private initialDocumentLoad?: Promise<AccountDocument | null>;
+
   private async loadDocument(): Promise<AccountDocument | null> {
     if (this.loaded) return this.documents.current();
-    const document = await this.documents.load();
+    this.initialDocumentLoad ??= this.documents.load();
+    const document = await this.initialDocumentLoad;
+    const stored = document?.identity;
+    // A null Host ID is also valid on older full identities. Never rewrite a
+    // signed descriptor or decode a wrapping secret on a controller.
+    if (stored != null && (this.options.identityMode === "controlOnly") !== (stored.wrapSecret === null)) {
+      throw invalidRequest("the stored identity is incompatible with this device mode");
+    }
+    delete this.initialDocumentLoad;
     this.loaded = true;
     return document;
   }
@@ -1024,6 +1621,7 @@ export class DefaultAccountService {
       platform: this.options.platform,
       label: this.options.deviceLabel ?? this.options.platform,
       hostId: this.options.hostId ?? null,
+      identityMode: this.options.identityMode ?? "full",
       now: this.clock,
     });
     await this.documents.update((document) => ({ ...document, identity: toStoredIdentity(created) }));
@@ -1036,10 +1634,46 @@ export class DefaultAccountService {
       client: this.client,
       identity,
       signing: this.options.signing,
+      crypto: this.options.crypto,
       storage: accountLedgerStorage(this.documents),
       accountId: () => this.documents.current()?.accountId ?? null,
       now: this.clock,
     });
+  }
+
+  /**
+   * Read the relay-reported rows that are still `pending` (detailed design
+   * §2.4): a trusted device sees every row, and anything else only itself, so
+   * the list is read only while `trusted` (P-08). A failed read keeps the last
+   * known rows: they are display-only hints, and a transient outage must not
+   * fail a chain refresh or wipe a row the user is about to clear.
+   */
+  private async refreshPendingDevices(): Promise<void> {
+    if (this.disposed || this.state !== "trusted" || this.tokens.currentAccessToken() === null) {
+      this.pendingDevices = [];
+      return;
+    }
+    try {
+      const { devices } = await this.client.devices();
+      if (this.disposed || this.state !== "trusted") return;
+      const pending: PendingDeviceRow[] = [];
+      for (const row of devices) {
+        if (row.relayState !== "pending") continue;
+        pending.push({
+          deviceId: row.deviceId,
+          label: row.label,
+          platform: row.platform,
+          createdAt: row.createdAt,
+          lastSeenAt: row.lastSeenAt,
+        });
+      }
+      if (samePendingDevices(this.pendingDevices, pending)) return;
+      this.pendingDevices = pending;
+      this.emit();
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      this.options.log?.(`pending device list could not be read: ${detail}`);
+    }
   }
 
   /**
@@ -1061,6 +1695,12 @@ export class DefaultAccountService {
     // resurrect the session it was started for.
     if (this.tokens.currentAccessToken() === null) {
       this.ledgerClient = null;
+      return this.state;
+    }
+    const trust = ledger.state();
+    if (trust && (trust.account !== this.documents.current()?.accountId ||
+        (trust.devices.has(identity.deviceId) && !matchesLedgerIdentity(descriptorOf(identity), trust)))) {
+      this.setState("disabled", "ledger_invalid");
       return this.state;
     }
     this.setState(this.decideState(ledger.state()));
@@ -1145,8 +1785,23 @@ export class DefaultAccountService {
   }
 
   private setState(state: AccountState, reason: DisabledReason | null = null): void {
+    const trustChanged = (this.state === "trusted") !== (state === "trusted");
     this.state = state;
     this.disabledReason = reason;
+    if (state !== "trusted") this.pendingDevices = [];
+    if (state !== "trusted" && this.documents.current()?.sharing) {
+      // Block immediately, including synchronous link failures. Document writes
+      // serialize with token updates and any in-flight change of consent.
+      this.publishSharing();
+      void this.documents.update(({ sharing: _sharing, ...document }) => document).catch(() => {
+        this.options.log?.("could not clear the local sharing choice");
+      });
+    } else if (trustChanged && this.options.sharing) {
+      this.publishSharing();
+    } else {
+      // A ledger update can revoke a peer even when our own state stays trusted.
+      this.channels?.revalidate();
+    }
     this.emit();
   }
 
@@ -1160,7 +1815,7 @@ export class DefaultAccountService {
     if (identity === null) return;
     identity.signSeed.fill(0);
     identity.noiseSecret.fill(0);
-    identity.wrapSecret.fill(0);
+    identity.wrapSecret?.fill(0);
     this.identity = null;
   }
 }
@@ -1169,6 +1824,20 @@ export class DefaultAccountService {
  * Presence the service hands to `hosts`. Shared and empty, so a service with no
  * link allocates nothing and reports every Host as offline.
  */
+  /** Same rows in the same order, so an unchanged read never emits a snapshot. */
+function samePendingDevices(
+  left: readonly PendingDeviceRow[],
+  right: readonly PendingDeviceRow[],
+): boolean {
+  return left.length === right.length &&
+    left.every((row, index) => {
+      const other = right[index];
+      return other !== undefined && row.deviceId === other.deviceId && row.label === other.label &&
+        row.platform === other.platform && row.createdAt === other.createdAt &&
+        row.lastSeenAt === other.lastSeenAt;
+    });
+}
+
 const EMPTY_PRESENCE: ReadonlyMap<string, DevicePresence> = new Map();
 
 /**
@@ -1194,4 +1863,30 @@ function hostCandidates(
     });
   }
   return hosts;
+}
+
+/**
+ * Reject a `wrapPub` that is not a 32-byte base64url key: a malformed input
+ * must fail here rather than become wrap or descriptor bytes.
+ */
+function requireWrapPub(wrapPub: string): string {
+  if (decodeBase64Url(wrapPub, 32) === null) {
+    throw invalidRequest("host-core's recovery wrapping key is not a 32-byte base64url value");
+  }
+  return wrapPub;
+}
+
+/** Check the shape of host-core's recovery recipient (`recovery-` + 12 Crockford characters). */
+function requireRecipient(recipient: string): string {
+  if (!/^recovery-[0-9a-hjkmnp-tv-z]{12}$/.test(recipient)) {
+    throw invalidRequest("host-core's recovery recipient is not a recovery recipient id");
+  }
+  return recipient;
+}
+
+/** Legacy fallback: derive the recovery recipient locally from a bare `wrapPub` (§3.9). */
+function recoveryRecipientOf(wrapPub: string, crypto: CryptoProvider): string {
+  const bytes = decodeBase64Url(wrapPub, 32);
+  if (bytes === null) throw invalidRequest("host-core's recovery wrapping key is not a 32-byte base64url value");
+  return recoveryRecipient(bytes, crypto);
 }

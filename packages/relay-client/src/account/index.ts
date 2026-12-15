@@ -41,6 +41,7 @@ export {
   recoveryCosigner,
   signLedgerEntry,
 } from "./ledger.js";
+export type { RelayHostAccept, RelayPeer, RelayTransportConnection } from "../e2e/transport.js";
 export { RelayAccountClient } from "./client.js";
 export {
   createDeviceIdentity,
@@ -140,3 +141,29 @@ export {
   systemTimers,
   type TimerHandle,
 } from "./link.js";
+export {
+  checkVaultSet,
+  type HostRpcCall,
+  ROTATION_TRIGGER_KINDS,
+  type ReconcileOutcome,
+  type ReconcileRotationResult,
+  type RotationResult,
+  type RotationTrigger,
+  type RotationTriggerInput,
+  type RotationTriggerKind,
+  rotationTriggers,
+  type SealedWrap,
+  vaultHostPortFromRpc,
+  type VaultActor,
+  type VaultChainPort,
+  type VaultChainSnapshot,
+  type VaultCreationResult,
+  type VaultHostPort,
+  type VaultJoinResult,
+  type VaultJoinSkipReason,
+  vaultRelayPort,
+  type VaultRecoveryResult,
+  type VaultRelayPort,
+  VaultRotator,
+  type VaultRotatorOptions,
+} from "./vault-rotator.js";

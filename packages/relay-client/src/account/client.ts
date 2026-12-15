@@ -5,6 +5,14 @@ import {
   AckRequestSchema,
   type ChallengeResponse,
   ChallengeResponseSchema,
+  type ControlCodeCreateRequest,
+  ControlCodeCreateRequestSchema,
+  type ControlCodeCreateResponse,
+  ControlCodeCreateResponseSchema,
+  type ControlCodeRedeemRequest,
+  ControlCodeRedeemRequestSchema,
+  type ControlCodeRedeemResponse,
+  ControlCodeRedeemResponseSchema,
   type DeviceListResponse,
   DeviceListResponseSchema,
   type DeviceSelfPatch,
@@ -39,10 +47,15 @@ import {
   type PairingJoinRequest,
   PairingStatusSchema,
   type PairingStatus,
+  RecoveryRecipientSchema,
+  VaultIdSchema,
+  type WrapObject,
+  WrapObjectSchema,
+  WrapRecipientSchema,
 } from "@pi-harbor/shared/relay";
 import type { Static, TSchema } from "typebox";
 import * as Value from "typebox/value";
-import { invalidRequest } from "./errors.js";
+import { invalidRequest, isRelayError } from "./errors.js";
 import type { RelayTransport } from "./transport.js";
 
 /*
@@ -161,6 +174,28 @@ export class RelayAccountClient {
    * the only name either side uses.
    */
 
+  createControlCode(request: ControlCodeCreateRequest): Promise<ControlCodeCreateResponse> {
+    const body = checked(ControlCodeCreateRequestSchema, request, "control code create request");
+    return this.transport.json({
+      method: "POST",
+      path: "/v1/control-codes",
+      body,
+      auth: true,
+      response: ControlCodeCreateResponseSchema,
+    });
+  }
+
+  redeemControlCode(request: ControlCodeRedeemRequest): Promise<ControlCodeRedeemResponse> {
+    const body = checked(ControlCodeRedeemRequestSchema, request, "control code redeem request");
+    return this.transport.json({
+      method: "POST",
+      path: "/v1/control-codes/redeem",
+      body,
+      auth: true,
+      response: ControlCodeRedeemResponseSchema,
+    });
+  }
+
   /** `POST /v1/pairings` — a trusted device opens a mailbox. */
   createPairing(request: PairingCreateRequest): Promise<PairingStatus> {
     const body = checked(PairingCreateRequestSchema, request, "pairing create request");
@@ -219,5 +254,50 @@ export class RelayAccountClient {
       auth: true,
       response: PairingStatusSchema,
     });
+  }
+
+  /*
+   * Vault keys and whole-vault delete (detailed design §2.9; relay-server
+   * `apps/relay-server/src/vault/routes.ts`). The relay stores ciphertext only:
+   * `PUT` checks the wrapper is the caller and enforces the signature, `GET` is
+   * open to every trusted vault-access device, and `DELETE` refuses the vault
+   * the chain currently points at with `VAULT_ROTATION_PENDING`.
+   */
+
+  /** `PUT /v1/vaults/{vaultId}/keys/{recipient}` — upload one signed wrap object. */
+  async putVaultWrap(vaultId: string, recipient: string, wrap: WrapObject): Promise<void> {
+    const id = checked(VaultIdSchema, vaultId, "vaultId");
+    const to = checked(WrapRecipientSchema, recipient, "vault recipient");
+    const body = checked(WrapObjectSchema, wrap, "wrap object");
+    await this.transport.void({
+      method: "PUT",
+      path: `/v1/vaults/${encodeURIComponent(id)}/keys/${encodeURIComponent(to)}`,
+      body,
+      auth: true,
+    });
+  }
+
+  /** `GET /v1/vaults/{vaultId}/keys/{recipient}` — the wrap addressed to `recipient`; `null` on 404. */
+  async getVaultWrap(vaultId: string, recipient: string): Promise<WrapObject | null> {
+    const id = checked(VaultIdSchema, vaultId, "vaultId");
+    const to = checked(WrapRecipientSchema, recipient, "vault recipient");
+    try {
+      return await this.transport.json({
+        method: "GET",
+        path: `/v1/vaults/${encodeURIComponent(id)}/keys/${encodeURIComponent(to)}`,
+        auth: true,
+        response: WrapObjectSchema,
+      });
+    } catch (error) {
+      // 404 means the wrap has not been uploaded for that recipient yet.
+      if (isRelayError(error) && error.code === "RELAY_NOT_FOUND" && error.httpStatus === 404) return null;
+      throw error;
+    }
+  }
+
+  /** `DELETE /v1/vaults/{vaultId}` — drop a superseded vault's objects and wraps (§6.10). */
+  async deleteVault(vaultId: string): Promise<void> {
+    const id = checked(VaultIdSchema, vaultId, "vaultId");
+    await this.transport.void({ method: "DELETE", path: `/v1/vaults/${encodeURIComponent(id)}`, auth: true });
   }
 }

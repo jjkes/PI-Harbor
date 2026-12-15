@@ -20,6 +20,7 @@ import {
   type FoldResult,
   type TrustState,
 } from "../protocol/ledger-fold.js";
+import type { CryptoProvider } from "../protocol/crypto.js";
 import type { RelayAccountClient } from "./client.js";
 import { invalidRequest, isRelayError, RelayError } from "./errors.js";
 import { type DeviceIdentity, descriptorOf } from "./identity.js";
@@ -115,6 +116,8 @@ export interface LedgerClientOptions {
   client: RelayAccountClient;
   identity: DeviceIdentity;
   signing: SigningPort;
+  /** The platform's crypto port for hashing and signature checks (§3.3). */
+  crypto: CryptoProvider;
   storage: LedgerStorage;
   /** The account id, known once login returned it. */
   accountId: () => string | null;
@@ -133,6 +136,7 @@ export class LedgerClient {
   private readonly client: RelayAccountClient;
   private readonly identity: DeviceIdentity;
   private readonly signing: SigningPort;
+  private readonly crypto: CryptoProvider;
   private readonly storage: LedgerStorage;
   private readonly clock: () => number;
   private readonly accountId: () => string | null;
@@ -146,6 +150,7 @@ export class LedgerClient {
     this.client = options.client;
     this.identity = options.identity;
     this.signing = options.signing;
+    this.crypto = options.crypto;
     this.storage = options.storage;
     this.accountId = options.accountId;
     this.clock = options.now;
@@ -167,6 +172,15 @@ export class LedgerClient {
    */
   headAppendedAt(): string | null {
     return this.records.at(-1)?.relayAppendedAt ?? null;
+  }
+
+  /**
+   * The local records in sequence order. The vault rotator scans them for the
+   * rotation triggers after the latest `vault.set` (detailed design §6.10
+   * step 0). The array is live: callers must not mutate it.
+   */
+  ledgerRecords(): readonly LedgerRecord[] {
+    return this.records;
   }
 
   /**
@@ -222,7 +236,7 @@ export class LedgerClient {
     let attempt = 0;
     for (;;) {
       const entry = this.buildEntry(plan, signer);
-      const hash = entryHash(entry);
+      const hash = entryHash(entry, this.crypto);
       this.ownSigned.add(hash);
       await this.persist();
 
@@ -238,6 +252,29 @@ export class LedgerClient {
         throw error;
       }
     }
+  }
+
+  /**
+   * Sign and append one entry against `expectedHead` without the conflict
+   * retry `append` performs (§6.10 step 4): the caller is performing a CAS, so
+   * a moved head is a lost race and throws `LEDGER_CONFLICT` untouched. When
+   * the local head already differs from `expectedHead`, nothing is signed.
+   */
+  async appendOnce(plan: EntryPlan, expectedHead: string): Promise<AppendResult> {
+    if (!this.loaded) await this.load();
+    const state = this.trust;
+    if (state === null || state.headHash !== expectedHead) {
+      throw new RelayError({
+        code: "LEDGER_CONFLICT",
+        message: "the local chain head moved before the entry was signed",
+      });
+    }
+    const entry = this.buildEntry(plan);
+    const hash = entryHash(entry, this.crypto);
+    this.ownSigned.add(hash);
+    await this.persist();
+    const response = await this.client.append(entry, entry.prev);
+    return this.acceptAppended(entry, hash, response.seq, response.entryHash, response.head, response.relayAppendedAt);
   }
 
   /** Sign `{ account, deviceId, seq, headHash }` and post the current ack (§3.7). */
@@ -306,6 +343,11 @@ export class LedgerClient {
   /** `device.update` of this device's own label (only the device may rename itself). */
   buildSelfLabel(label: string): EntryPlan {
     return () => ({ kind: "device.update", body: { deviceId: this.identity.deviceId, label } });
+  }
+
+  /** `vault.set` (§6.10 step 4): the vault and generation the chain points at from now on. */
+  buildVaultSet(vaultId: string, generation: number): EntryPlan {
+    return () => ({ kind: "vault.set", body: { vaultId, generation } });
   }
 
   /** `device.remove`; a device may always remove itself, others need a Host device. */
@@ -386,7 +428,7 @@ export class LedgerClient {
   private collectFresh(records: readonly LedgerRecord[]): LedgerRecord[] {
     const fresh: LedgerRecord[] = [];
     for (const record of records) {
-      if (record.entry.seq === 0 && this.genesisHash !== null && entryHash(record.entry) !== this.genesisHash) {
+      if (record.entry.seq === 0 && this.genesisHash !== null && entryHash(record.entry, this.crypto) !== this.genesisHash) {
         // The account was rebuilt under a different genesis: P-21.
         throw new RelayError({
           code: "LEDGER_INVALID",
@@ -399,7 +441,7 @@ export class LedgerClient {
         fresh.push(record);
         continue;
       }
-      if (entryHash(local.entry) !== entryHash(record.entry)) {
+      if (entryHash(local.entry, this.crypto) !== entryHash(record.entry, this.crypto)) {
         throw new RelayError({
           code: "LEDGER_FORK",
           message: `the relay serves a different entry at seq ${record.entry.seq}`,
@@ -446,6 +488,7 @@ export class LedgerClient {
 
   private foldOptions(): FoldOptions {
     return {
+      crypto: this.crypto,
       ...(this.genesisHash === null ? {} : { pinnedGenesisHash: this.genesisHash }),
       selfDeviceId: this.identity.deviceId,
       ownSigned: this.ownSigned,
@@ -456,7 +499,7 @@ export class LedgerClient {
   private pinGenesis(): void {
     if (this.genesisHash !== null) return;
     const first: LedgerRecord | undefined = this.records[0];
-    if (first !== undefined) this.genesisHash = entryHash(first.entry);
+    if (first !== undefined) this.genesisHash = entryHash(first.entry, this.crypto);
   }
 
   private async persist(): Promise<void> {

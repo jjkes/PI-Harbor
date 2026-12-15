@@ -1,4 +1,4 @@
-import type { LedgerEntry } from "@pi-harbor/shared/relay";
+import type { LedgerEntry, RelayDevice } from "@pi-harbor/shared/relay";
 import { describe, expect, it } from "vitest";
 import {
   createAccountHarness,
@@ -11,6 +11,7 @@ import {
 } from "../../test/account-harness.js";
 import { AccountStateError, isRelayError, type RelayError } from "./errors.js";
 import type { AccountSnapshot } from "./service.js";
+import { nodeCrypto } from "../protocol/node-crypto.js";
 import { entryHash } from "../protocol/index.js";
 
 const SELF_SEED = 91;
@@ -43,7 +44,7 @@ function chainAddingSelf(self: ReturnType<typeof testDevice>, other: ReturnType<
   const add = foreignEntry(other.seed, {
     account: TEST_ACCOUNT,
     seq: 1,
-    prev: entryHash(genesis),
+    prev: entryHash(genesis, nodeCrypto),
     at: "2026-12-01T08:00:00.000Z",
     signer: other.descriptor.deviceId,
     kind: "device.add",
@@ -75,8 +76,8 @@ describe("AccountService sign-in decisions", () => {
     await service.signIn({ email: TEST_EMAIL, password: TEST_PASSWORD });
     const snapshot = service.getSnapshot();
     expect(snapshot.state).toBe("trusted");
-    expect(snapshot.genesisHash).toBe(entryHash(relay.records[0]!.entry));
-    expect(snapshot.head).toEqual({ seq: 1, headHash: entryHash(relay.records[1]!.entry) });
+    expect(snapshot.genesisHash).toBe(entryHash(relay.records[0]!.entry, nodeCrypto));
+    expect(snapshot.head).toEqual({ seq: 1, headHash: entryHash(relay.records[1]!.entry, nodeCrypto) });
     expect(snapshot.deviceId).toBe(device.descriptor.deviceId);
     expect(snapshot.hosts).toHaveLength(1);
     expect(snapshot.hosts[0]?.hostId).toBe("host_test");
@@ -90,7 +91,7 @@ describe("AccountService sign-in decisions", () => {
     const remove = foreignEntry(other.seed, {
       account: TEST_ACCOUNT,
       seq: 2,
-      prev: entryHash(chain[1] as LedgerEntry),
+      prev: entryHash(chain[1] as LedgerEntry, nodeCrypto),
       at: "2026-12-01T08:00:00.000Z",
       signer: other.descriptor.deviceId,
       kind: "device.remove",
@@ -128,7 +129,7 @@ describe("AccountService sign-in decisions", () => {
     const rewritten = foreignEntry(other.seed, {
       account: TEST_ACCOUNT,
       seq: 1,
-      prev: entryHash(chain[0] as LedgerEntry),
+      prev: entryHash(chain[0] as LedgerEntry, nodeCrypto),
       at: "2026-12-01T08:00:00.000Z",
       signer: other.descriptor.deviceId,
       kind: "device.update",
@@ -155,12 +156,12 @@ describe("AccountService genesis", () => {
     expect(genesis.prev).toBeNull();
 
     const persisted = store.peek();
-    expect(persisted?.genesisHash).toBe(entryHash(genesis));
+    expect(persisted?.genesisHash).toBe(entryHash(genesis, nodeCrypto));
     expect(persisted?.records).toHaveLength(1);
 
     const latest = snapshots[snapshots.length - 1] as AccountSnapshot;
     expect(latest.state).toBe("trusted");
-    expect(latest.genesisHash).toBe(entryHash(genesis));
+    expect(latest.genesisHash).toBe(entryHash(genesis, nodeCrypto));
     expect(persisted?.genesisHash).toBe(latest.genesisHash);
   });
 
@@ -271,5 +272,100 @@ describe("AccountService sign-out", () => {
     const { service } = harness();
     await service.dispose();
     await expect(service.start()).rejects.toBeInstanceOf(AccountStateError);
+  });
+});
+
+describe("AccountService pending devices and withdrawals", () => {
+  async function trusted() {
+    const rig = harness();
+    rig.relay.records = chainOf(chainAddingSelf(rig.device, testDevice(101, "Other device")));
+    await rig.service.signIn({ email: TEST_EMAIL, password: TEST_PASSWORD });
+    return rig;
+  }
+
+  function pendingRow(device: ReturnType<typeof testDevice>, lastSeenAt: string | null): RelayDevice {
+    return {
+      ...device.descriptor,
+      relayState: "pending" as unknown as RelayDevice["relayState"],
+      sharing: false,
+      createdAt: "2026-12-01T08:05:00.000Z",
+      lastSeenAt,
+      clientVersion: null,
+    };
+  }
+
+  it("lists relay-reported pending rows and drops a cleared one", async () => {
+    const { service, relay } = await trusted();
+    const pending = testDevice(131, "Pending phone");
+    const unseen = testDevice(132, "Never seen");
+    relay.devices.set(pending.descriptor.deviceId, pendingRow(pending, "2026-12-01T08:10:00.000Z"));
+    relay.devices.set(unseen.descriptor.deviceId, pendingRow(unseen, null));
+
+    await service.signIn({ email: TEST_EMAIL, password: TEST_PASSWORD });
+    const pendingRows = [...service.getSnapshot().pendingDevices].sort((left, right) =>
+      left.deviceId.localeCompare(right.deviceId));
+    expect(pendingRows).toEqual([
+      {
+        deviceId: pending.descriptor.deviceId,
+        label: "Pending phone",
+        platform: "test",
+        createdAt: "2026-12-01T08:05:00.000Z",
+        lastSeenAt: "2026-12-01T08:10:00.000Z",
+      },
+      {
+        deviceId: unseen.descriptor.deviceId,
+        label: "Never seen",
+        platform: "test",
+        createdAt: "2026-12-01T08:05:00.000Z",
+        lastSeenAt: null,
+      },
+    ].sort((left, right) => left.deviceId.localeCompare(right.deviceId)));
+
+    await service.clearPendingDevice(pending.descriptor.deviceId);
+    expect(service.getSnapshot().pendingDevices.map((row) => row.deviceId)).toEqual([
+      unseen.descriptor.deviceId,
+    ]);
+  });
+
+  it("keeps the last pending rows when the relay list cannot be read", async () => {
+    const { service, relay } = await trusted();
+    const pending = testDevice(131, "Pending phone");
+    relay.devices.set(pending.descriptor.deviceId, pendingRow(pending, null));
+    await service.signIn({ email: TEST_EMAIL, password: TEST_PASSWORD });
+    expect(service.getSnapshot().pendingDevices).toHaveLength(1);
+
+    // A row that breaks the response schema makes the read fail; the chain
+    // refresh must still succeed and the last known row must stay.
+    relay.devices.set(pending.descriptor.deviceId, {
+      ...pendingRow(pending, null),
+      label: "x".repeat(65),
+    });
+    await service.signIn({ email: TEST_EMAIL, password: TEST_PASSWORD });
+    expect(service.getSnapshot().state).toBe("trusted");
+    expect(service.getSnapshot().pendingDevices.map((row) => row.deviceId)).toEqual([
+      pending.descriptor.deviceId,
+    ]);
+  });
+
+  it("reports an undelivered withdrawal after sharing is switched off", async () => {
+    const { service, clock } = await trusted();
+    const peer = testDevice(101, "Other device").descriptor.deviceId;
+    await service.setSharing(true);
+    expect(service.getSnapshot().withdrawals).toEqual([]);
+
+    await service.setSharing(false);
+    expect(service.getSnapshot().withdrawals).toMatchObject([
+      {
+        targetDeviceId: peer,
+        reason: "sharing_disabled",
+        createdAt: clock.iso(),
+        attempts: 0,
+      },
+    ]);
+
+    // Signing out keeps the withdrawal for P-20: the target has not acked it.
+    await service.signOut();
+    expect(service.getSnapshot().state).toBe("signedOut");
+    expect(service.getSnapshot().withdrawals.map((item) => item.targetDeviceId)).toEqual([peer]);
   });
 });

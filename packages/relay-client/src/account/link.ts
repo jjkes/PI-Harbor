@@ -1,4 +1,8 @@
 import {
+  LINK_DATA_HEADER_BYTES,
+  LINK_DATA_KIND,
+  LINK_FRAME_VERSION,
+  LINK_NOISE_MAX_BYTES,
   type LinkAuthContent,
   type LinkFrame,
   LinkFrameSchema,
@@ -7,7 +11,7 @@ import {
 } from "@pi-harbor/shared/relay";
 import * as Value from "typebox/value";
 import type { WebSocketFactory, WebSocketLike } from "../protocol/crypto.js";
-import { decodeBase64Url } from "../protocol/encoding.js";
+import { decodeBase64Url, encodeBase64Url } from "../protocol/encoding.js";
 import type { SigningPort } from "./ports.js";
 
 /** The subprotocol this link speaks, re-exported so callers need one import. */
@@ -23,7 +27,7 @@ export { LINK_SUBPROTOCOL };
  *
  * What this module deliberately does not do: the record layer, the route
  * handshake payloads, connectors and withdrawals. It tracks routes and hands
- * `route.*` frames to the end-to-end channel, which does not exist yet.
+ * control frames and sealed data to the end-to-end channel.
  */
 
 /** The relay's upgrade endpoint (detailed design §2.8). */
@@ -44,6 +48,9 @@ export const LINK_BACKOFF_MAX_MS = 60_000;
 export const LINK_BACKOFF_JITTER = 0.2;
 /** A connection that stayed ready this long resets the backoff progression. */
 export const LINK_BACKOFF_RESET_AFTER_MS = 60_000;
+const MAX_ROUTES = 32;
+const MAX_OPENS_PER_MINUTE = 30;
+const ROUTE_ID_BYTES = LINK_DATA_HEADER_BYTES - 2;
 
 /** `null` when no timer is scheduled. Opaque: only the port interprets it. */
 export type TimerHandle = unknown;
@@ -163,8 +170,12 @@ export interface DeviceLinkOptions {
   onPresenceChanged?: (presence: ReadonlyMap<string, DevicePresence>) => void;
   onLedgerAcked?: (ack: { deviceId: string; seq: number }) => void;
   onPairingEvent?: (event: { pairingId: string; event: "joined" | "accepted" | "closed" }) => void;
+  /** Host admission only. A null result still requires the end-to-end handshake. */
+  inboundControlRefusal?: (deviceId: string) => "PEER_UNTRUSTED" | "PEER_NOT_SHARING" | null;
   /** The end-to-end channel consumes route frames here. */
   onRouteFrame?: (frame: LinkRouteFrame) => void;
+  /** One sealed Noise message, excluding the relay header. */
+  onData?: (routeId: string, sealed: Uint8Array) => void;
   onRoute?: (event: LinkRouteEvent) => void;
   /** `DEVICE_BLOCKED`: terminal, stop reconnecting, the account is `removed`. */
   onBlocked?: () => void;
@@ -241,6 +252,8 @@ export class DeviceLink {
   private blocked = false;
   private readonly presenceTable = new Map<string, DevicePresence>();
   private readonly routeTable = new Map<string, LinkRoute>();
+  /** The relay limits opens per device, not per socket. */
+  private recentOpens: number[] = [];
 
   constructor(options: DeviceLinkOptions) {
     this.options = options;
@@ -293,11 +306,37 @@ export class DeviceLink {
       this.log("refusing to send a frame that is not pi-relay.link.v1");
       return false;
     }
+    if (frame.type === "route.open") return this.openRoute(frame);
+    return this.sendJson(socket, frame);
+  }
+
+  private sendJson(socket: WebSocketLike, frame: LinkFrame): boolean {
     try {
       socket.send(JSON.stringify(frame));
       return true;
     } catch (error) {
       this.log(`sending a ${frame.type} frame failed: ${messageOf(error)}`);
+      return false;
+    }
+  }
+
+  /** Send one sealed message; the record layer owns encryption and credit. */
+  sendData(routeId: string, sealed: Uint8Array): boolean {
+    const socket = this.socket;
+    if (socket === null || this.stateValue !== "ready" || this.routeTable.get(routeId)?.state !== "open") return false;
+    if (!(sealed instanceof Uint8Array) || sealed.byteLength === 0 || sealed.byteLength > LINK_NOISE_MAX_BYTES) return false;
+    const id = decodeBase64Url(routeId, ROUTE_ID_BYTES);
+    if (id === null) return false;
+    const frame = new Uint8Array(LINK_DATA_HEADER_BYTES + sealed.byteLength);
+    frame[0] = LINK_FRAME_VERSION;
+    frame[1] = LINK_DATA_KIND;
+    frame.set(id, 2);
+    frame.set(sealed, LINK_DATA_HEADER_BYTES);
+    try {
+      socket.send(frame);
+      return true;
+    } catch {
+      this.log("sending a relay data frame failed");
       return false;
     }
   }
@@ -312,15 +351,17 @@ export class DeviceLink {
     hs1: string;
     purpose?: LinkRoutePurpose;
   }): boolean {
+    const socket = this.socket;
+    if (socket === null || this.stateValue !== "ready" || this.routeTable.size >= MAX_ROUTES) return false;
+    if (this.routeTable.has(input.routeId)) return false;
     const purpose = input.purpose ?? "racp";
-    const sent = this.send({
-      type: "route.open",
-      routeId: input.routeId,
-      to: input.to,
-      hs1: input.hs1,
-      purpose,
-    });
-    if (!sent) return false;
+    const frame = { type: "route.open", routeId: input.routeId, to: input.to, hs1: input.hs1, purpose } as const;
+    if (!Value.Check(LinkFrameSchema, frame) || decodeBase64Url(input.routeId, ROUTE_ID_BYTES) === null) return false;
+    const now = this.timers.now();
+    this.recentOpens = this.recentOpens.filter((at) => now - at < 60_000);
+    if (this.recentOpens.length >= MAX_OPENS_PER_MINUTE || !this.sendJson(socket, frame)) return false;
+    this.recentOpens.push(now);
+    if (this.socket !== socket) return false;
     this.routeTable.set(input.routeId, {
       routeId: input.routeId,
       peerDeviceId: input.to,
@@ -331,10 +372,30 @@ export class DeviceLink {
     return true;
   }
 
+  /** Recheck pending and established control routes after account or ledger changes. */
+  revalidateInboundControl(): void {
+    for (const route of this.routeTable.values()) {
+      const code = this.controlRefusal(route);
+      if (code === null) continue;
+      if (route.state === "opening") this.rejectRoute(route.routeId, code);
+      else this.closeRoute(route.routeId, code);
+    }
+  }
+
+  private controlRefusal(route: LinkRoute): string | null {
+    if (route.direction !== "inbound" || route.purpose !== "racp") return null;
+    return this.options.inboundControlRefusal?.(route.peerDeviceId) ?? null;
+  }
+
   /** Answer a `route.incoming` once the handshake payload is ready. */
   acceptRoute(routeId: string, hs2: string): boolean {
     const route = this.routeTable.get(routeId);
-    if (route === undefined || route.state !== "opening") return false;
+    if (route?.direction !== "inbound" || route.state !== "opening") return false;
+    const code = this.controlRefusal(route);
+    if (code !== null) {
+      this.rejectRoute(routeId, code);
+      return false;
+    }
     if (!this.send({ type: "route.accept", routeId, hs2 })) return false;
     this.openRouteLocally(route);
     return true;
@@ -387,7 +448,7 @@ export class DeviceLink {
       if (socket !== this.socket) return;
       this.onOpen();
     };
-    socket.onmessage = (event: { data: string | Uint8Array }) => {
+    socket.onmessage = (event: { data: string | Uint8Array | ArrayBuffer }) => {
       if (socket !== this.socket) return;
       this.onMessage(event.data);
     };
@@ -420,12 +481,10 @@ export class DeviceLink {
     }
   }
 
-  private onMessage(data: string | Uint8Array): void {
+  private onMessage(data: string | Uint8Array | ArrayBuffer): void {
     this.lastTraffic = this.timers.now();
     if (typeof data !== "string") {
-      // Binary frames are the record layer (§3.11), which this class does not
-      // implement; accepting one would silently drop a route's bytes.
-      this.dropConnection(1002, "unexpected binary frame");
+      this.onDataFrame(data instanceof ArrayBuffer ? new Uint8Array(data) : data);
       return;
     }
     let parsed: unknown;
@@ -440,6 +499,27 @@ export class DeviceLink {
       return;
     }
     this.dispatch(parsed);
+  }
+
+  private onDataFrame(frame: Uint8Array): void {
+    if (
+      this.stateValue !== "ready" || !(frame instanceof Uint8Array) ||
+      frame.byteLength <= LINK_DATA_HEADER_BYTES || frame.byteLength > LINK_DATA_HEADER_BYTES + LINK_NOISE_MAX_BYTES ||
+      frame[0] !== LINK_FRAME_VERSION || frame[1] !== LINK_DATA_KIND
+    ) {
+      this.dropConnection(1002, "invalid relay data frame");
+      return;
+    }
+    const routeId = encodeBase64Url(frame.subarray(2, LINK_DATA_HEADER_BYTES));
+    const route = this.routeTable.get(routeId);
+    if (route?.state !== "open") return;
+    try {
+      // A ws Buffer may share its backing store with unrelated messages.
+      this.options.onData?.(routeId, new Uint8Array(frame.subarray(LINK_DATA_HEADER_BYTES)));
+    } catch {
+      this.log("the relay data consumer failed");
+      if (this.routeTable.get(routeId) === route) this.closeRoute(routeId, "RELAY_BAD_REQUEST");
+    }
   }
 
   private dispatch(frame: LinkFrame): void {
@@ -583,9 +663,17 @@ export class DeviceLink {
   }
 
   private onRouteIncoming(frame: Extract<LinkFrame, { type: "route.incoming" }>): void {
+    if (decodeBase64Url(frame.routeId, ROUTE_ID_BYTES) === null) {
+      this.dropConnection(1002, "invalid incoming routeId");
+      return;
+    }
     if (this.routeTable.has(frame.routeId)) {
       // Same routeId twice is a replay (§3.11 step 1).
       this.dropConnection(1002, "route.incoming repeated a routeId");
+      return;
+    }
+    if (this.routeTable.size >= MAX_ROUTES) {
+      this.send({ type: "route.reject", routeId: frame.routeId, code: "ROUTE_LIMIT" });
       return;
     }
     const route: LinkRoute = {
@@ -595,6 +683,11 @@ export class DeviceLink {
       purpose: frame.purpose ?? "racp",
       state: "opening",
     };
+    const code = this.controlRefusal(route);
+    if (code !== null) {
+      this.send({ type: "route.reject", routeId: route.routeId, code });
+      return;
+    }
     this.routeTable.set(frame.routeId, route);
     this.forwardRouteFrame(frame);
   }
@@ -605,6 +698,8 @@ export class DeviceLink {
     frame: Extract<LinkFrame, { type: "route.accept" }>,
   ): void {
     const route = this.routeTable.get(routeId);
+    // Only the local handshake responder can accept an inbound route.
+    if (route?.direction === "inbound") return;
     // The channel sees the frame even when the link already dropped the route:
     // a close it never saw would leave its transcript half-open.
     this.forwardRouteFrame(frame);
@@ -630,16 +725,21 @@ export class DeviceLink {
   }
 
   private openRouteLocally(route: LinkRoute): void {
+    // A synchronous handshake callback may already have closed or replaced it.
+    if (this.routeTable.get(route.routeId) !== route) return;
     const opened: LinkRoute = { ...route, state: "open" };
     this.routeTable.set(opened.routeId, opened);
     this.options.onRoute?.({ type: "opened", route: opened });
-    this.options.assist?.routeOpened(opened);
+    if (opened.purpose === "racp" && this.routeTable.get(opened.routeId) === opened) {
+      this.options.assist?.routeOpened(opened);
+    }
   }
 
   private closeRouteLocally(route: LinkRoute, code: string): void {
+    if (this.routeTable.get(route.routeId) !== route) return;
     this.routeTable.delete(route.routeId);
     this.options.onRoute?.({ type: "closed", route, code });
-    this.options.assist?.routeClosed(route);
+    if (route.purpose === "racp") this.options.assist?.routeClosed(route);
   }
 
   private forwardRouteFrame(frame: LinkRouteFrame): void {
@@ -700,8 +800,8 @@ export class DeviceLink {
   }
 
   /** 1 s doubling to 60 s, ±20 % jitter (detailed design §3.10). */
-  nextBackoffDelay(): number {
-    const exponential = Math.min(LINK_BACKOFF_INITIAL_MS * 2 ** this.attempt, LINK_BACKOFF_MAX_MS);
+  nextBackoffDelay(attempt = this.attempt): number {
+    const exponential = Math.min(LINK_BACKOFF_INITIAL_MS * 2 ** attempt, LINK_BACKOFF_MAX_MS);
     const jitter = 1 + (this.random() * 2 - 1) * LINK_BACKOFF_JITTER;
     return Math.max(0, Math.round(exponential * jitter));
   }
@@ -756,9 +856,7 @@ export class DeviceLink {
 
   private resetRoutes(code: string): void {
     for (const route of [...this.routeTable.values()]) {
-      this.routeTable.delete(route.routeId);
-      this.options.onRoute?.({ type: "closed", route, code });
-      this.options.assist?.routeClosed(route);
+      this.closeRouteLocally(route, code);
     }
   }
 

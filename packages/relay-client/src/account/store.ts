@@ -32,27 +32,71 @@ export const ProtectedBlobSchema = Type.Object(
 export type ProtectedBlob = Static<typeof ProtectedBlobSchema>;
 
 /** Raw device keys, base64url. The private halves never leave Main (design §7.2). */
-export const StoredIdentitySchema = Type.Object(
-  {
-    deviceId: DeviceIdSchema,
-    signSeed: Bytes32Schema,
-    signPub: Bytes32Schema,
-    noiseSecret: Bytes32Schema,
-    noisePub: Bytes32Schema,
-    wrapSecret: Bytes32Schema,
-    wrapPub: Bytes32Schema,
-    hostId: Type.Union([HostIdSchema, Type.Null()]),
-    platform: Type.String({ maxLength: 32 }),
-    label: Type.String({ maxLength: 64 }),
-    createdAt: TimestampSchema,
-  },
-  { additionalProperties: false },
-);
+const identityFields = {
+  deviceId: DeviceIdSchema,
+  signSeed: Bytes32Schema,
+  signPub: Bytes32Schema,
+  noiseSecret: Bytes32Schema,
+  noisePub: Bytes32Schema,
+  platform: Type.String({ maxLength: 32 }),
+  label: Type.String({ maxLength: 64 }),
+  createdAt: TimestampSchema,
+};
+
+// Keep the original v1 record intact. A controller has neither half of a
+// wrapping key; never accept partial key pairs as a valid stored identity.
+export const StoredIdentitySchema = Type.Union([
+  Type.Object(
+    {
+      ...identityFields,
+      wrapSecret: Bytes32Schema,
+      wrapPub: Bytes32Schema,
+      hostId: Type.Union([HostIdSchema, Type.Null()]),
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    { ...identityFields, wrapSecret: Type.Null(), wrapPub: Type.Null(), hostId: Type.Null() },
+    { additionalProperties: false },
+  ),
+]);
 export type StoredIdentity = Static<typeof StoredIdentitySchema>;
 
 export const ACCOUNT_DOCUMENT_VERSION = 1;
 /** Detailed design §2.6: the relay refuses an account with more than 1000 entries. */
 export const MAX_LOCAL_RECORDS = 1000;
+
+export const MAX_WITHDRAWAL_RECEIPTS = 64;
+export const WithdrawalReceiptSchema = Type.Object(
+  {
+    deviceId: DeviceIdSchema,
+    withdrawalId: Type.String({ pattern: "^[A-Za-z0-9_-]{1,128}$" }),
+  },
+  { additionalProperties: false },
+);
+
+const WithdrawalSchema = Type.Object(
+  {
+    withdrawalId: Type.String({ pattern: "^[A-Za-z0-9_-]{21}[AQgw]$" }),
+    targetDeviceId: DeviceIdSchema,
+    reason: Type.Union([Type.Literal("signed_out"), Type.Literal("sharing_disabled")]),
+    createdAt: TimestampSchema,
+    attempts: Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
+  },
+  { additionalProperties: false },
+);
+
+const WithdrawalStateSchema = Type.Object(
+  {
+    accountId: AccountIdSchema,
+    genesisHash: Bytes32Schema,
+    localDeviceId: DeviceIdSchema,
+    pending: Type.Array(WithdrawalSchema, { maxItems: MAX_LOCAL_RECORDS }),
+    received: Type.Array(WithdrawalReceiptSchema, { maxItems: MAX_WITHDRAWAL_RECEIPTS }),
+  },
+  { additionalProperties: false },
+);
+export type WithdrawalState = Static<typeof WithdrawalStateSchema>;
 
 export const AccountDocumentSchema = Type.Object(
   {
@@ -81,6 +125,25 @@ export const AccountDocumentSchema = Type.Object(
      * sharing from a device the user has not looked at yet.
      */
     reviewPending: Type.Optional(Type.Boolean()),
+    /** Absent means off. A control grant never changes this Host's sharing choice. */
+    sharing: Type.Optional(Type.Object({
+      accountId: AccountIdSchema,
+      genesisHash: Bytes32Schema,
+      localDeviceId: DeviceIdSchema,
+      hostId: HostIdSchema,
+    }, { additionalProperties: false })),
+    /** Local consent is scoped to this chain and Host, not to account membership. */
+    controlGrants: Type.Optional(Type.Array(Type.Object({
+      accountId: AccountIdSchema,
+      genesisHash: Bytes32Schema,
+      localDeviceId: DeviceIdSchema,
+      hostId: HostIdSchema,
+      deviceId: DeviceIdSchema,
+      signPub: Bytes32Schema,
+      noisePub: Bytes32Schema,
+    }, { additionalProperties: false }), { maxItems: MAX_LOCAL_RECORDS })),
+    /** Preserve pending withdrawals and receipt history across sign-out and account switches. */
+    withdrawals: Type.Optional(Type.Array(WithdrawalStateSchema, { maxItems: MAX_LOCAL_RECORDS })),
     updatedAt: TimestampSchema,
   },
   { additionalProperties: false },
@@ -235,7 +298,6 @@ export interface SecretProtector {
 
 const GCM_NONCE_BYTES = 12;
 const UTF8 = new TextEncoder();
-const UTF8_DECODER = new TextDecoder();
 
 /**
  * AES-256-GCM protector over the injected `CryptoProvider`. It is used when no
@@ -296,7 +358,9 @@ export async function openTokens(protector: SecretProtector, blob: ProtectedBlob
   if (nonce === null || body === null) return null;
   const opened = await protector.unprotect(TOKEN_BLOB_NAME, concat(nonce, body));
   if (opened === null) return null;
-  const parsed: unknown = JSON.parse(UTF8_DECODER.decode(opened));
+  // Built on demand: Hermes has no `TextDecoder` and this module is also imported
+  // on the phone, where the token cache never runs.
+  const parsed: unknown = JSON.parse(new TextDecoder().decode(opened));
   return Value.Check(StoredTokensSchema, parsed) ? parsed : null;
 }
 

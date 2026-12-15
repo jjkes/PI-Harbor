@@ -47,6 +47,7 @@ async function ledgerRig(seedByte = 51): Promise<LedgerRig> {
     client,
     identity: identityFromDevice(device),
     signing: createNodeSigningPort(),
+    crypto: nodeCrypto,
     storage: {
       read: () => {
         const document = documents.current() ?? emptyAccountDocument(TEST_ORIGIN, clock.iso());
@@ -87,7 +88,7 @@ describe("LedgerClient", () => {
     expect(result.seq).toBe(0);
     expect(result.entry.prev).toBeNull();
     expect(result.entry.signer).toBe(device.descriptor.deviceId);
-    expect(entryHash(result.entry)).toBe(result.entryHash);
+    expect(entryHash(result.entry, nodeCrypto)).toBe(result.entryHash);
     expect(signatureValid(device.signPub, signingBytes(SIGNING_CONTEXTS.ledger, unsignedEntry(result.entry)), result.entry.sig)).toBe(true);
 
     expect(ledger.genesisHashPinned()).toBe(result.entryHash);
@@ -156,7 +157,7 @@ describe("LedgerClient", () => {
     const replacement = foreignEntry(device.seed, {
       account: TEST_ACCOUNT,
       seq: 1,
-      prev: entryHash(relay.records[0]!.entry),
+      prev: entryHash(relay.records[0]!.entry, nodeCrypto),
       at: "2026-12-01T08:00:00.000Z",
       signer: device.descriptor.deviceId,
       kind: "device.update",

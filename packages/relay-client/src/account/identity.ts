@@ -20,30 +20,35 @@ const KEY_BYTES = 32;
 /**
  * The device identity of this install (detailed design §3.5): an Ed25519 key
  * that signs ledger entries and login proofs, an X25519 key for the end-to-end
- * handshake, and an X25519 key that receives the wrapped vault key.
+ * handshake, and, on vault-capable devices, a separate X25519 wrapping key.
  *
  * The identity exists before login, because the login proof has to be signed
  * and `deviceId` is derived from `signPub`.
  */
-export interface DeviceIdentity {
+export type DeviceIdentity = DeviceCapabilities & {
   readonly deviceId: string;
   readonly signSeed: Uint8Array;
   readonly signPub: Uint8Array;
   readonly noiseSecret: Uint8Array;
   readonly noisePub: Uint8Array;
-  readonly wrapSecret: Uint8Array;
-  readonly wrapPub: Uint8Array;
-  readonly hostId: string | null;
   readonly platform: string;
   readonly label: string;
   readonly createdAt: string;
 }
+
+type DeviceCapabilities =
+  | { readonly wrapSecret: Uint8Array; readonly wrapPub: Uint8Array; readonly hostId: string | null }
+  | { readonly wrapSecret: null; readonly wrapPub: null; readonly hostId: null };
+
+const CONTROL_ONLY = { wrapSecret: null, wrapPub: null, hostId: null } as const;
 
 export interface CreateDeviceIdentityOptions {
   crypto: CryptoProvider;
   platform: string;
   label: string;
   hostId?: string | null;
+  /** Defaults to the existing desktop identity, even when hostId is absent. */
+  identityMode?: "full" | "controlOnly";
   now: () => number;
 }
 
@@ -70,17 +75,16 @@ export function createDeviceIdentity(options: CreateDeviceIdentityOptions): Devi
   const signPub = crypto.ed25519PublicKey(signSeed);
   const noiseSecret = crypto.randomBytes(KEY_BYTES);
   const noisePub = crypto.x25519PublicKey(noiseSecret);
-  const wrapSecret = crypto.randomBytes(KEY_BYTES);
-  const wrapPub = crypto.x25519PublicKey(wrapSecret);
+  const wrapSecret = options.identityMode === "controlOnly" ? null : crypto.randomBytes(KEY_BYTES);
   return {
     deviceId: deviceIdFromSignPub(signPub, crypto),
     signSeed,
     signPub,
     noiseSecret,
     noisePub,
-    wrapSecret,
-    wrapPub,
-    hostId: options.hostId ?? null,
+    ...(wrapSecret === null
+      ? CONTROL_ONLY
+      : { wrapSecret, wrapPub: crypto.x25519PublicKey(wrapSecret), hostId: options.hostId ?? null }),
     platform: normalizePlatform(options.platform),
     label: normalizeDeviceLabel(options.label),
     createdAt: new Date(options.now()).toISOString(),
@@ -95,7 +99,7 @@ export function descriptorOf(identity: DeviceIdentity): DeviceDescriptor {
     platform: identity.platform,
     signPub: encodeBase64Url(identity.signPub),
     noisePub: encodeBase64Url(identity.noisePub),
-    wrapPub: encodeBase64Url(identity.wrapPub),
+    wrapPub: identity.wrapPub === null ? null : encodeBase64Url(identity.wrapPub),
     hostId: identity.hostId,
     createdAt: identity.createdAt,
   };
@@ -147,9 +151,13 @@ export function toStoredIdentity(identity: DeviceIdentity): StoredIdentity {
     signPub: encodeBase64Url(identity.signPub),
     noiseSecret: encodeBase64Url(identity.noiseSecret),
     noisePub: encodeBase64Url(identity.noisePub),
-    wrapSecret: encodeBase64Url(identity.wrapSecret),
-    wrapPub: encodeBase64Url(identity.wrapPub),
-    hostId: identity.hostId,
+    ...(identity.wrapSecret === null
+      ? CONTROL_ONLY
+      : {
+          wrapSecret: encodeBase64Url(identity.wrapSecret),
+          wrapPub: encodeBase64Url(identity.wrapPub),
+          hostId: identity.hostId,
+        }),
     platform: identity.platform,
     label: identity.label,
     createdAt: identity.createdAt,
@@ -162,17 +170,22 @@ export function fromStoredIdentity(stored: StoredIdentity): DeviceIdentity {
   const signPub = requireKey(stored.signPub, "signPub");
   const noiseSecret = requireKey(stored.noiseSecret, "noiseSecret");
   const noisePub = requireKey(stored.noisePub, "noisePub");
-  const wrapSecret = requireKey(stored.wrapSecret, "wrapSecret");
-  const wrapPub = requireKey(stored.wrapPub, "wrapPub");
+  if ((stored.wrapSecret === null) !== (stored.wrapPub === null)) {
+    throw new RelayError({ code: "RELAY_INTERNAL", message: "incomplete stored wrapping key pair" });
+  }
   return {
     deviceId: stored.deviceId,
     signSeed,
     signPub,
     noiseSecret,
     noisePub,
-    wrapSecret,
-    wrapPub,
-    hostId: stored.hostId,
+    ...(stored.wrapSecret === null
+      ? CONTROL_ONLY
+      : {
+          wrapSecret: requireKey(stored.wrapSecret, "wrapSecret"),
+          wrapPub: requireKey(stored.wrapPub, "wrapPub"),
+          hostId: stored.hostId,
+        }),
     platform: stored.platform,
     label: stored.label,
     createdAt: stored.createdAt,

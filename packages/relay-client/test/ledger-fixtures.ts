@@ -1,4 +1,3 @@
-import { createPrivateKey, type KeyObject } from "node:crypto";
 import {
   type DeviceDescriptor,
   type LedgerEntry,
@@ -11,18 +10,14 @@ import {
 } from "@pi-harbor/shared/relay";
 import * as Value from "typebox/value";
 import { nodeCrypto } from "../src/protocol/node-crypto.js";
-import {
-  deviceIdFromSignPub,
-  encodeBase64Url,
-  rawPublicKey,
-  signContent,
-} from "../src/protocol/index.js";
+import { deviceIdFromSignPub, encodeBase64Url, signContent } from "../src/protocol/index.js";
 
 export const ACCOUNT = "AAECAwQFBgcICQoLDA0ODw";
 export const BASE_TIME = "2026-12-01T08:00:00.000Z";
 
 export interface TestIdentity {
-  readonly key: KeyObject;
+  /** The Ed25519 seed: the protocol core signs from this, not from a `KeyObject`. */
+  readonly seed: Uint8Array;
   readonly signPub: Uint8Array;
   readonly signPubText: string;
   readonly deviceId: string;
@@ -30,7 +25,7 @@ export interface TestIdentity {
 }
 
 export interface TestRecovery {
-  readonly key: KeyObject;
+  readonly seed: Uint8Array;
   readonly descriptor: RecoveryDescriptor;
 }
 
@@ -39,16 +34,12 @@ function bytes(seed: number): Uint8Array {
 }
 
 export function identity(seed: number, label = `Device ${seed}`): TestIdentity {
-  const key = createPrivateKey({
-    key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), bytes(seed)]),
-    format: "der",
-    type: "pkcs8",
-  });
-  const signPub = rawPublicKey(key);
+  const secret = bytes(seed);
+  const signPub = nodeCrypto.ed25519PublicKey(secret);
   const signPubText = encodeBase64Url(signPub);
   const deviceId = deviceIdFromSignPub(signPub, nodeCrypto);
   return {
-    key,
+    seed: secret,
     signPub,
     signPubText,
     deviceId,
@@ -69,7 +60,7 @@ export function recovery(seed: number): TestRecovery {
   const device = identity(seed, "Recovery");
   const wrapPub = device.descriptor.wrapPub;
   if (wrapPub === null) throw new Error("recovery fixture needs a wrap key");
-  return { key: device.key, descriptor: { signPub: device.signPubText, wrapPub } };
+  return { seed: device.seed, descriptor: { signPub: device.signPubText, wrapPub } };
 }
 
 export function timePlus(milliseconds: number, from = BASE_TIME): string {
@@ -98,9 +89,13 @@ export function genesis(device: TestIdentity, recoveryKey?: TestRecovery): Ledge
     signer: device.deviceId,
   });
   const cosig = recoveryKey
-    ? { recoveryNew: signContent(recoveryKey.key, SIGNING_CONTEXTS.ledgerCosign, unsigned) }
+    ? { recoveryNew: signContent(nodeCrypto, recoveryKey.seed, SIGNING_CONTEXTS.ledgerCosign, unsigned) }
     : undefined;
-  return checkSigned({ ...unsigned, sig: signContent(device.key, SIGNING_CONTEXTS.ledger, unsigned), ...(cosig ? { cosig } : {}) });
+  return checkSigned({
+    ...unsigned,
+    sig: signContent(nodeCrypto, device.seed, SIGNING_CONTEXTS.ledger, unsigned),
+    ...(cosig ? { cosig } : {}),
+  });
 }
 
 export type EntrySigner = { readonly kind: "device"; readonly identity: TestIdentity } | { readonly kind: "recovery"; readonly recovery: TestRecovery };
@@ -127,12 +122,16 @@ export function nextEntry(
     signer: signer.kind === "recovery" ? "recovery" : signer.identity.deviceId,
   });
   const cosig: { recoveryNew?: string; recoveryOld?: string } = {};
-  if (options.cosignNew) cosig.recoveryNew = signContent(options.cosignNew.key, SIGNING_CONTEXTS.ledgerCosign, unsigned);
-  if (options.cosignOld) cosig.recoveryOld = signContent(options.cosignOld.key, SIGNING_CONTEXTS.ledgerCosign, unsigned);
-  const key = signer.kind === "device" ? signer.identity.key : signer.recovery.key;
+  if (options.cosignNew) {
+    cosig.recoveryNew = signContent(nodeCrypto, options.cosignNew.seed, SIGNING_CONTEXTS.ledgerCosign, unsigned);
+  }
+  if (options.cosignOld) {
+    cosig.recoveryOld = signContent(nodeCrypto, options.cosignOld.seed, SIGNING_CONTEXTS.ledgerCosign, unsigned);
+  }
+  const seed = signer.kind === "device" ? signer.identity.seed : signer.recovery.seed;
   return checkSigned({
     ...unsigned,
-    sig: signContent(key, SIGNING_CONTEXTS.ledger, unsigned),
+    sig: signContent(nodeCrypto, seed, SIGNING_CONTEXTS.ledger, unsigned),
     ...(Object.keys(cosig).length > 0 ? { cosig } : {}),
   });
 }

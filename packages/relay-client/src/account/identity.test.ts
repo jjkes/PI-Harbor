@@ -66,19 +66,20 @@ describe("login proof", () => {
     expect(proof.challenge).toBe(challenge);
 
     const content = { relayOrigin: TEST_ORIGIN, deviceId: identity.deviceId, challenge };
-    expect(verifyContent(SIGNING_CONTEXTS.login, content, device.signPub, proof.sig)).toBe(true);
+    expect(verifyContent(nodeCrypto, SIGNING_CONTEXTS.login, content, device.signPub, proof.sig)).toBe(true);
     expect(signatureValid(device.signPub, signingBytes(SIGNING_CONTEXTS.login, content), proof.sig)).toBe(true);
 
     // The proof is bound to the origin, the device and the purpose.
     expect(
       verifyContent(
+        nodeCrypto,
         SIGNING_CONTEXTS.login,
         { ...content, relayOrigin: "https://other.test" },
         device.signPub,
         proof.sig,
       ),
     ).toBe(false);
-    expect(verifyContent(SIGNING_CONTEXTS.link, content, device.signPub, proof.sig)).toBe(false);
+    expect(verifyContent(nodeCrypto, SIGNING_CONTEXTS.link, content, device.signPub, proof.sig)).toBe(false);
   });
 
   it("refuses to sign a challenge that is not 32 bytes", () => {

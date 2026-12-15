@@ -16,18 +16,30 @@ import {
 import type { SigningPort } from "./account/ports.js";
 import type { WebSocketFactory, WebSocketLike } from "./protocol/crypto.js";
 import * as Value from "typebox/value";
-import { ed25519PrivateKeyFromRaw } from "./protocol/keys.js";
 import { nodeCrypto } from "./protocol/node-crypto.js";
 import { signContent } from "./protocol/signing.js";
 
 export { nodeCrypto } from "./protocol/node-crypto.js";
 export { constantTimeEqual } from "./protocol/node-crypto.js";
+/*
+ * The `KeyObject` adapters are Node-only, so `./protocol` no longer exports
+ * them: the mobile app has no `KeyObject` and must not be able to reach the
+ * `node:crypto` key import (detailed design §3.3, T-MC-10).
+ */
+export {
+  ed25519PrivateKeyFromRaw,
+  ed25519PublicKeyFromRaw,
+  rawPrivateKey,
+  rawPublicKey,
+  x25519PrivateKeyFromRaw,
+  x25519PublicKeyFromRaw,
+} from "./protocol/node-keys.js";
 
 /** Appendix D signing with Node's Ed25519 (detailed design §3.2). Stateless: the seed is per call. */
 export function createNodeSigningPort(): SigningPort {
   return {
     sign(seed, context, content) {
-      return signContent(ed25519PrivateKeyFromRaw(seed), context, content);
+      return signContent(nodeCrypto, seed, context, content);
     },
   };
 }

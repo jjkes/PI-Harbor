@@ -1,17 +1,101 @@
 # @pi-harbor/relay-client
 
 The client side of the account relay: device identity, ledger, pairing,
-recovery, the device link, and the end-to-end channel (detailed design §3).
+recovery and the device link (detailed design §3).
 
 Design: [summary design](../../docs/superpowers/specs/2026-12-01-account-relay-remote-sharing-design.zh-CN.md)
 and [detailed design §3](../../docs/superpowers/specs/2026-12-01-account-relay-remote-sharing-detailed-design.zh-CN.md).
 
 ## Status
 
-The protocol core (RC-01 to RC-04), the account client (RC-05) and the device
-long connection with the connection-path selector (RC-06) exist. Pairing
-mailboxes, recovery keys, the end-to-end channel, connectors and vault keys are
-not implemented yet (detailed design §3.8, §3.9, §3.11, §3.12).
+The account client supports pairing mailboxes, recovery keys, the device link
+and connection-path selection. `transportFactory(targetDeviceId)` opens an
+end-to-end Noise IK channel for RACP. Android initiates outbound routes only.
+Desktop accepts a route through `acceptRelay` only with sharing enabled, a
+verified ledger identity and a matching one-way grant. Disabling sharing or
+revoking access closes the route.
+
+The [account RACP profile](../../docs/spec/03-runtime/19-remote-agent-control-protocol.md#11-account-relay-session-reader)
+starts read-only: list and attach to visible local sessions, subscribe to
+session events, acknowledge and unsubscribe. Controls require both an
+explicit client declaration and a trusted Host callback checking scope,
+grant, sharing and policy readiness. Older peers remain read-only.
+
+- `relayText`: send nonblank text with an idempotency key and optional
+  `messageId`, never attachments or `sessionMessageId`. Queued admission
+  also requires `turnQueue`; explicit resume requires `queueResume`.
+- `relayStop`: stop only the exact active `(sessionId, turnId)`.
+
+Decisions are local by default (`localApprovalOnly: true`). To request
+decision access, set both `relayControl: true` and `relayDecisions: true`
+on `RacpClient`. Check for `approver` and the negotiated capability for
+each response. The Host must separately allow decisions at use time.
+
+- `relayApprovals`: `approval/respond` for a pending approval. Tools allow
+  only `allow-once` or `deny`. Plans and goals permit only `reject` against
+  a matching pending Host proposal. Approval requires local permission selection.
+- `relayInputs`: `input/respond` with positional answers to a pending question.
+
+Bind responses to the original session, turn and item. Never send
+`permissionMode` or `allow-session`. Android must obtain system device
+confirmation before each submission and send nothing if confirmation fails.
+Never automatically retry a mutation, even on reconnect. No other writes,
+server requests or Host-wide subscriptions are allowed. See
+[ADR 0357](../../docs/adr/0357-account-relay-decisions.md). The remote
+ceiling applies. SSH is unchanged. Vault key distribution is not implemented yet.
+
+Desktop persists a Host ID with each new identity. Existing signed descriptors
+keep their original ID, including `null`. Android joins as a controller, not a
+Host. Pairing cannot grant vault access to a device without a wrapping key.
+
+## One-way control grants
+
+On the same relay account, the **controller** calls `createControlCode()`.
+Pending Android shows the six digits automatically, with no QR scan or code
+entry. A Desktop controller can generate a code in account settings. On the
+**target Desktop**, enter the digits and confirm locally to call
+`authorizeControlCode(code)`. Keep the code as a string, including leading
+zeros. It expires after five minutes and can be redeemed only once.
+
+The target must be a trusted Host. It checks the controller's identity and,
+if necessary, signs a `device.add` with `vaultAccess: false`. The controller
+can call `refreshControlAuthorization()` to refresh ledger membership. That
+membership is not permission to control any Host. Only the confirming Desktop
+stores the grant; `canControlThisHost(deviceId)` checks it against the current
+account, ledger, Host and device keys. Another Host or the reverse direction
+requires separate consent. A legacy null Host ID remains ineligible.
+
+The existing `pairing` mailbox establishes account trust separately. Its
+high-entropy pairing code and the six-digit control code are not interchangeable.
+The self-hosted relay sees the digits and is trusted to match the request;
+they are not an end-to-end key. See [ADR 0354](../../docs/adr/0354-account-relay-control-consent.md).
+
+## Consent withdrawal (RC-14)
+
+When a controller disables sharing or signs out, `AccountService` persists
+a `bye` per target. It tries an existing channel and retries with the same
+`withdrawalId` after reconnect, even with sender sharing off. A dedicated
+`withdrawal` route never carries RACP. A pending `bye` must be acknowledged
+before `transportFactory` returns a new ordinary transport for that peer.
+
+The Host's `onWithdrawal` callback matches both the authenticated sender
+(account and controller) and the original ledger genesis and target device.
+It cancels matching waiting work, never running turns. Desktop Main binds
+that scope at admission. Legacy relay entries without a binding and entries
+from other scopes are neither adopted nor withdrawn. The receiver sends
+`bye.ack` only after durable cancellation and receipt storage. A retained
+duplicate gets the same ACK without canceling new work. Disconnection alone
+is not withdrawal. See the
+[relay security rules](../../docs/spec/05-security/02-remote-control-security.md#separate-profile-self-hosted-account-relay).
+
+A claimed input cannot be canceled or acknowledged as canceled. If runtime
+acceptance is uncertain, the Host keeps the claim across restart and blocks
+replay, even after an authorized queue resume. Neither the binding nor the
+delivery token is part of the client protocol. Only the local operator can
+review and confirm removal of an unresolved or legacy row, never one in
+flight. Removal does not resend it, stop a turn or release a restart hold.
+See [ADR 0355](../../docs/adr/0355-scoped-queue-delivery-claims.md) and
+[ADR 0356](../../docs/adr/0356-relay-turn-controls-and-local-queue-review.md).
 
 ## `@pi-harbor/relay-client` and `./account`
 
@@ -34,10 +118,12 @@ the P2P dialer are injected.
   `expectedHead` and three conflict retries, detects `LEDGER_FORK`.
 - `AccountService`: `start`, `dispose`, `getSnapshot`, `onChange`,
   `onAccessToken`, `signIn`, `completeGenesis`, `signOut`, `changePassword`,
-  `setDeviceLabel`, `removeDevice`, `clearPendingDevice`, and the
-  `connectionPaths` port. It owns one `DeviceLink`: the link starts once tokens
-  exist, stops on sign-out and dispose, and its presence, route and path
-  updates are pushed through `onChange`.
+  `setDeviceLabel`, `removeDevice`, `clearPendingDevice`, and the `pairing`,
+  `recovery` and `connectionPaths` ports. `completeGenesis` includes the pending
+  recovery key's public recipient only when `includeRecovery` is true. The
+  service owns one `DeviceLink`: it starts once tokens exist and stops on
+  sign-out and dispose. Live presence hints for trusted devices are cleared
+  on disconnect or sign-out.
 - `DeviceLink` (`link.ts`): the `pi-relay.link.v1` state machine
   `idle → connecting → authenticating → ready → backoff`, with `blocked` as a
   terminal state. Handshake, 30 s heartbeat with a 90 s silence limit, 1 s

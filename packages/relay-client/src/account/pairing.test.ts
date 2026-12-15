@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { encodeBase64Url } from "../protocol/encoding.js";
 import { fingerprintOf } from "../protocol/ids.js";
 import { nodeCrypto } from "../protocol/node-crypto.js";
+import { createDeviceIdentity, descriptorOf, fromStoredIdentity, toStoredIdentity } from "./identity.js";
 import { PairingController, type PairingTransport } from "./pairing.js";
 
 const START = Date.parse("2026-12-01T00:00:00.000Z");
@@ -18,7 +19,7 @@ function descriptor(deviceId: string, label: string): DeviceDescriptor {
     platform: "desktop",
     signPub: encodeBase64Url(nodeCrypto.randomBytes(32)),
     noisePub: encodeBase64Url(nodeCrypto.randomBytes(32)),
-    wrapPub: null,
+    wrapPub: encodeBase64Url(nodeCrypto.randomBytes(32)),
     hostId: null,
     createdAt: new Date(START).toISOString(),
   };
@@ -126,13 +127,13 @@ describe("pairing controller", () => {
     confirmedWith = [];
   });
 
-  function device(_ignoredAccount: string, rawDeviceId: string, label: string): Device {
+  function device(_ignoredAccount: string, rawDeviceId: string, label: string, identity?: DeviceDescriptor): Device {
     // Every device in these tests is on the same account: the MAC binds it.
     const account = ACCOUNT;
     // A device id is 26 Crockford characters (§3.4); the readable ids in the
     // tests are padded so the shared schema accepts them.
     const deviceId = rawDeviceId.padEnd(26, "0");
-    const own = descriptor(deviceId, label);
+    const own = identity ?? descriptor(deviceId, label);
     const controller = new PairingController({
       client: relay,
       crypto: nodeCrypto,
@@ -157,9 +158,9 @@ describe("pairing controller", () => {
     return encodeBase64Url(new Uint8Array(32).fill(fill));
   }
 
-  async function paired(): Promise<{ creator: Device; joiner: Device }> {
+  async function paired(identity?: DeviceDescriptor): Promise<{ creator: Device; joiner: Device }> {
     const creator = device("acc-1", "k3m9x2pq7tv", "desktop");
-    const joiner = device("acc-1", "p0qr8stv9wx", "phone");
+    const joiner = device("acc-1", identity?.deviceId ?? "p0qr8stv9wx", "phone", identity);
     const { code } = await creator.controller.create();
     await joiner.controller.join(code);
     const snapshot = await creator.controller.sync();
@@ -199,6 +200,32 @@ describe("pairing controller", () => {
     await expect(creator.controller.sync()).rejects.toMatchObject({ code: "PAIRING_MAC_INVALID" });
     expect(creator.controller.getSnapshot()?.state).toBe("cancelled");
     expect(relay.closed).toContain(pairingId);
+  });
+
+  it("refuses a vault grant before admission and lets a control-only device retry without it (T-MC-12)", async () => {
+    const identity = createDeviceIdentity({
+      crypto: nodeCrypto,
+      identityMode: "controlOnly",
+      platform: "desktop",
+      hostId: "host_1",
+      label: "Controller",
+      now: () => clock,
+    });
+    const stored = toStoredIdentity(identity);
+    expect(stored).toMatchObject({ hostId: null, wrapPub: null, wrapSecret: null });
+    const restored = fromStoredIdentity(stored);
+    expect(restored).toEqual(identity);
+    const { creator, joiner } = await paired(descriptorOf(restored));
+    expect(creator.controller.getSnapshot()?.join?.descriptor).toMatchObject({ hostId: null, wrapPub: null });
+    await expect(creator.controller.accept({ grantVault: true })).rejects.toMatchObject({
+      code: "RELAY_BAD_REQUEST",
+      marker: "invalid_request",
+    });
+    expect(admitted).toHaveLength(0);
+    expect(creator.controller.getSnapshot()?.state).toBe("confirming");
+    await creator.controller.accept({ grantVault: false });
+    expect(admitted).toMatchObject([{ vaultAccess: false }]);
+    expect((await joiner.controller.sync())?.state).toBe("accepted");
   });
 
   it("accepts only after the creator admits the device, and the joiner verifies mac2", async () => {
