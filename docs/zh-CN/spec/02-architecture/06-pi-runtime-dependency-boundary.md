@@ -10,8 +10,8 @@ JavaScript 包。上游包演进时，必须保持这一职责划分清晰。
 ## 2. 当前职责
 
 Sidecar 将 `@earendil-works/pi-agent-core`、`pi-ai` 与 `pi-coding-agent` 精确固定在
-`1.5.0`；Desktop 的 `pi-ai` 和 `pi-mcp` 开发依赖也使用同一版本。补丁行为与迁移
-记录见 `docs/project/pi-150-adoption.md`。
+`1.10.0`；Desktop 的 `pi-ai` 和 `pi-mcp` 开发依赖也使用同一版本。补丁行为与迁移
+记录见 `docs/project/pi-1100-adoption.md`。
 
 - `@earendil-works/pi-agent-core` 提供 Agent 循环，以及稳定的 agent、event、tool
   类型。Agent Runtime 自行维护桌面专用的上下文投影、压缩和 prompt 模板展开。
@@ -28,7 +28,10 @@ Sidecar 将 `@earendil-works/pi-agent-core`、`pi-ai` 与 `pi-coding-agent` 精�
 其 session-file manager 中使用；该路径仍使用包内 `AgentSession` 和原生会话行为。
 可信扩展由 `extensions/loader.ts` 提供小型兼容 shim。Desktop 常规 Agent 运行时、
 host-core 检查点压缩路径和持久会话存储不使用其 `AgentSession`。
-- 原生 Pi 会话使用 pi-coding-agent 的 SDK 身份，其归属请求头遵循该 SDK 的安装遥测设置。
+- OpenRouter 图片模型按声明使用 `openrouter-chat-images` 或 `openrouter-images`。
+  未声明类型的旧配置继续使用聊天接口。
+- 原生 Pi 会话沿用 SDK 身份。桌面补丁尊重旧版关闭归属请求头的设置，不恢复安装遥测。
+  缓存预热默认仅在运行中进行（`streaming`），用户显式指定的全局设置优先。
   Desktop 自有的主 Agent 和委派 Agent 使用上文的显式身份。
 
 不要重新引入已移除的 pi-agent-core harness、session、compaction 或 prompt-template

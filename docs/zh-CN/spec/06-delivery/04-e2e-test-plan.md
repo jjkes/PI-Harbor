@@ -46,6 +46,22 @@
   历史的会话显示空状态说明，且不发送请求。`native-pi:` id 经 Main 返回不可用；`remote:` id 不会
   到达本地处理器，因此由渲染器自行说明远程会话。压缩检查点和 Host 不可用的步骤由上述重放、IPC 和渲染测试覆盖。
 
+### E2E-PI-1100-kernel-upgrade
+
+- **前提：** 使用 `pnpm install --frozen-lockfile` 安装精确固定的 Pi 1.10.0 依赖组和三个补丁，使用隔离配置和本地测试数据。
+- **步骤：** 运行 Runtime 测试、桌面端版本显示与打包测试，以及 `pnpm test:e2e:hosted-search`、
+  `node scripts/e2e-fixed-tool-declarations.mjs` 和 `pnpm test:e2e:trusted-extensions`。
+  中止批量工具调用后继续对话，续接原生 v3 会话，并检查两种带类型的 OpenRouter 图片请求与旧配置请求。
+- **预期：** 被取消的工具按顺序返回结果。原生会话保留显式的缓存预热设置，默认仅在运行中预热。
+  图片按模型声明的接口发送一次，未声明类型的 OpenRouter 配置继续使用聊天接口。自定义 Responses 网关保留旧会话请求头。
+  Flash 在原位接收系统消息，V4 Pro 将更新合并到开头。验证搜索回放、压缩、重启后工具激活状态与扩展钩子。
+- **覆盖：** `runtime.test.ts`、`native-pi-session.test.ts`、`pi-images.test.ts`、`session-affinity.test.ts`、
+  `flash-transcript.test.ts`、`pi-patch-hash.test.mjs` 和上面的三组离线测试。
+- **规格：** [Pi 依赖边界](../02-architecture/06-pi-runtime-dependency-boundary.md)。
+- **验收：** 离线 Runtime、隔离 sidecar 和 Electron 测试。
+- **里程碑：** 维护。
+- **状态：** 工作树验证结果见 `docs/project/pi-1100-adoption.md`。
+
 ### E2E-PI-150-kernel-upgrade
 
 - **前提：** 在专属 worktree 中精确固定 Pi 1.5.0 release group（含
@@ -6378,6 +6394,7 @@ eleven-tool-round desktop paths are verified by
 | Quality (turn changed-files disclosure) | E2E-CHAT-turn-changed-files-summary |
 | C / E / G / Quality — Pi kernel upgrade | E2E-PI-130-kernel-upgrade |
 | C / E / G / Quality — Pi kernel upgrade | E2E-PI-140-kernel-upgrade |
+| C / E / G / Quality — Pi kernel upgrade | E2E-PI-1100-kernel-upgrade |
 | C — 对话和直播（输入法斜杠别名） | E2E-255 |
 | E——工具和权限（Skill 常驻） | E2E-254 |
 | 品质（Skill 常驻与输入法斜杠别名） | E2E-254、E2E-255 |

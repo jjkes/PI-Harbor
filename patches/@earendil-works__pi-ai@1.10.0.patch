@@ -1,5 +1,5 @@
 diff --git a/dist/api/anthropic-messages.js b/dist/api/anthropic-messages.js
-index de2b2d8..78751a7 100644
+index d17cd6fa26e15081af504c0d5670439609ff6578..eb0c32f88b61d18af18f73af04b6d6ce8057380d 100644
 --- a/dist/api/anthropic-messages.js
 +++ b/dist/api/anthropic-messages.js
 @@ -1,3 +1,6 @@
@@ -9,8 +9,8 @@ index de2b2d8..78751a7 100644
  import Anthropic, {} from "@anthropic-ai/sdk";
  import { ANTHROPIC_FEDERATION_RULE_ID_ENV, ANTHROPIC_IDENTITY_TOKEN_FILE_ENV, ANTHROPIC_ORGANIZATION_ID_ENV, ANTHROPIC_SERVICE_ACCOUNT_ID_ENV, ANTHROPIC_WORKSPACE_ID_ENV, } from "../env-api-keys.js";
  import { calculateCost } from "../models.js";
-@@ -5,7 +8,7 @@ import { appendAssistantMessageDiagnostic } from "../utils/diagnostics.js";
- import { AssistantMessageEventStream } from "../utils/event-stream.js";
+@@ -8,7 +11,7 @@ import { AssistantMessageEventStream } from "../utils/event-stream.js";
+ import { shortHash } from "../utils/hash.js";
  import { headersToRecord } from "../utils/headers.js";
  import { getIdentityHeaders } from "../utils/identity.js";
 -import { parseJsonWithRepair } from "../utils/json-parse.js";
@@ -18,45 +18,47 @@ index de2b2d8..78751a7 100644
  import { applyOpenRouterReportedCost, isOpenRouterModel, } from "../utils/openrouter-cost.js";
  import { getProviderEnvValue } from "../utils/provider-env.js";
  import { retryProviderRequest } from "../utils/provider-retry.js";
-@@ -377,8 +380,6 @@ async function* iterateAnthropicEvents(response, signal) {
+@@ -461,9 +464,6 @@ async function* iterateAnthropicEvents(response, signal) {
  }
  export const stream = (model, context, options) => {
      const stream = new AssistantMessageEventStream();
--    const normalizedContext = resolveTranscript(context, getAnthropicCompat(model).supportsMidConvoSystemMessages);
+-    const compat = getAnthropicCompat(model);
+-    const normalizedContext = resolveTranscript(context, compat.supportsMidConvoSystemMessages);
 -    const currentTools = getCurrentTools(normalizedContext.messages);
      (async () => {
          const output = {
              role: "assistant",
-@@ -397,7 +398,11 @@ export const stream = (model, context, options) => {
+@@ -482,7 +482,12 @@ export const stream = (model, context, options) => {
              stopReason: "pending",
              timestamp: Date.now(),
          };
 +        let preparingRequest = true;
          try {
-+            const normalizedContext = resolveTranscript(context, getAnthropicCompat(model).supportsMidConvoSystemMessages);
++            const compat = getAnthropicCompat(model);
++            const normalizedContext = resolveTranscript(context, compat.supportsMidConvoSystemMessages);
 +            validateHostedSearchMessages(normalizedContext.messages);
 +            const currentTools = getCurrentTools(normalizedContext.messages);
              let client;
              let isOAuth;
              let usageModel = model;
-@@ -433,6 +438,7 @@ export const stream = (model, context, options) => {
-             let disablePreferredStrictTools = false;
-             let response;
+@@ -532,6 +537,7 @@ export const stream = (model, context, options) => {
+             // The thread request that produced the response; undefined when no `thread` was sent.
+             let thread;
              for (;;) {
 +                preparingRequest = true;
                  options?.signal?.throwIfAborted();
-                 const built = buildParams(model, normalizedContext, isOAuth, options, disablePreferredStrictTools);
-                 if (built.providerThinkingLevel)
-@@ -442,6 +448,8 @@ export const stream = (model, context, options) => {
-                 if (nextParams !== undefined) {
-                     params = { ...nextParams, stream: true };
-                 }
+                 const built = buildParams(model, normalizedContext, isOAuth, options, {
+                     disablePreferredStrictTools,
+@@ -547,6 +553,8 @@ export const stream = (model, context, options) => {
+                 const prepared = threadSessionId !== undefined && options?.disableContinuation !== true
+                     ? prepareThreadRequest(model, threadSessionId, params)
+                     : undefined;
 +                JSON.stringify(params);
 +                preparingRequest = false;
                  try {
-                     response = await retryProviderRequest(() => client.beta.messages.create(params, requestOptions).asResponse(), {
-                         maxRetries: options?.maxRetries,
-@@ -550,38 +558,86 @@ export const stream = (model, context, options) => {
+                     const sent = prepared
+                         ? await sendThreadRequest(prepared, params, send, output, options?.signal)
+@@ -656,38 +664,86 @@ export const stream = (model, context, options) => {
                          });
                          stream.push({ type: "toolcall_start", contentIndex: output.content.length - 1, partial: output });
                      }
@@ -149,7 +151,7 @@ index de2b2d8..78751a7 100644
                                  partial: output,
                              });
                          }
-@@ -589,7 +645,19 @@ export const stream = (model, context, options) => {
+@@ -695,7 +751,19 @@ export const stream = (model, context, options) => {
                      else if (event.delta.type === "signature_delta") {
                          if (open?.block.type === "thinking") {
                              open.block.thinkingSignature = open.block.thinkingSignature || "";
@@ -170,7 +172,7 @@ index de2b2d8..78751a7 100644
                          }
                      }
                  }
-@@ -700,8 +768,13 @@ export const stream = (model, context, options) => {
+@@ -809,8 +877,13 @@ export const stream = (model, context, options) => {
              stream.end();
          }
          catch (error) {
@@ -180,30 +182,22 @@ index de2b2d8..78751a7 100644
 +            if (errorDetails)
 +                output.errorDetails = errorDetails;
              output.stopReason = options?.signal?.aborted ? "aborted" : "error";
--            output.errorMessage = error instanceof Error ? error.message : JSON.stringify(error);
-+            output.errorMessage = errorDetails?.message ?? (error instanceof Error ? error.message : JSON.stringify(error));
+-            output.errorMessage = error instanceof Error ? withCauseDetail(error) : JSON.stringify(error);
++            output.errorMessage = errorDetails?.message ?? (error instanceof Error ? withCauseDetail(error) : JSON.stringify(error));
              stream.push({ type: "error", reason: output.stopReason, error: output });
              stream.end();
          }
-@@ -729,7 +802,7 @@ function mapThinkingLevelToEffort(model, level) {
-             return "high";
-     }
+@@ -847,6 +920,9 @@ export function anthropicMessagesStreams(settings) {
+     };
  }
--export const streamSimple = (model, context, options) => {
-+export const streamSimple = (model, context, options) => withLocalRequestErrors(model, options, () => {
+ function streamSimpleWith(model, context, settings, options) {
++    return withLocalRequestErrors(model, options, () => streamSimpleRequest(model, context, settings, options));
++}
++function streamSimpleRequest(model, context, settings, options) {
      if (!getAnthropicFederation(model, options?.apiKey, options?.headers, options?.env)) {
          assertRequestAuth(model.provider, options?.apiKey, options?.headers);
      }
-@@ -763,7 +836,7 @@ export const streamSimple = (model, context, options) => {
-         thinkingEnabled: true,
-         thinkingBudgetTokens: Math.min(adjusted.thinkingBudget, Math.max(0, maxTokens - 1024)),
-     });
--};
-+});
- function isOAuthToken(apiKey) {
-     return apiKey.includes("sk-ant-oat");
- }
-@@ -956,6 +1029,15 @@ function buildParams(model, context, isOAuthToken, options, disablePreferredStri
+@@ -1081,6 +1157,15 @@ function buildParams(model, context, isOAuthToken, options, flags) {
              params.tools = convertToolDefinitions(tools, toolCacheControl);
          }
      }
@@ -219,7 +213,7 @@ index de2b2d8..78751a7 100644
      if (thinkingDisabled) {
          // No effort is sent, so the model default applies. Anthropic rejects `block_binding`
          // with disabled thinking.
-@@ -1161,6 +1243,15 @@ convertToolDefinitions) {
+@@ -1289,6 +1374,15 @@ convertToolDefinitions) {
                          input: block.arguments ?? {},
                      });
                  }
@@ -235,15 +229,8 @@ index de2b2d8..78751a7 100644
              }
              if (blocks.length === 0)
                  continue;
-@@ -1338,4 +1429,4 @@ function mapStopReason(reason, stopDetails) {
-             throw new Error(`Unhandled stop reason: ${reason}`);
-     }
- }
--//# sourceMappingURL=anthropic-messages.js.map
-\ No newline at end of file
-+//# sourceMappingURL=anthropic-messages.js.map
 diff --git a/dist/api/azure-openai-responses.js b/dist/api/azure-openai-responses.js
-index e6a50f2..fe5aa9a 100644
+index 295c45fd089ca274a8bc3ad63b87fdc8e5d3b60e..a34be39811c93c3af25ec8def1a21434e9fbaf6e 100644
 --- a/dist/api/azure-openai-responses.js
 +++ b/dist/api/azure-openai-responses.js
 @@ -1,3 +1,5 @@
@@ -283,7 +270,7 @@ index e6a50f2..fe5aa9a 100644
              const { data: openaiStream, response } = await retryProviderRequest(() => client.responses.create(params, requestOptions).withResponse(), {
                  maxRetries: options?.maxRetries,
                  maxRetryDelayMs: options?.maxRetryDelayMs,
-@@ -85,15 +90,20 @@ export const stream = (model, context, options) => {
+@@ -86,15 +91,20 @@ export const stream = (model, context, options) => {
              stream.end();
          }
          catch (error) {
@@ -306,7 +293,7 @@ index e6a50f2..fe5aa9a 100644
      const apiKey = options?.apiKey;
      if (!apiKey) {
          throw new Error(`No API key for provider: ${model.provider}`);
-@@ -108,7 +118,7 @@ export const streamSimple = (model, context, options) => {
+@@ -109,7 +119,7 @@ export const streamSimple = (model, context, options) => {
          ...base,
          reasoningEffort,
      });
@@ -315,10 +302,10 @@ index e6a50f2..fe5aa9a 100644
  function createClient(model, apiKey, options) {
      const headers = { ...getIdentityHeaders(model, options?.identity), ...model.headers };
      if (options?.headers) {
-@@ -161,6 +171,10 @@ function buildParams(model, context, options, deploymentName, grammarToolInputPr
-             supportsOpenAIGrammarTools: model.compat?.supportsOpenAIGrammarTools ?? false,
-         });
+@@ -153,6 +163,10 @@ function buildParams(model, context, options, deploymentName, grammarToolInputPr
      }
+     if (requestTools.length > 0)
+         params.tools = requestTools;
 +    // Hosted web search (PI-Desktop): attach the server-side tool when the model record opts in.
 +    if (model.webSearch === true) {
 +        params.tools = [...(params.tools ?? []), { type: "web_search" }];
@@ -326,7 +313,7 @@ index e6a50f2..fe5aa9a 100644
      if (options?.toolChoice !== undefined) {
          params.tool_choice = options.toolChoice;
      }
-@@ -182,6 +196,10 @@ function buildParams(model, context, options, deploymentName, grammarToolInputPr
+@@ -174,6 +188,10 @@ function buildParams(model, context, options, deploymentName, grammarToolInputPr
              };
          }
      }
@@ -337,18 +324,11 @@ index e6a50f2..fe5aa9a 100644
      // Last so model and request sampling parameters override named request fields.
      const samplingParams = resolveSamplingParams(model, reasoningEffort ?? "off", options?.samplingParams);
      if (samplingParams) {
-@@ -189,4 +207,4 @@ function buildParams(model, context, options, deploymentName, grammarToolInputPr
-     }
-     return params;
- }
--//# sourceMappingURL=azure-openai-responses.js.map
-\ No newline at end of file
-+//# sourceMappingURL=azure-openai-responses.js.map
 diff --git a/dist/api/mistral-conversations.js b/dist/api/mistral-conversations.js
-index 51de5ed..0ac2c30 100644
+index 2f592b4486362193572ecfc8f67d85f904284c83..d0d1764cdee885f8b99bb154611a6a8e3052038e 100644
 --- a/dist/api/mistral-conversations.js
 +++ b/dist/api/mistral-conversations.js
-@@ -647,6 +647,9 @@ function toChatMessages(messages, supportsImages) {
+@@ -630,6 +630,9 @@ function toChatMessages(messages, supportsImages) {
                      }
                      continue;
                  }
@@ -358,21 +338,14 @@ index 51de5ed..0ac2c30 100644
                  toolCalls.push({
                      id: block.id,
                      type: "function",
-@@ -736,4 +739,4 @@ function mapChatStopReason(reason) {
-             return { stopReason: "error", errorMessage: `Provider stopped with: ${reason}` };
-     }
- }
--//# sourceMappingURL=mistral-conversations.js.map
-\ No newline at end of file
-+//# sourceMappingURL=mistral-conversations.js.map
 diff --git a/dist/api/openai-codex-responses.js b/dist/api/openai-codex-responses.js
-index 427df0a..82640aa 100644
+index 0f4e1a03accdd250f79d1221e54e90b4dd18e995..8b1dc655729e4a89fa783c7e99b2c25b64beaf3b 100644
 --- a/dist/api/openai-codex-responses.js
 +++ b/dist/api/openai-codex-responses.js
-@@ -413,6 +413,12 @@ function buildRequestBody(model, context, options, cacheSessionId, grammarToolIn
-             supportsOpenAIGrammarTools,
-         });
+@@ -430,6 +430,12 @@ function buildRequestBody(model, context, options, cacheSessionId, grammarToolIn
      }
+     if (requestTools.length > 0)
+         body.tools = requestTools;
 +    // Hosted web search (PI-Desktop): attach the server-side Responses tool only when opted in.
 +    if (model.webSearch === true) {
 +        body.tools = [...(body.tools ?? []), { type: "web_search" }];
@@ -380,22 +353,15 @@ index 427df0a..82640aa 100644
 +    }
 +
      if (options?.reasoningEffort !== undefined) {
-         const effort = options.reasoningEffort === "none"
-             ? model.thinkingLevelMap?.off === undefined
-@@ -1320,4 +1326,4 @@ function buildWebSocketHeaders(defaultHeaders, initHeaders, additionalHeaders, a
-     headers.set("session-id", requestId);
-     return headers;
- }
--//# sourceMappingURL=openai-codex-responses.js.map
-\ No newline at end of file
-+//# sourceMappingURL=openai-codex-responses.js.map
+         const effort = requestEffortBaseline ?? resolveReasoningEffort(model, options.reasoningEffort);
+         if (effort !== null) {
 diff --git a/dist/api/openai-completions.js b/dist/api/openai-completions.js
-index 12ec37e..743f674 100644
+index add29251fd9bef7ff0b15d151328905548f24f40..d52dc956553ce76f02528a78bd26b06ecb8b36cf 100644
 --- a/dist/api/openai-completions.js
 +++ b/dist/api/openai-completions.js
-@@ -1034,21 +1034,27 @@ export function convertMessages(model, context, compat, options) {
-             if (preservedReasoningDetails) {
-                 assistantMsg.reasoning_details = preservedReasoningDetails;
+@@ -983,21 +983,27 @@ export function convertMessages(model, context, compat, options) {
+             else if (reasoningReplay?.kind === "opaque") {
+                 assistantMsg.reasoning_opaque = reasoningReplay.opaque;
              }
 -            if (compat.requiresReasoningContentOnAssistantMessages &&
 -                model.reasoning &&
@@ -427,7 +393,7 @@ index 12ec37e..743f674 100644
              }
              params.push(assistantMsg);
          }
-@@ -1116,6 +1122,49 @@ export function convertMessages(model, context, compat, options) {
+@@ -1065,6 +1071,49 @@ export function convertMessages(model, context, compat, options) {
          }
          lastRole = msg.role;
      }
@@ -476,51 +442,44 @@ index 12ec37e..743f674 100644
 +    }
      return params;
  }
- function convertTools(tools, compat) {
-@@ -1266,6 +1315,9 @@ function detectCompat(model) {
-         requiresAssistantAfterToolResult: false,
+ /**
+@@ -1240,6 +1289,9 @@ function detectCompat(model) {
+         requiresToolsWithToolHistory: false,
          requiresThinkingAsText: false,
          requiresReasoningContentOnAssistantMessages: isDeepSeek,
 +        // Relays that reject an empty reasoning echo must set this explicitly:
 +        // no endpoint can be auto-detected as requiring a real one.
 +        requiresNonEmptyReasoningReplay: undefined,
-         thinkingFormat: isDeepSeek
+         thinkingFormat: isDeepSeek || isAntLing
              ? "deepseek"
              : isZai
-@@ -1319,6 +1371,8 @@ function getCompat(model) {
+@@ -1293,6 +1345,8 @@ function getCompat(model) {
          requiresThinkingAsText: model.compat.requiresThinkingAsText ?? detected.requiresThinkingAsText,
          requiresReasoningContentOnAssistantMessages: model.compat.requiresReasoningContentOnAssistantMessages ??
              detected.requiresReasoningContentOnAssistantMessages,
 +        requiresNonEmptyReasoningReplay: model.compat.requiresNonEmptyReasoningReplay ??
 +            detected.requiresNonEmptyReasoningReplay,
-         thinkingFormat: model.compat.thinkingFormat ?? detected.thinkingFormat,
-         openRouterRouting: model.compat.openRouterRouting ?? {},
-         vercelGatewayRouting: model.compat.vercelGatewayRouting ?? detected.vercelGatewayRouting,
-@@ -1338,4 +1392,4 @@ function getCompat(model) {
-         vllmPriority: model.compat.vllmPriority,
-     };
- }
--//# sourceMappingURL=openai-completions.js.map
-\ No newline at end of file
-+//# sourceMappingURL=openai-completions.js.map
+         thinkingFormat: model.compat.thinkingFormat === "ant-ling"
+             ? "deepseek"
+             : (model.compat.thinkingFormat ?? detected.thinkingFormat),
 diff --git a/dist/api/openai-responses-shared.js b/dist/api/openai-responses-shared.js
-index 3901bfc..9ed789e 100644
+index 7b58756cfedf129d62d479dc894492b45824ca10..921a3c7c39602a73d89f84ea4493f84bea69e63d 100644
 --- a/dist/api/openai-responses-shared.js
 +++ b/dist/api/openai-responses-shared.js
 @@ -1,3 +1,4 @@
 +import { hostedSearchReplayProjection, validateHostedSearchMessages } from "../utils/hosted-search.js";
  import { calculateCost } from "../models.js";
+ import { appendAssistantMessageDiagnostic } from "../utils/diagnostics.js";
  import { shortHash } from "../utils/hash.js";
- import { sanitizeSurrogates } from "../utils/sanitize-unicode.js";
-@@ -90,6 +91,7 @@ function renderToolRemovalNotice(names) {
+@@ -100,6 +101,7 @@ export function prepareResponsesPrompt(model, context, allowedToolCallProviders,
  }
- export function convertResponsesMessages(model, context, allowedToolCallProviders, options) {
+ function renderResponsesTranscript(model, context, allowedToolCallProviders, options) {
      const normalizedContext = resolveTranscript(context, options?.supportsMidConvoSystemMessages);
 +    validateHostedSearchMessages(normalizedContext.messages);
      const messages = [];
      const normalizeIdPart = (part) => {
          const sanitized = part.replace(/[^a-zA-Z0-9_-]/g, "_");
-@@ -260,6 +262,13 @@ export function convertResponsesMessages(model, context, allowedToolCallProvider
+@@ -278,6 +280,13 @@ function renderResponsesTranscript(model, context, allowedToolCallProviders, opt
                          phase: parsedSignature?.phase,
                      });
                  }
@@ -534,7 +493,7 @@ index 3901bfc..9ed789e 100644
                  else if (block.type === "toolCall") {
                      const toolCall = block;
                      const [callId, itemIdRaw] = toolCall.id.split("|");
-@@ -458,6 +467,28 @@ export async function processResponsesStream(openaiStream, output, stream, model
+@@ -484,6 +493,28 @@ export async function processResponsesStream(openaiStream, output, stream, model
              stream.push({ type: "toolcall_start", contentIndex: slot.contentIndex, partial: output });
              return slot;
          }
@@ -563,7 +522,7 @@ index 3901bfc..9ed789e 100644
          return undefined;
      };
      const getOrCreateSlot = (outputIndex, item) => {
-@@ -539,11 +570,11 @@ export async function processResponsesStream(openaiStream, output, stream, model
+@@ -566,11 +597,11 @@ export async function processResponsesStream(openaiStream, output, stream, model
              const slot = getSlot(event.output_index, "thinking");
              if (!slot)
                  continue;
@@ -577,7 +536,7 @@ index 3901bfc..9ed789e 100644
                  partial: output,
              });
          }
-@@ -563,11 +594,11 @@ export async function processResponsesStream(openaiStream, output, stream, model
+@@ -590,11 +621,11 @@ export async function processResponsesStream(openaiStream, output, stream, model
              const slot = getSlot(event.output_index, "thinking");
              if (!slot)
                  continue;
@@ -591,7 +550,7 @@ index 3901bfc..9ed789e 100644
                  partial: output,
              });
          }
-@@ -575,23 +606,44 @@ export async function processResponsesStream(openaiStream, output, stream, model
+@@ -602,23 +633,44 @@ export async function processResponsesStream(openaiStream, output, stream, model
              const slot = getSlot(event.output_index, "text");
              if (!slot)
                  continue;
@@ -640,7 +599,7 @@ index 3901bfc..9ed789e 100644
                  partial: output,
              });
          }
-@@ -599,8 +651,9 @@ export async function processResponsesStream(openaiStream, output, stream, model
+@@ -626,8 +678,9 @@ export async function processResponsesStream(openaiStream, output, stream, model
              const slot = getSlot(event.output_index, "toolCall");
              if (slot?.input.kind !== "json")
                  continue;
@@ -652,7 +611,7 @@ index 3901bfc..9ed789e 100644
          }
          else if (event.type === "response.function_call_arguments.done") {
              const slot = getSlot(event.output_index, "toolCall");
-@@ -680,9 +733,25 @@ export async function processResponsesStream(openaiStream, output, stream, model
+@@ -707,9 +760,25 @@ export async function processResponsesStream(openaiStream, output, stream, model
                  });
                  outputSlots.delete(event.output_index);
              }
@@ -678,15 +637,8 @@ index 3901bfc..9ed789e 100644
          }
          else if (event.type === "error") {
              throw new Error(`Error Code ${event.code}: ${event.message}` || "Unknown error");
-@@ -767,4 +836,4 @@ function mapStopReason(status, incompleteReason) {
-         }
-     }
- }
--//# sourceMappingURL=openai-responses-shared.js.map
-\ No newline at end of file
-+//# sourceMappingURL=openai-responses-shared.js.map
 diff --git a/dist/api/openai-responses.js b/dist/api/openai-responses.js
-index 7b3b0d7..0dd6eec 100644
+index 78abc6efa0de12a6d7beb304cd32d4e48ff09f69..16a901350f057a4b7cba4db3d3c3c75e0e1835af 100644
 --- a/dist/api/openai-responses.js
 +++ b/dist/api/openai-responses.js
 @@ -1,3 +1,5 @@
@@ -695,7 +647,7 @@ index 7b3b0d7..0dd6eec 100644
  import OpenAI from "openai";
  import { clampThinkingLevel } from "../models.js";
  import { formatProviderError, normalizeProviderError } from "../utils/error-body.js";
-@@ -106,7 +108,6 @@ function getPromptCacheOptions(compat, cacheRetention) {
+@@ -107,7 +109,6 @@ function getPromptCacheOptions(compat, cacheRetention) {
   */
  export const stream = (model, context, options) => {
      const stream = new AssistantMessageEventStream();
@@ -703,7 +655,7 @@ index 7b3b0d7..0dd6eec 100644
      // Start async processing
      (async () => {
          const compat = getCompat(model);
-@@ -129,7 +130,9 @@ export const stream = (model, context, options) => {
+@@ -130,7 +131,9 @@ export const stream = (model, context, options) => {
              stopReason: "pending",
              timestamp: Date.now(),
          };
@@ -713,7 +665,7 @@ index 7b3b0d7..0dd6eec 100644
              // Create OpenAI client
              const apiKey = getClientApiKey(model.provider, options?.apiKey, options?.headers);
              const cacheRetention = resolveCacheRetention(options?.cacheRetention, options?.env);
-@@ -146,6 +149,9 @@ export const stream = (model, context, options) => {
+@@ -147,6 +150,9 @@ export const stream = (model, context, options) => {
                  ...(options?.timeoutMs !== undefined ? { timeout: options.timeoutMs } : {}),
                  maxRetries: 0,
              };
@@ -723,7 +675,7 @@ index 7b3b0d7..0dd6eec 100644
              const { data: openaiStream, response } = await retryProviderRequest(() => client.responses.create(params, requestOptions).withResponse(), {
                  maxRetries: options?.maxRetries,
                  maxRetryDelayMs: options?.maxRetryDelayMs,
-@@ -172,8 +178,13 @@ export const stream = (model, context, options) => {
+@@ -174,8 +180,13 @@ export const stream = (model, context, options) => {
              stream.end();
          }
          catch (error) {
@@ -738,7 +690,7 @@ index 7b3b0d7..0dd6eec 100644
              // Sign in with ChatGPT shares the subscription's usage limit with other apps.
              // On ChatGPT Business plans, the workspace admin also sets a per-user limit.
              if (errorMessage.includes("subscription_sharing_usage_limit_exceeded")) {
-@@ -191,7 +202,7 @@ export const stream = (model, context, options) => {
+@@ -193,7 +204,7 @@ export const stream = (model, context, options) => {
      })();
      return stream;
  };
@@ -747,7 +699,7 @@ index 7b3b0d7..0dd6eec 100644
      getClientApiKey(model.provider, options?.apiKey, options?.headers);
      const base = {
          ...buildBaseOptions(model, context, options, options?.apiKey),
-@@ -203,7 +214,7 @@ export const streamSimple = (model, context, options) => {
+@@ -205,7 +216,7 @@ export const streamSimple = (model, context, options) => {
          ...base,
          reasoningEffort,
      });
@@ -756,10 +708,10 @@ index 7b3b0d7..0dd6eec 100644
  function createClient(model, context, apiKey, optionsHeaders, identity, fetch, sessionId) {
      const compat = getCompat(model);
      const headers = { ...getIdentityHeaders(model, identity), ...model.headers };
-@@ -278,6 +289,12 @@ function buildParams(model, context, options, compat, grammarToolInputProperties
-             supportsOpenAIGrammarTools: compat.supportsOpenAIGrammarTools,
-         });
+@@ -276,6 +287,12 @@ function buildParams(model, context, options, compat, grammarToolInputProperties
      }
+     if (requestTools.length > 0)
+         params.tools = requestTools;
 +    // Hosted web search (PI-Desktop): attach the server-side tool when the
 +    // model record opts in. The Responses `web_search` tool definition is a
 +    // bare tagged object; it never passes through convertResponsesTools.
@@ -769,7 +721,7 @@ index 7b3b0d7..0dd6eec 100644
      if (options?.toolChoice !== undefined) {
          params.tool_choice = options.toolChoice;
      }
-@@ -302,6 +319,10 @@ function buildParams(model, context, options, compat, grammarToolInputProperties
+@@ -300,6 +317,10 @@ function buildParams(model, context, options, compat, grammarToolInputProperties
          if (model.provider === "xai")
              params.include = ["reasoning.encrypted_content"];
      }
@@ -780,27 +732,20 @@ index 7b3b0d7..0dd6eec 100644
      // Last so model and request sampling parameters override named request fields.
      const samplingParams = resolveSamplingParams(model, reasoningEffort ?? "off", options?.samplingParams);
      if (samplingParams) {
-@@ -330,4 +351,4 @@ function applyServiceTierPricing(usage, serviceTier, model) {
-     usage.cost.cacheWrite *= multiplier;
-     usage.cost.total = usage.cost.input + usage.cost.output + usage.cost.cacheRead + usage.cost.cacheWrite;
- }
--//# sourceMappingURL=openai-responses.js.map
-\ No newline at end of file
-+//# sourceMappingURL=openai-responses.js.map
 diff --git a/dist/api/simple-options.js b/dist/api/simple-options.js
-index ed753df..2b27b9b 100644
+index a119bf912008e77ec051af6d9701e24c9f2b468b..69de5c7a90d9030f78a588b47cb94d90d82e97e8 100644
 --- a/dist/api/simple-options.js
 +++ b/dist/api/simple-options.js
-@@ -5,7 +5,7 @@ const MIN_MAX_TOKENS = 1;
+@@ -13,7 +13,7 @@ const MIN_MAX_TOKENS = 1;
  export function clampMaxTokensToContext(model, context, maxTokens) {
      if (model.contextWindow <= 0)
          return Math.max(MIN_MAX_TOKENS, maxTokens);
--    const available = model.contextWindow - estimateContextTokens(context).tokens - CONTEXT_SAFETY_TOKENS;
-+    const available = model.contextWindow - estimateContextTokens(context, model).tokens - CONTEXT_SAFETY_TOKENS;
-     return Math.min(maxTokens, Math.max(MIN_MAX_TOKENS, available));
- }
- export function resolveSamplingParams(model, thinkingLevel, requestParams) {
-@@ -31,6 +31,7 @@ export function buildBaseOptions(model, context, options, apiKey) {
+-    const input = estimateContextTokens(context).tokens;
++    const input = estimateContextTokens(context, model).tokens;
+     const margin = Math.max(CONTEXT_SAFETY_TOKENS, Math.ceil(input * CONTEXT_SAFETY_RATIO));
+     let room = model.contextWindow - input - margin;
+     if (room < MIN_OUTPUT_WITH_RATIO_MARGIN) {
+@@ -45,6 +45,7 @@ export function buildBaseOptions(model, context, options, apiKey) {
          headers: options?.headers,
          identity: options?.identity,
          onPayload: options?.onPayload,
@@ -808,15 +753,8 @@ index ed753df..2b27b9b 100644
          onResponse: options?.onResponse,
          onProviderStreamEvent: options?.onProviderStreamEvent,
          timeoutMs: options?.timeoutMs,
-@@ -71,4 +72,4 @@ baseMaxTokens, modelMaxTokens, reasoningLevel, customBudgets) {
-     }
-     return { maxTokens, thinkingBudget };
- }
--//# sourceMappingURL=simple-options.js.map
-\ No newline at end of file
-+//# sourceMappingURL=simple-options.js.map
 diff --git a/dist/auth/oauth/anthropic.js b/dist/auth/oauth/anthropic.js
-index 0823512..43d4cae 100644
+index 0823512eb83d74167335cde72ae21ea32384572e..43d4cae89da499e481ee671c8fc2cccfcdde3dd4 100644
 --- a/dist/auth/oauth/anthropic.js
 +++ b/dist/auth/oauth/anthropic.js
 @@ -4,6 +4,7 @@
@@ -972,18 +910,11 @@ index 0823512..43d4cae 100644
      }
      return {
          type: "oauth",
-@@ -254,4 +333,4 @@ export const anthropicOAuth = {
-         return { apiKey: credential.access };
-     },
- };
--//# sourceMappingURL=anthropic.js.map
-\ No newline at end of file
-+//# sourceMappingURL=anthropic.js.map
 diff --git a/dist/index.d.ts b/dist/index.d.ts
-index 5f531d7..5b727bf 100644
+index 961e6f7a5f342dbb8caf672178a08e9bee6570a0..d7faabda9f28f403e8fdd1fd8a7af539fb457350 100644
 --- a/dist/index.d.ts
 +++ b/dist/index.d.ts
-@@ -32,5 +32,8 @@ export { contentText, getSystemMessageText, renderSystemMessageUpdate } from "./
+@@ -36,5 +36,8 @@ export { contentText, getSystemMessageText, renderSystemMessageUpdate } from "./
  export * from "./utils/transcript.ts";
  export { uuidv7 } from "./utils/uuid.ts";
  export * from "./utils/validation.ts";
@@ -991,28 +922,24 @@ index 5f531d7..5b727bf 100644
 +export type { LocalRequestErrorDetails, LocalRequestErrorPhase } from "./utils/local-request-error.ts";
 +export * from "./utils/hosted-search.ts";
  export { PI_AI_VERSION } from "./utils/version.ts";
--//# sourceMappingURL=index.d.ts.map
-\ No newline at end of file
-+//# sourceMappingURL=index.d.ts.map
+ //# sourceMappingURL=index.d.ts.map
 diff --git a/dist/index.js b/dist/index.js
-index d1ec9f0..d13753c 100644
+index a45b61643634b192fb41453b8869e1be3eaab658..944d83d007aa1ec5bd488439853bfd32b2ed8b0b 100644
 --- a/dist/index.js
 +++ b/dist/index.js
-@@ -20,5 +20,7 @@ export { contentText, getSystemMessageText, renderSystemMessageUpdate } from "./
+@@ -21,5 +21,7 @@ export { contentText, getSystemMessageText, renderSystemMessageUpdate } from "./
  export * from "./utils/transcript.js";
  export { uuidv7 } from "./utils/uuid.js";
  export * from "./utils/validation.js";
 +export { LocalRequestError, localRequestErrorDetails } from "./utils/local-request-error.js";
 +export * from "./utils/hosted-search.js";
  export { PI_AI_VERSION } from "./utils/version.js";
--//# sourceMappingURL=index.js.map
-\ No newline at end of file
-+//# sourceMappingURL=index.js.map
+ //# sourceMappingURL=index.js.map
 diff --git a/dist/providers/compat-schema.d.ts b/dist/providers/compat-schema.d.ts
-index 0e906dc..b364edd 100644
+index f02f19adfeabb3da3362031164849a1d4e1e80c1..a60682f4293d5291ba1e57e8461d0613065f9c2a 100644
 --- a/dist/providers/compat-schema.d.ts
 +++ b/dist/providers/compat-schema.d.ts
-@@ -61,6 +61,7 @@ export declare const AnthropicAllowedFallbackModelSchema: import("@earendil-work
+@@ -62,6 +62,7 @@ export declare const AnthropicAllowedFallbackModelSchema: import("@earendil-work
      };
  }>;
  export declare const OpenAICompletionsCompatSchema: import("@earendil-works/pi-schema").Schema<{
@@ -1020,7 +947,7 @@ index 0e906dc..b364edd 100644
      supportsStore?: boolean | undefined;
      supportsDeveloperRole?: boolean | undefined;
      supportsReasoningEffort?: boolean | undefined;
-@@ -188,6 +189,7 @@ export declare const SystemOneCompatSchema: import("@earendil-works/pi-schema").
+@@ -200,6 +201,7 @@ export declare const SystemOneCompatSchema: import("@earendil-works/pi-schema").
  /** Compatibility schema for each API whose models accept compat. Mirrors the compat type of Model. */
  export declare const CompatSchemasByApi: {
      readonly "openai-completions": import("@earendil-works/pi-schema").Schema<{
@@ -1028,7 +955,7 @@ index 0e906dc..b364edd 100644
          supportsStore?: boolean | undefined;
          supportsDeveloperRole?: boolean | undefined;
          supportsReasoningEffort?: boolean | undefined;
-@@ -344,6 +346,7 @@ export declare const CompatSchemasByApi: {
+@@ -372,6 +374,7 @@ export declare const CompatSchemasByApi: {
      }>;
  };
  export declare const ProviderCompatSchema: import("@earendil-works/pi-schema").Schema<{
@@ -1036,19 +963,12 @@ index 0e906dc..b364edd 100644
      supportsStore?: boolean | undefined;
      supportsReasoningEffort?: boolean | undefined;
      supportsUsageInStreaming?: boolean | undefined;
-@@ -478,4 +481,4 @@ export interface MistralConversationsCompat extends Static<typeof MistralConvers
- /** Compatibility settings for System One classifier APIs. */
- export interface SystemOneCompat extends Static<typeof SystemOneCompatSchema> {
- }
--//# sourceMappingURL=compat-schema.d.ts.map
-\ No newline at end of file
-+//# sourceMappingURL=compat-schema.d.ts.map
 diff --git a/dist/providers/compat-schema.js b/dist/providers/compat-schema.js
-index cc9e60a..400861e 100644
+index 83a0c47cd4e3a5335d8e1f968397e225f9d2b3d7..e7aa761e5ad822c621b4feef99a23bac6be50b43 100644
 --- a/dist/providers/compat-schema.js
 +++ b/dist/providers/compat-schema.js
-@@ -111,6 +111,9 @@ function optionalSessionAffinityFormat(options) {
-     return opt(sessionAffinityFormat(options));
+@@ -114,6 +114,9 @@ function optionalPromptCacheKeyMode(options) {
+     return opt(union([stringLiteral("auto"), stringLiteral("enabled"), stringLiteral("disabled")], options));
  }
  const OpenAICompletionsCompatProperties = {
 +    requiresNonEmptyReasoningReplay: opt(bool({
@@ -1057,25 +977,11 @@ index cc9e60a..400861e 100644
      supportsStore: opt(bool({
          description: "Whether the provider supports the store field. Default: auto-detected from URL.",
      })),
-@@ -426,4 +429,4 @@ export const ProviderCompatSchema = openObject(ProviderCompatProperties, {
-     description: "Provider and model compatibility overrides.",
-     additionalProperties: true,
- });
--//# sourceMappingURL=compat-schema.js.map
-\ No newline at end of file
-+//# sourceMappingURL=compat-schema.js.map
-diff --git a/dist/providers/data/deepseek.json b/dist/providers/data/deepseek.json
-index 1443bb5..5fc0625 100644
---- a/dist/providers/data/deepseek.json
-+++ b/dist/providers/data/deepseek.json
-@@ -1 +1 @@
--{"openai-completions":{"chat:deepseek-flash":{"id":"deepseek-flash","name":"DeepSeek V4.1 Flash","api":"openai-completions","baseUrl":"https://api.deepseek.com","provider":"deepseek","reasoning":true,"thinkingLevelMap":{"minimal":null,"low":"low","medium":null,"high":"high","max":"max"},"input":["text","image"],"cost":{"input":0.3,"output":1.2,"cacheRead":0.006,"cacheWrite":0},"contextWindow":1000000,"maxTokens":384000,"compat":{"supportsStore":false,"supportsDeveloperRole":false,"maxTokensField":"max_tokens","requiresReasoningContentOnAssistantMessages":true,"thinkingFormat":"deepseek","supportsStrictMode":true},"inputLimits":{"images":{"resize":{"maxWidth":2000,"maxHeight":2000,"maxBytes":4718592,"jpegQuality":80}}},"type":"chat"},"chat:deepseek-v4-pro":{"id":"deepseek-v4-pro","name":"DeepSeek V4 Pro","api":"openai-completions","baseUrl":"https://api.deepseek.com","provider":"deepseek","reasoning":true,"input":["text"],"cost":{"input":1.32,"output":3.96,"cacheRead":0.044,"cacheWrite":0},"contextWindow":1000000,"maxTokens":384000,"compat":{"supportsStore":false,"supportsDeveloperRole":false,"maxTokensField":"max_tokens","requiresReasoningContentOnAssistantMessages":true,"thinkingFormat":"deepseek","supportsStrictMode":true,"supportsMidConvoSystemMessages":true},"thinkingLevelMap":{"minimal":null,"low":null,"medium":null,"high":"high","max":"max"},"type":"chat"}}}
-+{"openai-completions":{"chat:deepseek-flash":{"id":"deepseek-flash","name":"DeepSeek V4.1 Flash","api":"openai-completions","baseUrl":"https://api.deepseek.com","provider":"deepseek","reasoning":true,"thinkingLevelMap":{"minimal":null,"low":"low","medium":null,"high":"high","max":"max"},"input":["text","image"],"cost":{"input":0.3,"output":1.2,"cacheRead":0.006,"cacheWrite":0},"contextWindow":1000000,"maxTokens":384000,"compat":{"supportsStore":false,"supportsDeveloperRole":false,"maxTokensField":"max_tokens","requiresReasoningContentOnAssistantMessages":true,"thinkingFormat":"deepseek","supportsStrictMode":true,"supportsMidConvoSystemMessages":true},"inputLimits":{"images":{"resize":{"maxWidth":2000,"maxHeight":2000,"maxBytes":4718592,"jpegQuality":80}}},"type":"chat"},"chat:deepseek-v4-pro":{"id":"deepseek-v4-pro","name":"DeepSeek V4 Pro","api":"openai-completions","baseUrl":"https://api.deepseek.com","provider":"deepseek","reasoning":true,"input":["text"],"cost":{"input":1.32,"output":3.96,"cacheRead":0.044,"cacheWrite":0},"contextWindow":1000000,"maxTokens":384000,"compat":{"supportsStore":false,"supportsDeveloperRole":false,"maxTokensField":"max_tokens","requiresReasoningContentOnAssistantMessages":true,"thinkingFormat":"deepseek","supportsStrictMode":true,"supportsMidConvoSystemMessages":true},"thinkingLevelMap":{"minimal":null,"low":null,"medium":null,"high":"high","max":"max"},"type":"chat"}}}
 diff --git a/dist/types.d.ts b/dist/types.d.ts
-index 2d650ea..ede3be2 100644
+index b09fa456f3ec0ece61f8bfea98491e9a2d878fdf..a29000bc94d591f5b50d404db718f82d36e87fd2 100644
 --- a/dist/types.d.ts
 +++ b/dist/types.d.ts
-@@ -240,6 +240,8 @@ export interface SimpleStreamOptions extends StreamOptions {
+@@ -260,6 +260,8 @@ export interface SimpleStreamOptions extends StreamOptions {
      };
      /** Custom token budgets for thinking levels (token-based providers only) */
      thinkingBudgets?: ThinkingBudgets;
@@ -1084,7 +990,7 @@ index 2d650ea..ede3be2 100644
  }
  export type StreamFunction<TApi extends Api = Api, TOptions extends StreamOptions = StreamOptions> = (model: Model<TApi>, context: TranscriptContext, options?: TOptions) => AssistantMessageEventStream;
  export type ImagesFunction<TOptions extends ImagesOptions = ImagesOptions> = (model: ImageModel<ImageApi>, context: ImagesContext, options?: TOptions) => Promise<AssistantImages>;
-@@ -282,6 +284,30 @@ export interface ToolCall {
+@@ -302,6 +304,30 @@ export interface ToolCall {
       */
      argumentsError?: string;
  }
@@ -1115,7 +1021,7 @@ index 2d650ea..ede3be2 100644
  export interface Usage {
      input: number;
      output: number;
-@@ -374,7 +400,7 @@ export interface UserMessage {
+@@ -400,7 +426,7 @@ export interface UserMessage {
  }
  export interface AssistantMessage {
      role: "assistant";
@@ -1124,7 +1030,7 @@ index 2d650ea..ede3be2 100644
      api: Api;
      provider: ProviderId;
      model: string;
-@@ -389,6 +415,8 @@ export interface AssistantMessage {
+@@ -415,6 +441,8 @@ export interface AssistantMessage {
      stopReason: StopReason;
      deferred?: DeferredHandle;
      errorMessage?: string;
@@ -1133,7 +1039,7 @@ index 2d650ea..ede3be2 100644
      rawStopReason?: string;
      /**
       * Provider indication of whether the model explicitly ended its turn.
-@@ -627,6 +655,10 @@ export type AssistantMessageEvent = {
+@@ -658,6 +686,10 @@ export type AssistantMessageEvent = {
      contentIndex: number;
      toolCall: ToolCall;
      partial: AssistantMessage;
@@ -1144,7 +1050,7 @@ index 2d650ea..ede3be2 100644
  } | {
      type: "done";
      reason: Extract<StopReason, "stop" | "length" | "toolUse" | "deferred">;
-@@ -658,6 +690,8 @@ export interface Model<TApi extends Api> extends BaseModel<TApi> {
+@@ -697,6 +729,8 @@ export interface Model<TApi extends Api> extends BaseModel<TApi> {
       */
      type?: "chat";
      reasoning: boolean;
@@ -1153,15 +1059,8 @@ index 2d650ea..ede3be2 100644
      /**
       * Maps pi thinking levels to provider/model-specific values.
       * Missing keys use provider defaults. null marks a level as unsupported.
-@@ -697,4 +731,4 @@ export interface ModelTypeMap {
- export type ModelType = keyof ModelTypeMap;
- /** Anything a provider can list. Narrow with `isModelType()`. */
- export type AnyModel = ModelTypeMap[ModelType];
--//# sourceMappingURL=types.d.ts.map
-\ No newline at end of file
-+//# sourceMappingURL=types.d.ts.map
 diff --git a/dist/utils/estimate.d.ts b/dist/utils/estimate.d.ts
-index 6dcca6e..7fcd4f5 100644
+index 6dcca6eff16b95b83e047a6e27b65d9d7694bf2c..7fcd4f536adc841215f046e927048fee05d61cd8 100644
 --- a/dist/utils/estimate.d.ts
 +++ b/dist/utils/estimate.d.ts
 @@ -1,4 +1,4 @@
@@ -1176,14 +1075,12 @@ index 6dcca6e..7fcd4f5 100644
  export declare function estimateTextAndImageContentTokens(content: string | Array<TextContent | ImageContent>): number;
 -export declare function estimateMessageTokens(message: Message): number;
 -export declare function estimateContextTokens(context: TranscriptContext | readonly Message[]): ContextUsageEstimate;
--//# sourceMappingURL=estimate.d.ts.map
-\ No newline at end of file
 +export declare function estimateMessageTokens(message: Message, model?: Model<Api>): number;
 +export declare function estimateContextTokens(context: TranscriptContext | readonly Message[], model?: Model<Api>): ContextUsageEstimate;
 +export declare function getLastAssistantUsageInfo(messages: readonly { role: string; timestamp: number }[]): { usage: Usage; index: number } | undefined;
-+//# sourceMappingURL=estimate.d.ts.map
+ //# sourceMappingURL=estimate.d.ts.map
 diff --git a/dist/utils/estimate.js b/dist/utils/estimate.js
-index 45be26d..59a980b 100644
+index 45be26d820bb38ab85340e7afb8cb4682db2e6b7..59a980b63c5a27e595ee0e81e5134a2b6c705bbd 100644
 --- a/dist/utils/estimate.js
 +++ b/dist/utils/estimate.js
 @@ -1,95 +1,114 @@
@@ -1358,7 +1255,7 @@ index 45be26d..59a980b 100644
 \ No newline at end of file
 diff --git a/dist/utils/hosted-search.d.ts b/dist/utils/hosted-search.d.ts
 new file mode 100644
-index 0000000..a76ae52
+index 0000000000000000000000000000000000000000..a76ae5269313931b8476e1f153e76792875ad54c
 --- /dev/null
 +++ b/dist/utils/hosted-search.d.ts
 @@ -0,0 +1,10 @@
@@ -1374,7 +1271,7 @@ index 0000000..a76ae52
 +export declare function validateHostedSearchMessages(messages: readonly Message[]): void;
 diff --git a/dist/utils/hosted-search.js b/dist/utils/hosted-search.js
 new file mode 100644
-index 0000000..b98cb8d
+index 0000000000000000000000000000000000000000..b98cb8d128310273014e4490e9c26144f45b56af
 --- /dev/null
 +++ b/dist/utils/hosted-search.js
 @@ -0,0 +1,97 @@
@@ -1477,7 +1374,7 @@ index 0000000..b98cb8d
 +}
 diff --git a/dist/utils/local-request-error.d.ts b/dist/utils/local-request-error.d.ts
 new file mode 100644
-index 0000000..a72f65b
+index 0000000000000000000000000000000000000000..a72f65b33c64b89f118a59bd286e62624711fd90
 --- /dev/null
 +++ b/dist/utils/local-request-error.d.ts
 @@ -0,0 +1,15 @@
@@ -1498,7 +1395,7 @@ index 0000000..a72f65b
 +export declare function prepareLocalRequest<T>(phase: LocalRequestErrorPhase, prepare: () => T): T;
 diff --git a/dist/utils/local-request-error.js b/dist/utils/local-request-error.js
 new file mode 100644
-index 0000000..4d276dd
+index 0000000000000000000000000000000000000000..4d276ddc8caee98dfeeeeaa9bcd234ad63dc414b
 --- /dev/null
 +++ b/dist/utils/local-request-error.js
 @@ -0,0 +1,38 @@
@@ -1542,7 +1439,7 @@ index 0000000..4d276dd
 +}
 diff --git a/dist/utils/local-request-stream.d.ts b/dist/utils/local-request-stream.d.ts
 new file mode 100644
-index 0000000..879b78c
+index 0000000000000000000000000000000000000000..879b78cbecb0cc2c4322049ed2c7d61f77be9375
 --- /dev/null
 +++ b/dist/utils/local-request-stream.d.ts
 @@ -0,0 +1,3 @@
@@ -1551,7 +1448,7 @@ index 0000000..879b78c
 +export declare function withLocalRequestErrors(model: Model<Api>, options: { signal?: AbortSignal } | undefined, prepare: () => AssistantMessageEventStream): AssistantMessageEventStream;
 diff --git a/dist/utils/local-request-stream.js b/dist/utils/local-request-stream.js
 new file mode 100644
-index 0000000..5c63b88
+index 0000000000000000000000000000000000000000..5c63b882ae4cb618e964c5d2ce8d3c18e0fe4688
 --- /dev/null
 +++ b/dist/utils/local-request-stream.js
 @@ -0,0 +1,24 @@

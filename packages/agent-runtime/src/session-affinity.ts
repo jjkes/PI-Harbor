@@ -131,17 +131,11 @@ export function withSessionPromptCacheKey(input: {
 }
 
 /**
- * `options` with session identity appended at the request boundary. Responses
- * already emits `session_id`, but common reverse proxies drop underscore
- * headers; add the stable hyphenated alias for custom endpoints. Completions
+ * `options` with session identity appended at the request boundary. Pi now
+ * emits `session-id` for Responses. Keep the legacy `session_id` on custom
+ * gateways alongside the proxy-safe affinity alias. Completions
  * gets its missing body key after every other `onPayload` hook, so a
  * payload-rewriting extension cannot drop it.
- *
- * An endpoint that is not stamped, or a wire API with no body channel, gets
- * its options back unchanged — no hook is installed and the request object
- * stays the one the caller built. A stamped endpoint takes the hook even for a
- * caller with no session id; there the hook adds nothing and the adapter keeps
- * its own payload.
  */
 export function withSessionAffinityOptions(
   options: SimpleStreamOptions,
@@ -159,7 +153,9 @@ export function withSessionAffinityOptions(
   let nextOptions = options;
   if (sessionId && SESSION_AFFINITY_OPTION_HEADER_APIS.has(input.api)) {
     const headers = { ...(options.headers ?? {}) };
-    for (const key of Object.keys(headers)) {
+    const keys = Object.keys(headers);
+    if (!keys.some(key => key.toLowerCase() === "session_id")) headers.session_id = sessionId;
+    for (const key of keys) {
       if (key.toLowerCase() === "x-session-affinity") delete headers[key];
     }
     nextOptions = {

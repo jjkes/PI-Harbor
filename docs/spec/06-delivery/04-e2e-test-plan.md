@@ -215,6 +215,28 @@
   remote sessions itself. The compaction-checkpoint and Host-unavailable steps
   are covered by the replay, IPC, and render tests above.
 
+### E2E-PI-1100-kernel-upgrade
+
+- **Preconditions:** Install the exact Pi 1.10.0 release group and three patches
+  with `pnpm install --frozen-lockfile`. Use isolated profiles and local fixtures.
+- **Steps:** Run the Runtime suite, Desktop About and bundle tests, then
+  `pnpm test:e2e:hosted-search`, `node scripts/e2e-fixed-tool-declarations.mjs`
+  and `pnpm test:e2e:trusted-extensions`. Cancel a batch and continue, resume
+  native v3 sessions, and capture the two typed and legacy OpenRouter requests.
+- **Expected:** Each cancelled tool has a result in order. Explicit warming
+  choices survive, otherwise native warming runs only during active requests.
+  Typed images use the advertised route once; untyped OpenRouter bindings use
+  chat completions. Custom Responses gateways keep their legacy session header.
+  Flash keeps prompt updates in place; V4 Pro merges them into the leading prompt.
+  Search replay, compaction, tool activation and extension hooks survive restart.
+- **Coverage:** `runtime.test.ts`, `native-pi-session.test.ts`, `pi-images.test.ts`,
+  `session-affinity.test.ts`, `flash-transcript.test.ts`, `pi-patch-hash.test.mjs`
+  and the three offline suites above.
+- **Specs:** [Pi dependency boundary](../02-architecture/06-pi-runtime-dependency-boundary.md).
+- **Acceptance:** Offline Runtime, isolated sidecar and Electron checks.
+- **Milestone:** Maintenance.
+- **Status:** Working-tree results in `docs/project/pi-1100-adoption.md`.
+
 ### E2E-PI-150-kernel-upgrade
 
 - **Preconditions:** Exact Pi 1.5.0 release-group pins (including
@@ -11491,6 +11513,7 @@ must keep splitting are covered by `markdown-blocks.test.mjs`.
 | Quality (turn changed-files disclosure) | E2E-CHAT-turn-changed-files-summary |
 | C / E / G / Quality — Pi kernel upgrade | E2E-PI-130-kernel-upgrade |
 | C / E / G / Quality — Pi kernel upgrade | E2E-PI-140-kernel-upgrade |
+| C / E / G / Quality — Pi kernel upgrade | E2E-PI-1100-kernel-upgrade |
 | C — Conversation & stream (IME slash alias) | E2E-255 |
 | E — Tools & permissions (Skill residency) | E2E-254 |
 | Quality (Skill residency and IME slash alias) | E2E-254, E2E-255 |

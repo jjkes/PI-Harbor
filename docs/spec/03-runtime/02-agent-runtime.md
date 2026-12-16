@@ -1625,7 +1625,7 @@ payload hook keeps its own object and its return value still wins.
 ### 6.3 Session identity for endpoints the adapters leave anonymous (issue #1634)
 
 pi-ai supplies a conversation id by itself only where a vendor published one:
-the Responses adapters send `session_id` and `x-client-request-id` on each
+the OpenAI Responses adapter sends `session-id` and `x-client-request-id` on each
 request, and the Chat Completions and Anthropic Messages adapters send their
 session headers only while `compat.sendSessionAffinityHeaders` is set, which
 defaults to OpenRouter. The Chat Completions body key is narrower still,
@@ -1646,8 +1646,9 @@ and not on the OpenCode path that already carries its own session header
   `sessionAffinityFormat: "openai"`, so the adapter writes `x-session-affinity`
   and `x-client-request-id` beside `session_id`. That default is spread under
   the row's own `compat`, so an explicit catalog entry still wins.
-- A custom Responses endpoint keeps the adapter's existing `session_id`,
-  `x-client-request-id`, and `prompt_cache_key`; agent-runtime adds the stable
+- A custom Responses endpoint keeps the adapter's `session-id`,
+  `x-client-request-id`, and `prompt_cache_key`. Agent Runtime supplies the
+  legacy `session_id` unless explicitly configured, and adds the stable
   `x-session-affinity` alias through stream options so a reverse proxy can
   route the session after dropping underscore headers.
 - A Chat Completions request body that carries no `prompt_cache_key` gains the

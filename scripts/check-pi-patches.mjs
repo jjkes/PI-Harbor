@@ -25,7 +25,7 @@ function parseArgs(argv) {
 }
 
 const root = parseArgs(process.argv.slice(2));
-const targetVersion = "1.5.0";
+const targetVersion = "1.10.0";
 const entries = [
   {
     name: "@earendil-works/pi-agent-core",
@@ -79,18 +79,16 @@ for (const entry of entries) {
 }
 
 const piAiPatch = readFileSync(join(root, entries[1].patch), "utf8");
-const patchedDeepseekCatalogLine = piAiPatch
-  .split("\n")
-  .find((line) => line.startsWith('+{"openai-completions":') && line.includes('"chat:deepseek-flash"'));
-if (!patchedDeepseekCatalogLine) {
-  throw new Error("Pi AI patch is missing its DeepSeek Flash transcript-capability record");
-}
-const patchedDeepseekCatalog = JSON.parse(patchedDeepseekCatalogLine.slice(1));
-if (
-  patchedDeepseekCatalog["openai-completions"]?.["chat:deepseek-flash"]?.baseUrl !== "https://api.deepseek.com" ||
-  patchedDeepseekCatalog["openai-completions"]?.["chat:deepseek-flash"]?.compat?.supportsMidConvoSystemMessages !== true
-) {
-  throw new Error("Pi AI patch must scope mid-conversation system support to the published DeepSeek Flash endpoint");
+// Pi now publishes both transcript policies. Verify the installed catalog rather
+// than requiring a Desktop patch that would overwrite the upstream records.
+const deepseek = JSON.parse(readFileSync(
+  join(root, entries[1].packagePath, "dist/providers/data/deepseek.json"), "utf8",
+))["openai-completions"];
+const flash = deepseek?.["chat:deepseek-flash"];
+const pro = deepseek?.["chat:deepseek-v4-pro"];
+if (flash?.baseUrl !== "https://api.deepseek.com" || flash.compat?.supportsMidConvoSystemMessages !== true ||
+    pro?.baseUrl !== "https://api.deepseek.com" || pro.compat?.supportsMidConvoSystemMessages === true) {
+  throw new Error("Installed DeepSeek catalog must allow in-place system updates for Flash and merge them for V4 Pro");
 }
 for (const declarationPath of [
   "dist/index.d.ts",

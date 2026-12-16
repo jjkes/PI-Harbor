@@ -30,6 +30,25 @@ it("dispatches native OpenRouter through Pi once, preserving every image, text a
   expect(operations[0]).toMatchObject({ text: ["Two views"], responseId: "response-1", usage: { inputTokens: 10, outputTokens: 20 } });
 });
 
+it.each(["openrouter-chat-images", "openrouter-images"])("routes a typed %s model to its advertised endpoint", async api => {
+  const known = openrouterProvider().getAllModels!().find((model): model is ImageModel<string> =>
+    model.type === "image" && model.api === api);
+  expect(known).toBeDefined();
+  const chat = api === "openrouter-chat-images";
+  const transport = vi.fn<typeof fetch>().mockResolvedValue(chat ? nativeResponse() : Response.json({ data: [{ b64_json: png, media_type: "image/png" }] }));
+  const results = await generateImageBatch({
+    endpoint: { ...endpoint, vendorKey: "openrouter", modelId: known!.id, nativeModel: known,
+      authKind: "oauth", resolveAuth: async () => ({ apiKey: "oauth-fixture" }) },
+    input, signal: signal(), save, fetchImpl: transport,
+  });
+  expect(transport).toHaveBeenCalledTimes(1);
+  const [url, init] = transport.mock.calls[0];
+  expect(String(url)).toBe(`${endpoint.baseUrl}/${chat ? "chat/completions" : "images"}`);
+  expect(new Headers(init?.headers).get("authorization")).toBe("Bearer oauth-fixture");
+  expect(JSON.parse(String(init?.body))).toMatchObject(chat ? { stream: false } : { prompt: "draw", response_format: "b64_json" });
+  expect(results.map(result => result.status)).toEqual(chat ? ["succeeded", "succeeded"] : ["succeeded"]);
+});
+
 it("never retries native billable failures or falls back to the OpenAI adapter", async () => {
   for (const status of [401, 429, 500]) {
     const transport = vi.fn<typeof fetch>().mockImplementation(async () => new Response("secret", { status }));

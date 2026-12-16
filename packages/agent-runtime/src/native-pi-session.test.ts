@@ -532,6 +532,29 @@ describe("native continuation review regressions", () => {
     }
   });
 
+  it.each([undefined, "idle", "streaming", "off"] as const)("keeps native cache warming at the Desktop default or the user's choice (%s)", async cacheWarming => {
+    const f = await configuredFixture();
+    const settingsPath = join(f.agentDir, "settings.json");
+    const settings = JSON.parse(readFileSync(settingsPath, "utf8")) as Record<string, unknown>;
+    writeFileSync(settingsPath, JSON.stringify({ ...settings, cacheWarming }));
+    const service = new NativePiSessionService(f);
+    const modes: string[] = [];
+    const prompt = AgentSession.prototype.prompt;
+    vi.spyOn(AgentSession.prototype, "prompt").mockImplementation(function (this: AgentSession, ...args) {
+      modes.push(this.settingsManager.getCacheWarmingMode());
+      return prompt.apply(this, args);
+    });
+    vi.spyOn(ModelRuntime.prototype, "streamSimple").mockImplementation(() => fauxStream());
+    try {
+      const [summary] = await service.list();
+      await service.prompt(summary.id, "check native cache warming", () => {});
+      expect(modes).toEqual([cacheWarming ?? "streaming"]);
+    } finally {
+      service.disposeAll();
+    }
+    expect(JSON.parse(readFileSync(settingsPath, "utf8")).cacheWarming).toBe(cacheWarming);
+  });
+
   it("uses the real offline credential/catalog and reports missing exact auth/model", async () => {
     const f = await configuredFixture();
     const service = new NativePiSessionService({ agentDir: f.agentDir, sessionRoot: f.sessionRoot });

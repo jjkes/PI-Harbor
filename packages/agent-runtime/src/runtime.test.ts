@@ -818,6 +818,12 @@ describe("parallel file batches", () => {
       const edit = batch.events.find((event) => event.type === "tool_end" && event.toolCallId === "edit-a");
       expect(edit.isError).toBe(true);
       expect(JSON.stringify(edit.result)).toContain("TOOL_ABORTED");
+      await batch.runtime.prompt("Continue without changing the file.");
+      expect(toolResults(batch.requests.at(-1)!)).toMatchObject([
+        { id: "read-a", isError: true },
+        { id: "edit-a", isError: true },
+      ]);
+      expect(batch.entered).toEqual(["read-a"]);
     } finally { await cleanup(batch); }
   });
 

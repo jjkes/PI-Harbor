@@ -11,7 +11,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const patchDependencyCheck = join(here, "check-pi-dependencies.mjs");
 const patchCheck = join(here, "check-pi-patches.mjs");
 
-const TARGET = "1.5.0";
+const TARGET = "1.10.0";
 const PATCHED = [
   {
     name: "@earendil-works/pi-agent-core",
@@ -22,7 +22,6 @@ const PATCHED = [
     name: "@earendil-works/pi-ai",
     markers: ["hostedSearch", "withLocalRequestErrors", "AnthropicOAuthTokenError", "Retry-After"],
     extra: [
-      '+{"openai-completions":{"chat:deepseek-flash":{"baseUrl":"https://api.deepseek.com","compat":{"supportsMidConvoSystemMessages":true}}}}',
       "diff --git a/dist/index.d.ts b/dist/index.d.ts",
       "diff --git a/dist/types.d.ts b/dist/types.d.ts",
       "diff --git a/dist/providers/compat-schema.d.ts b/dist/providers/compat-schema.d.ts",
@@ -152,6 +151,12 @@ function workspace({
   ]) {
     write(dir, `${scope}/node_modules/${name}/package.json`, JSON.stringify({ name, version: TARGET }));
   }
+  write(dir, "packages/agent-runtime/node_modules/@earendil-works/pi-ai/dist/providers/data/deepseek.json", JSON.stringify({
+    "openai-completions": {
+      "chat:deepseek-flash": { baseUrl: "https://api.deepseek.com", compat: { supportsMidConvoSystemMessages: true } },
+      "chat:deepseek-v4-pro": { baseUrl: "https://api.deepseek.com" },
+    },
+  }));
   return dir;
 }
 
@@ -220,6 +225,32 @@ test("check-pi-patches rejects a package that is not installed as a patched inst
     const result = run(patchCheck, dir);
     assert.equal(result.code, 1);
     assert.match(result.stderr, /is not installed as a patched instance/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("check-pi-dependencies accepts unrelated exclusions and rejects stale transitive Pi versions", () => {
+  const dir = workspace();
+  try {
+    const entries = [...RELEASE_AGE_EXCLUDE, "@react-native-community/cli@21.1.2"];
+    write(dir, "pnpm-workspace.yaml", `minimumReleaseAgeExclude:\n${entries.map(name => `  - '${name}'`).join("\n")}\n`);
+    assert.equal(run(patchDependencyCheck, dir).code, 0);
+    write(dir, "pnpm-lock.yaml", `${snapshotSection(dir, PATCHED.map(e => e.name), HASH)}  '@earendil-works/pi-schema@1.5.0': {}\n`);
+    assert.match(run(patchDependencyCheck, dir).stderr, /pi-schema@1\.5\.0/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("check-pi-patches rejects a catalog that enables in-place updates on V4 Pro", () => {
+  const dir = workspace();
+  try {
+    const model = { baseUrl: "https://api.deepseek.com", compat: { supportsMidConvoSystemMessages: true } };
+    write(dir, "packages/agent-runtime/node_modules/@earendil-works/pi-ai/dist/providers/data/deepseek.json", JSON.stringify({
+      "openai-completions": { "chat:deepseek-flash": model, "chat:deepseek-v4-pro": model },
+    }));
+    assert.match(run(patchCheck, dir).stderr, /merge them for V4 Pro/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

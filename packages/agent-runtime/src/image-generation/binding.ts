@@ -1,4 +1,5 @@
 import type { ImageApi, ImageModel, Models } from "@earendil-works/pi-ai";
+import * as openrouterChatImages from "@earendil-works/pi-ai/api/openrouter-chat-images";
 import * as openrouterImages from "@earendil-works/pi-ai/api/openrouter-images";
 import { createAccountModels, type RuntimeProviderConfig } from "../provider-binding.js";
 import { CODEX_IMAGE_VENDOR_KEY } from "@pi-harbor/shared";
@@ -41,14 +42,17 @@ export function createImageBinding(endpoint: ImageEndpoint, downloads: ImageDown
   const providerId = endpoint.vendorKey?.trim() || endpoint.providerId || "pi-harbor-images";
   const codexImages = isCodexImageEndpoint(endpoint);
   const known = codexImages ? undefined : endpoint.nativeModel;
-  if (known && (known.type !== "image" || known.id !== endpoint.modelId || known.api !== "openrouter-images" && known.api !== OPENAI_IMAGES_API))
+  const routerApi = known?.api === "openrouter-images" || known?.api === "openrouter-chat-images"
+    ? known.api : undefined;
+  if (known && (known.type !== "image" || known.id !== endpoint.modelId || (!routerApi && known.api !== OPENAI_IMAGES_API)))
     throw imageError("IMAGE_MODEL_UNAVAILABLE");
-  const native = known?.api === "openrouter-images" || providerId === "openrouter";
+  // Before Pi 1.8, OpenRouter bindings without a typed model used chat completions.
+  const api = routerApi ?? (!known && providerId === "openrouter" ? "openrouter-chat-images" : OPENAI_IMAGES_API);
   // OAuth must have an actual image operation, not an invented entitlement:
   // OpenRouter's native one, or the Codex routes behind the account's token.
   const oauthImageApi = codexImages
     ? !!endpoint.resolveAuth
-    : known?.api === "openrouter-images" && !!endpoint.resolveAuth;
+    : !!routerApi && !!endpoint.resolveAuth;
   if (endpoint.authKind === "oauth" && !oauthImageApi)
     throw imageError("IMAGE_AUTH_UNSUPPORTED");
   const model: ImageModel<ImageApi> = {
@@ -58,7 +62,7 @@ export function createImageBinding(endpoint: ImageEndpoint, downloads: ImageDown
       cost: { input: NaN, output: NaN, cacheRead: NaN, cacheWrite: NaN },
     }),
     id: endpoint.modelId, provider: providerId,
-    api: native ? "openrouter-images" : OPENAI_IMAGES_API,
+    api,
     baseUrl: codexImages ? codexImagesBaseUrl(endpoint.baseUrl) : endpoint.baseUrl,
     headers: endpoint.headers,
   };
@@ -70,8 +74,8 @@ export function createImageBinding(endpoint: ImageEndpoint, downloads: ImageDown
   }, {
     models: [model],
     images: {
-      [model.api]: native
-        ? openrouterImages
+      [api]: api === "openrouter-images" ? openrouterImages
+        : api === "openrouter-chat-images" ? openrouterChatImages
         : openAIImagesAdapter(downloads, codexImages ? "codex-json" : "multipart"),
     },
   });

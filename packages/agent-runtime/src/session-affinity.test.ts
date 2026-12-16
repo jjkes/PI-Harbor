@@ -338,9 +338,18 @@ describe("withSessionAffinityOptions", () => {
     expect(result).not.toBe(options);
     expect(result.headers).toEqual({
       "X-Gateway": "keep",
+      session_id: "session-7",
       "x-session-affinity": "session-7",
     });
     expect(result.temperature).toBe(0);
+  });
+
+  it("preserves a custom gateway's explicit legacy session header regardless of case", () => {
+    const result = withSessionAffinityOptions(
+      { headers: { Session_Id: "gateway-session" } },
+      input({ api: "openai-responses" }),
+    );
+    expect(result.headers).toEqual({ Session_Id: "gateway-session", "x-session-affinity": "session-7" });
   });
 
   it("does not add a Responses affinity header when the caller has no session id", () => {
@@ -559,6 +568,7 @@ describe("the pi-ai Responses adapter's proxy-safe session identity", () => {
     ).result();
 
     expect(sent).toHaveLength(1);
+    expect(sent[0].headers.get("session-id")).toBe("session-42");
     expect(sent[0].headers.get("session_id")).toBe("session-42");
     expect(sent[0].headers.get("x-client-request-id")).toBe("session-42");
     expect(sent[0].headers.get("x-session-affinity")).toBe("session-42");
