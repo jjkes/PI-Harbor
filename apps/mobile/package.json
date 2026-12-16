@@ -1,6 +1,6 @@
 {
   "name": "@pi-harbor/mobile",
-  "version": "0.3.3",
+  "version": "0.4.0",
   "private": true,
   "description": "Pi Harbor on Android: it drives remote Hosts through the account relay and never runs an agent itself (android app design §0.1)",
   "scripts": {

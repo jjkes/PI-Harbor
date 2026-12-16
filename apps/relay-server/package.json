@@ -1,6 +1,6 @@
 {
   "name": "@pi-harbor/relay-server",
-  "version": "0.3.3",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "description": "Account relay (pi-relay): routes end-to-end encrypted traffic between a user's devices and stores encrypted vault objects",

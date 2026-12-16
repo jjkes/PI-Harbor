@@ -1,6 +1,6 @@
 {
   "name": "@pi-harbor/relay-client",
-  "version": "0.3.3",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "description": "Account relay client. ./protocol is the pure protocol core (canonical JSON, strict Ed25519, signing content, ledger fold, pairing codes); ./account is the HTTP account client and its state machine; ./node wires Node crypto, the file store and the file secret protector",

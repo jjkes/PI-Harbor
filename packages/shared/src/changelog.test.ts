@@ -34,7 +34,7 @@ describe("changelog catalog", () => {
 
   it("lists every shipped release newest-first, from this fork's 0.1.1", () => {
     const versions = CHANGELOG.en.map((e) => e.version);
-    expect(versions[0]).toBe("0.3.3");
+    expect(versions[0]).toBe("0.4.0");
     expect(versions.at(-1)).toBe(STABLE_FROM);
     // The fork restarted its version line at 0.1.0, so the fork's 0.1.1 entry
     // sits above upstream's historical 0.1.1 ("First public release",
@@ -49,6 +49,7 @@ describe("changelog catalog", () => {
     // upstream's historical entries for those versions for the same reason as
     // the fork's 0.1.1 and 0.2.0 entries.
     expect(versions).toEqual([
+      "0.4.0",
       "0.3.3",
       "0.3.2",
       "0.3.1",

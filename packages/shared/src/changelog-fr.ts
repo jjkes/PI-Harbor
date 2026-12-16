@@ -2,6 +2,18 @@ import type { ChangelogEntry } from "./changelog.js";
 
 export const frEntries: ChangelogEntry[] = [
   {
+    version: "0.4.0",
+    date: "2026-12-16",
+    highlights: [
+      "Connectez-vous avec le même compte sur le bureau et sur le téléphone, associez le téléphone à un hôte, puis contrôlez depuis la nouvelle application Android les sessions de cet hôte, ses approbations et le mode Équipe.",
+      "La nouvelle application Android de contrôle réunit les appareils et codes d'association, les listes de sessions de l'hôte, la vue de conversation, les notifications, ainsi que l'effectif d'Équipe et le graphe d'appels de l'agent ; le coffre et les clés d'API restent sur le bureau.",
+      "Une clé de récupération peut désormais être générée et vérifiée sur le bureau ; une clé modifiée ne retire l'ancien appareil qu'après l'attente de 72 heures et réenveloppe le coffre sur place.",
+      "Le noyau Pi intégré passe en 1.10.0 et apporte son catalogue de fournisseurs et ses métadonnées d'outils plus récents à l'exécution empaquetée.",
+      "L'outil Browser gagne la saisie de texte de confiance avec la nouvelle action `type`, le sélecteur d'élément qui choisit un élément d'un clic, et un mode d'approbation manuelle avant toute modification de la page.",
+      "Un tour d'Agent ne s'arrête plus pendant la remise de son rapport de progression, et seule la déclaration de clôture de l'agent décide si le tour continue.",
+    ],
+  },
+  {
     version: "0.3.3",
     date: "2026-11-25",
     highlights: [

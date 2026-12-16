@@ -2,6 +2,18 @@ import type { ChangelogEntry } from "./changelog.js";
 
 export const deEntries: ChangelogEntry[] = [
   {
+    version: "0.4.0",
+    date: "2026-12-16",
+    highlights: [
+      "Mit demselben Konto auf Desktop und Telefon anmelden, das Telefon an einen Host koppeln und dessen Sitzungen, Freigaben und Team-Modus über die neue Android-App steuern.",
+      "Die neue Android-Steuerungs-App bringt Geräte und Kopplungscodes, Host-Sitzungslisten, die Unterhaltungsansicht, Benachrichtigungen sowie Team-Roster und Agent-Aufrufgraph mit; Tresor und API-Schlüssel bleiben auf dem Desktop.",
+      "Ein Wiederherstellungsschlüssel kann jetzt auf dem Desktop erzeugt und geprüft werden; ein geänderter Schlüssel entfernt das alte Gerät erst nach der 72-stündigen Wartezeit und umschließt den Tresor neu an Ort und Stelle.",
+      "Der integrierte Pi-Kern wurde auf 1.10.0 aktualisiert und bringt den neueren Anbieterkatalog und Werkzeug-Metadaten in die mitgelieferte Laufzeit.",
+      "Das Browser-Werkzeug erhält vertrauenswürdige Texteingabe über die neue Aktion `type`, die Elementauswahl per Klick auf ein Element und einen manuellen Freigabemodus vor Seitenänderungen.",
+      "Ein Agent-Turn bleibt am Leben, während sein Fortschrittsbericht noch zugestellt wird, und nur die eigene Abschlussaussage des Agenten entscheidet, ob der Turn weiterläuft.",
+    ],
+  },
+  {
     version: "0.3.3",
     date: "2026-11-25",
     highlights: [

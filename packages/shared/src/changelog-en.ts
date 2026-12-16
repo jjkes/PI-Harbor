@@ -2,6 +2,18 @@ import type { ChangelogEntry } from "./changelog.js";
 
 export const enEntries: ChangelogEntry[] = [
   {
+    version: "0.4.0",
+    date: "2026-12-16",
+    highlights: [
+      "Sign in with the same account on the desktop and on your phone, pair the phone to a Host, and control that Host's sessions, approvals, and Team mode from the new Android app.",
+      "The new Android controller app ships with devices and pairing codes, host session lists, the conversation view, notifications, and the Team roster and agent call graph, while the vault and API keys stay on the desktop.",
+      "A recovery key can now be generated and reviewed on the desktop; a changed key removes the old device only after the 72-hour wait and re-wraps the vault in place.",
+      "The built-in Pi kernel is upgraded to 1.10.0, bringing its newer provider catalog and tool metadata into the bundled runtime.",
+      "The Browser tool gains trusted text insertion with the new `type` action, the element picker that selects an element by clicking it, and a manual approval mode for page mutation.",
+      "An Agent turn now stays alive while its progress report is still being delivered, and only the agent's own closing statement decides whether the turn continues.",
+    ],
+  },
+  {
     version: "0.3.3",
     date: "2026-11-25",
     highlights: [

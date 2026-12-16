@@ -2,6 +2,18 @@ import type { ChangelogEntry } from "./changelog.js";
 
 export const esEntries: ChangelogEntry[] = [
   {
+    version: "0.4.0",
+    date: "2026-12-16",
+    highlights: [
+      "Inicia sesión con la misma cuenta en el escritorio y en el teléfono, empareja el teléfono con un Host y controla las sesiones de ese Host, sus aprobaciones y el modo Equipo desde la nueva app de Android.",
+      "La nueva app controladora para Android incluye dispositivos y códigos de emparejamiento, listas de sesiones del host, la vista de conversación, notificaciones, y la plantilla de Equipo y el grafo de llamadas del agente; la bóveda y las claves de API siguen en el escritorio.",
+      "Ahora se puede generar y revisar una clave de recuperación en el escritorio; al cambiar la clave, el dispositivo antiguo solo se elimina tras la espera de 72 horas y la bóveda se vuelve a envolver en su sitio.",
+      "El núcleo Pi integrado se actualiza a 1.10.0 y lleva a la ejecución empaquetada su catálogo de proveedores y metadatos de herramientas más recientes.",
+      "La herramienta Browser añade la inserción de texto de confianza con la nueva acción `type`, el selector de elementos que elige un elemento al hacer clic en él y un modo de aprobación manual antes de modificar la página.",
+      "Un turno del Agente ya no termina mientras se entrega su informe de progreso, y solo la declaración de cierre del propio agente decide si el turno continúa.",
+    ],
+  },
+  {
     version: "0.3.3",
     date: "2026-11-25",
     highlights: [

@@ -2,6 +2,18 @@ import type { ChangelogEntry } from "./changelog.js";
 
 export const ptBREntries: ChangelogEntry[] = [
   {
+    version: "0.4.0",
+    date: "2026-12-16",
+    highlights: [
+      "Entre com a mesma conta no desktop e no celular, pareie o celular a um Host e controle as sessões desse Host, suas aprovações e o modo Equipe pelo novo app Android.",
+      "O novo app controlador para Android traz dispositivos e códigos de pareamento, listas de sessões do host, a visualização da conversa, notificações e o elenco da Equipe e o grafo de chamadas do agente; o cofre e as chaves de API continuam no desktop.",
+      "Agora é possível gerar e revisar uma chave de recuperação no desktop; uma chave alterada só remove o dispositivo antigo depois da espera de 72 horas e reembrulha o cofre no lugar.",
+      "O kernel Pi integrado é atualizado para 1.10.0, levando ao runtime empacotado o catálogo de provedores e os metadados de ferramentas mais recentes.",
+      "A ferramenta Browser ganha inserção de texto confiável com a nova ação `type`, o seletor de elementos que escolhe um elemento ao clicá-lo e um modo de aprovação manual antes de alterar a página.",
+      "Um turno do Agente não termina mais enquanto seu relatório de progresso está sendo entregue, e só a declaração de encerramento do próprio agente decide se o turno continua.",
+    ],
+  },
+  {
     version: "0.3.3",
     date: "2026-11-25",
     highlights: [

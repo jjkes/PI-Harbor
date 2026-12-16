@@ -2,6 +2,18 @@ import type { ChangelogEntry } from "./changelog.js";
 
 export const trEntries: ChangelogEntry[] = [
   {
+    version: "0.4.0",
+    date: "2026-12-16",
+    highlights: [
+      "Masaüstünde ve telefonunuzda aynı hesapla oturum açın, telefonu bir Ana Bilgisayara eşleştirin ve yeni Android uygulamasından o Ana Bilgisayarın oturumlarını, onaylarını ve Takım modunu yönetin.",
+      "Yeni Android denetleyici uygulaması; cihazlar ve eşleştirme kodları, ana bilgisayar oturum listeleri, konuşma görünümü, bildirimler, Takım kadrosu ve ajan çağrı grafiğiyle gelir; kasa ve API anahtarları masaüstünde kalır.",
+      "Artık masaüstünde bir kurtarma anahtarı oluşturulup gözden geçirilebilir; değişen anahtar eski cihazı yalnızca 72 saatlik bekleyişten sonra kaldırır ve kasayı yerinde yeniden sarar.",
+      "Yerleşik Pi çekirdeği 1.10.0'a yükseltildi; daha yeni sağlayıcı kataloğu ve araç üst verisi paketlenen çalışma zamanına taşındı.",
+      "Tarayıcı aracı yeni `type` eylemiyle güvenilir metin girişi, bir öğeye tıklayarak seçme olanağı tanıyan öğe seçici ve sayfa değişikliğinden önce el ile onay modu kazanır.",
+      "Bir Ajan turu ilerleme raporu hâlâ iletiliyorken artık sona ermez; turun devam edip etmeyeceğine yalnızca ajanın kendi kapanış ifadesi karar verir.",
+    ],
+  },
+  {
     version: "0.3.3",
     date: "2026-11-25",
     highlights: [
