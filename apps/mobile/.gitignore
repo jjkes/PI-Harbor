@@ -7,6 +7,9 @@ android/app/build/
 android/build/
 *.keystore
 !debug.keystore
+*.jks
+# Release signing credentials (storeFile/storePassword/keyAlias/keyPassword).
+android/keystore.properties
 .metro-health-check*
 
 # Machine-local SDK path, written by the build.

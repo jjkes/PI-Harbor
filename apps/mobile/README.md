@@ -416,8 +416,36 @@ JAVA_HOME=/path/to/jdk17 ANDROID_HOME=$HOME/Library/Android/sdk \
   ./gradlew assembleDebug            # app/build/outputs/apk/debug/app-debug.apk
 ```
 
-`android/local.properties` (gitignored) holds this machine's `sdk.dir`. The
-release variant is deliberately unsigned until MC-15 picks a distribution key.
+`android/local.properties` (gitignored) holds this machine's `sdk.dir`.
+
+### Release signing
+
+The release variant stays unsigned unless a distribution key is supplied from
+outside the repository. Provide it through the `PI_HARBOR_ANDROID_KEYSTORE`,
+`PI_HARBOR_ANDROID_KEYSTORE_PASSWORD`, `PI_HARBOR_ANDROID_KEY_ALIAS` and
+`PI_HARBOR_ANDROID_KEY_PASSWORD` environment variables, or through an ignored
+`apps/mobile/android/keystore.properties` with `storeFile`, `storePassword`,
+`keyAlias` and `keyPassword`.
+
+```bash
+# Once: create the distribution key and keep it (plus its passwords) backed up.
+keytool -genkeypair -keystore ~/keys/pi-harbor-release.jks -alias pi-harbor \
+  -keyalg RSA -keysize 4096 -validity 10000
+
+# Every release: bump versionCode in app/build.gradle, then build.
+cd apps/mobile/android
+JAVA_HOME=/path/to/jdk17 ANDROID_HOME=$HOME/Library/Android/sdk \
+  PI_HARBOR_ANDROID_KEYSTORE=$HOME/keys/pi-harbor-release.jks \
+  PI_HARBOR_ANDROID_KEY_ALIAS=pi-harbor \
+  ./gradlew assembleRelease          # signed app/build/outputs/apk/release/app-release.apk
+```
+
+The Gradle build aligns and signs (v2/v3) the APK itself, so no manual
+`zipalign`/`apksigner` step is needed. Check the certificate with
+`$ANDROID_HOME/build-tools/36.0.0/apksigner verify --print-certs app/build/outputs/apk/release/app-release.apk`.
+Losing the key means installed copies can never be updated by a new build;
+a differently signed APK needs the old one uninstalled first. If the app is
+published on Google Play, use Play App Signing with this key as the upload key.
 
 If Maven Central trickles on your network, pass a local mirror init script with
 `-I`. It is not committed: the project keeps only the official repositories.

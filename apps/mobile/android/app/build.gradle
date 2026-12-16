@@ -2,6 +2,30 @@ apply plugin: "com.android.application"
 apply plugin: "org.jetbrains.kotlin.android"
 apply plugin: "com.facebook.react"
 
+/*
+ * Distribution signing stays outside the repository: a keystore and its
+ * passwords never belong in git. Provide them through the
+ * PI_HARBOR_ANDROID_KEYSTORE / _KEYSTORE_PASSWORD / _KEY_ALIAS / _KEY_PASSWORD
+ * environment variables, or through an ignored
+ * apps/mobile/android/keystore.properties with storeFile, storePassword,
+ * keyAlias and keyPassword. Without a complete set the release variant stays
+ * unsigned, as before (MC-15).
+ */
+def releaseSigningFile = rootProject.file("keystore.properties")
+def releaseSigningProperties = new Properties()
+if (releaseSigningFile.exists()) {
+    releaseSigningFile.withInputStream { releaseSigningProperties.load(it) }
+}
+def releaseSigningValue = { String key, String envName ->
+    def fromEnvironment = System.getenv(envName)
+    return fromEnvironment ? fromEnvironment : releaseSigningProperties.getProperty(key)
+}
+def releaseStoreFile = releaseSigningValue("storeFile", "PI_HARBOR_ANDROID_KEYSTORE")
+def releaseStorePassword = releaseSigningValue("storePassword", "PI_HARBOR_ANDROID_KEYSTORE_PASSWORD")
+def releaseKeyAlias = releaseSigningValue("keyAlias", "PI_HARBOR_ANDROID_KEY_ALIAS")
+def releaseKeyPassword = releaseSigningValue("keyPassword", "PI_HARBOR_ANDROID_KEY_PASSWORD")
+def hasReleaseSigning = [releaseStoreFile, releaseStorePassword, releaseKeyAlias, releaseKeyPassword].every { it }
+
 /**
  * This is the configuration block to customize your React Native Android app.
  * By default you don't need to apply any configuration, just uncomment the lines you need.
@@ -63,6 +87,14 @@ android {
             keyAlias 'androiddebugkey'
             keyPassword 'android'
         }
+        if (hasReleaseSigning) {
+            release {
+                storeFile rootProject.file(releaseStoreFile)
+                storePassword releaseStorePassword
+                keyAlias releaseKeyAlias
+                keyPassword releaseKeyPassword
+            }
+        }
     }
 
     buildTypes {
@@ -71,10 +103,13 @@ android {
         }
         release {
             /*
-             * No signing config: a release package is signed by the packager's own
-             * key (§6 of the android design; packaging is MC-15). Keeping the debug
-             * key here would ship a build anyone can re-sign.
+             * Signed with the distribution key when one is configured (MC-15).
+             * Without it the package stays unsigned: keeping the debug key here
+             * would ship a build anyone can re-sign.
              */
+            if (hasReleaseSigning) {
+                signingConfig signingConfigs.release
+            }
             minifyEnabled enableProguardInReleaseBuilds
             proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
         }
