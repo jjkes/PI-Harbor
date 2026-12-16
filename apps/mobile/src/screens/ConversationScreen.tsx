@@ -209,7 +209,7 @@ export function ConversationScreen({ link, sessionId, hostId, hostLabel, onRefre
         <View style={[styles.promptDock, { backgroundColor: p.background, borderColor: p.border }]}>
           <ScrollView style={styles.promptScroll} contentContainerStyle={styles.promptDockBody}
             keyboardShouldPersistTaps="handled">
-            <PromptCards prompts={view.prompts} hostLabel={hostLabel} t={t} theme={theme} />
+            <PromptCards prompts={view.prompts} permission={view.permission} hostLabel={hostLabel} t={t} theme={theme} />
           </ScrollView>
         </View>
       )}

@@ -4083,7 +4083,6 @@ importConfirm: "가져온 확장은 에이전트 프로세스 안에서 에이�
       teamGates: "품질 게이트",
       teamLoadFailed: "팀 모드를 불러오지 못했습니다.",
       teamToggleFailed: "팀 모드를 전환하지 못했습니다. 다시 시도하세요.",
-      deviceAuthUnavailable: "기기 인증을 사용할 수 없습니다. 먼저 휴대폰에 화면 잠금(PIN, 패턴, 비밀번호 또는 생체 인식)을 설정한 뒤 다시 시도하거나 호스트에서 승인하세요.",
     },
     devices: {
       pairingBusy: "다른 페어링 요청이 아직 진행 중입니다. 먼저 완료하거나 취소하세요.",

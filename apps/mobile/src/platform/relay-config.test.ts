@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,15 +8,12 @@ import { describe, expect, it } from "vitest";
 import { isValidRelayOrigin, relayIsConfigured, resolveBuildRelayConfig } from "./relay-config";
 
 /*
- * T-MC-04 and the runtime half of T-MC-03 (android app design §1.3, §1.4): what
- * the app bundles is byte-for-byte what `scripts/relay-config.mjs` produces, and
- * the app treats anything else as unconfigured rather than connecting somewhere
- * the build never approved.
+ * Exercise the generator in isolation. Validation must not replace the build's
+ * configured origin with a development default or assume one has been selected.
  */
 
 const appRoot = new URL("../../", import.meta.url);
 const repoRoot = new URL("../../../../", import.meta.url);
-const generated = fileURLToPath(new URL("src/generated/relay-config.ts", appRoot));
 
 function generateInto(directory: string): string {
   const output = join(directory, "relay-config.ts");
@@ -24,23 +21,27 @@ function generateInto(directory: string): string {
     process.execPath,
     [
       fileURLToPath(new URL("scripts/relay-config.mjs", repoRoot)),
-      // The checked-in `config/relay.json` is a development loopback origin, so
-      // the app's default build is the development build (§1.2).
       "--dev",
       "--root",
       fileURLToPath(repoRoot),
       "--out",
       output,
     ],
-    { stdio: "pipe" },
+    { stdio: "pipe", env: { ...process.env, PI_RELAY_ORIGIN: "https://relay.example.com", PI_RELAY_DISPLAY_NAME: "" } },
   );
   return readFileSync(output, "utf8");
 }
 
 describe("generated relay configuration", () => {
-  it("is exactly what the build script writes", () => {
+  it("keeps the selected HTTPS origin even in a development bundle", () => {
     const directory = mkdtempSync(join(tmpdir(), "pi-relay-config-"));
-    expect(generateInto(directory)).toBe(readFileSync(generated, "utf8"));
+    try {
+      const source = generateInto(directory);
+      expect(source).toContain('"relayOrigin": "https://relay.example.com"');
+      expect(source).not.toContain("127.0.0.1");
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   it("is not committed: the build produces it", () => {

@@ -2,7 +2,11 @@
 
 - Status: Accepted for implementation; amended by
   [remote-session-approvals](remote-session-approvals.md) (default
-  `localApprovalOnly: false`, plan/goal approval with an explicit mode)
+  `localApprovalOnly: false`, plan/goal approval with an explicit mode) and
+  [remote-approval-parity](remote-approval-parity.md). The latter supersedes
+  the two-choice tool limit and the Android confirmation step below: an
+  authorized approver may also grant `allow-session` when offered, and a tap
+  submits an approval or answer without an OS prompt.
 - Amends: [ADR 0356](0356-relay-turn-controls-and-local-queue-review.md)
 
 ## Context

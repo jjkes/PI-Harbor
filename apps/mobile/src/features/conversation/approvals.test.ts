@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   answersFor,
   approvalCard,
-  approvalPermissionMode,
+  approvalChoices,
   inputCard,
   PHONE_CONTRACT_DECISIONS,
   PHONE_TOOL_DECISIONS,
@@ -13,9 +13,10 @@ import {
 } from "./approvals";
 
 /*
- * A-09 and A-10 (android app design §5.5): the phone offers only the decisions it
- * can honour, and a device the Host did not make an approver gets a read-only card
- * instead of buttons the Host would refuse.
+ * A-09 and A-10 (android app design §5.5): the phone offers the same approval
+ * vocabulary as Desktop, limited to the decisions the Host lists, and a device
+ * the Host did not make an approver gets a read-only card instead of buttons the
+ * Host would refuse.
  */
 
 function approval(overrides: Partial<RacpApprovalRequest> = {}): RacpApprovalRequest {
@@ -47,13 +48,20 @@ function input(overrides: Partial<RacpInputRequest> = {}): RacpInputRequest {
 }
 
 describe("A-09, a tool approval", () => {
-  it("offers allow-once and deny, never a session-wide permission", () => {
+  it("offers Desktop's tool decisions: allow once, allow for this chat and deny", () => {
     const card = approvalCard(approval(), { isApprover: true });
 
-    expect(card.decisions).toEqual(["allow-once", "deny"]);
-    // The phone has no "always allow" (§5.5), so the Host's offer cannot leak in.
-    expect(card.decisions).not.toContain("allow-session");
-    expect(PHONE_TOOL_DECISIONS).toEqual(["allow-once", "deny"]);
+    expect(card.choices).toEqual([
+      { decision: "allow-once" },
+      { decision: "allow-session" },
+      { decision: "deny" },
+    ]);
+    expect(PHONE_TOOL_DECISIONS).toEqual(["allow-once", "allow-session", "deny"]);
+  });
+
+  it("never offers a decision the Host does not list", () => {
+    const card = approvalCard(approval({ allowedDecisions: ["allow-once", "deny"] }), { isApprover: true });
+    expect(card.choices).toEqual([{ decision: "allow-once" }, { decision: "deny" }]);
   });
 
   it("keeps the Host's summary whole and shows the risk", () => {
@@ -65,36 +73,42 @@ describe("A-09, a tool approval", () => {
   it("is read-only when this device is not an approver", () => {
     const card = approvalCard(approval(), { isApprover: false });
     expect(card.readOnly).toBe(true);
-    expect(card.decisions).toEqual([]);
+    expect(card.choices).toEqual([]);
   });
 
   it("only offers what the Host actually allows", () => {
     const card = approvalCard(approval({ allowedDecisions: ["deny"] }), { isApprover: true });
-    expect(card.decisions).toEqual(["deny"]);
+    expect(card.choices).toEqual([{ decision: "deny" }]);
   });
 });
 
 describe("A-09, a plan or goal approval", () => {
-  it("offers approve and reject with an offered permission mode", () => {
+  it("offers one approve choice per offered mode in Desktop's order, then reject", () => {
     const request = approval({
-      kind: "plan", allowedDecisions: ["approve", "reject"], allowedPermissionModes: ["ask", "accept-edits"],
+      kind: "plan", allowedDecisions: ["approve", "reject"], allowedPermissionModes: ["accept-edits", "ask"],
     });
     const card = approvalCard(request, { isApprover: true });
-    expect(card.decisions).toEqual(["approve", "reject"]);
+    expect(card.choices).toEqual([
+      { decision: "approve", permissionMode: "ask" },
+      { decision: "approve", permissionMode: "accept-edits" },
+      { decision: "reject" },
+    ]);
     expect(PHONE_CONTRACT_DECISIONS).toEqual(["approve", "reject"]);
-    expect(approvalPermissionMode(request)).toBe("ask");
   });
 
-  it("uses another offered mode and refuses approve when no valid mode is offered", () => {
+  it("offers another offered mode and refuses approve when no valid mode is offered", () => {
     const auto = approval({ kind: "goal", allowedDecisions: ["approve", "reject"], allowedPermissionModes: ["auto"] });
-    expect(approvalPermissionMode(auto)).toBe("auto");
-    expect(approvalCard(auto, { isApprover: true }).decisions).toEqual(["approve", "reject"]);
+    expect(approvalChoices(auto)).toEqual([{ decision: "approve", permissionMode: "auto" }, { decision: "reject" }]);
+    // An empty mode list makes the contract request incoherent: read-only.
     const empty = approval({ kind: "goal", allowedDecisions: ["approve", "reject"], allowedPermissionModes: [] });
-    expect(approvalCard(empty, { isApprover: true }).decisions).toEqual([]);
+    expect(approvalCard(empty, { isApprover: true })).toMatchObject({ choices: [], readOnly: true });
+    // An unknown mode is not offered; reject stays available.
     const invalid = approval({
       kind: "goal", allowedDecisions: ["approve", "reject"], allowedPermissionModes: ["bogus"] as never,
     });
-    expect(approvalCard(invalid, { isApprover: true }).decisions).toEqual(["reject"]);
+    expect(approvalCard(invalid, { isApprover: true }).choices).toEqual([{ decision: "reject" }]);
+    const onlyApprove = approval({ kind: "goal", allowedDecisions: ["approve"], allowedPermissionModes: ["bogus"] as never });
+    expect(approvalCard(onlyApprove, { isApprover: true })).toMatchObject({ choices: [], readOnly: true });
   });
 });
 

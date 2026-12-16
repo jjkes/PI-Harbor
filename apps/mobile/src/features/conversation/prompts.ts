@@ -1,13 +1,13 @@
 import type { RacpApprovalRequest, RacpEventEnvelope, RacpInputRequest, RacpSessionSnapshot } from "@pi-harbor/shared";
 import type { RelayControls } from "../hosts/host-link";
-import { type ApprovalCard, type InputCard, type PhoneDecision, answersFor, approvalCard, inputCard } from "./approvals";
+import { type ApprovalCard, type ApprovalChoice, type InputCard, answersFor, approvalCard, inputCard } from "./approvals";
 
 type Request = RacpApprovalRequest | RacpInputRequest;
 type Choices = ReadonlyMap<string, readonly string[]>;
 type Pending = { request: Request; choices: Choices };
 
 export type ConversationPrompts = {
-  readonly approvals: readonly (ApprovalCard & { decide(decision: PhoneDecision): Promise<void> })[];
+  readonly approvals: readonly (ApprovalCard & { decide(choice: ApprovalChoice): Promise<void> })[];
   readonly inputs: readonly (InputCard & {
     readonly choices: Choices;
     edit(questionId: string, value: string): void;
@@ -15,11 +15,15 @@ export type ConversationPrompts = {
   })[];
   readonly workspace?: string;
   readonly pending: boolean;
-  readonly notice: "failed" | "resolved" | "device-unavailable" | null;
+  readonly notice: "failed" | "resolved" | null;
 };
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function sameChoice(left: ApprovalChoice, right: ApprovalChoice): boolean {
+  return left.decision === right.decision && left.permissionMode === right.permissionMode;
 }
 
 function id(value: unknown): value is string {
@@ -44,10 +48,6 @@ function valid(value: Record<string, unknown>, kind: "approval" | "input"): valu
     value.questions.every(q => record(q) && id(q.id) && typeof q.question === "string" &&
       strings(q.options) && typeof q.multiSelect === "boolean") &&
     new Set(value.questions.map(q => q.id)).size === value.questions.length;
-}
-
-function deviceAuthUnavailable(error: unknown): boolean {
-  return record(error) && error.code === "DEVICE_AUTH_UNAVAILABLE";
 }
 
 /** One visit owns every draft, expiry timer and in-flight prompt. No retry or background send. */
@@ -169,11 +169,9 @@ export function conversationPrompts(
       resolved.add(key);
       remove(key);
       notice = alreadyResolved ? "resolved" : null;
-    } catch (error) {
-      // Neither Host errors nor verification failures may echo a private request into the screen.
-      if (available(key, card)) {
-        notice = deviceAuthUnavailable(error) ? "device-unavailable" : "failed";
-      }
+    } catch {
+      // Neither Host errors nor a failed send may echo a private request into the screen.
+      if (available(key, card)) notice = "failed";
     } finally {
       if (attempt?.controller === controller) attempt = undefined;
       if (current()) {
@@ -191,9 +189,9 @@ export function conversationPrompts(
       if ("kind" in request) {
         const respond = grant?.respondApproval;
         const approval = approvalCard(request, { isApprover: Boolean(respond) });
-        approvals.push({ ...approval, async decide(decision) {
-          if (respond && approval.decisions.includes(decision)) {
-            await run(key, card, signal => respond(request, decision, signal));
+        approvals.push({ ...approval, async decide(choice) {
+          if (respond && approval.choices.some(offered => sameChoice(offered, choice))) {
+            await run(key, card, signal => respond(request, choice, signal));
           }
         } });
       } else {

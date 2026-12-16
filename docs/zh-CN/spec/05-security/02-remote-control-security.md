@@ -104,7 +104,8 @@ Origin。激活码仍为一次性、24 小时后过期、只显示一次且只�
   显式选择接收决定，并通过独立的实时 Host 检查允许决定（`localApprovalOnly: false`）的 controller，
   才能获得 `approver`。审批需要 `relayApprovals`，回答需要 `relayInputs`。检查缺失、失败或过期时
   必须拒绝访问。每个响应都绑定到确切的可见本地会话与回合中仍待处理、未过期的请求。拒绝重复、
-  错误目标与未提供的动作。工具只允许 `allow-once` 或 `deny`，绝不 `allow-session`；工具响应绝不携带
+  错误目标与未提供的动作。工具接受所提供的 `allow-once` 或 `deny`，以及仅在待处理请求
+  `allowedDecisions` 中列出时（Host 策略允许远程会话授权）的 `allow-session`；工具响应绝不携带
   `permissionMode`。对 plan 或 goal，允许 `reject`，或仅在显式携带待处理请求 `allowedPermissionModes`
   中且不超过 `remoteMaxPermissionMode` 的 `permissionMode` 时允许 `approve`；拒绝缺失或未提供的模式，
   绝不从远程回复推断模式。
@@ -129,8 +130,9 @@ Origin。激活码仍为一次性、24 小时后过期、只显示一次且只�
   `details.code` 标识失败。切换只修改 Team 模式（乐观 revision，过期返回 `CONFLICT`），绝不修改
   权限模式、模型选择或上限；Desktop 会把已保存名单重新应用到运行中的 runtime 供下一次 `Task`
   使用。名单编辑仍仅限桌面端。
-- Android 每次提交都必须获得系统级设备确认，包括拒绝与回答。仅 UI 确认不足。确认期间出现
-  取消、失败、不可用，或连接、目标、权限发生改变时，必须阻止提交。绝不缓存确认，也不重试
+- 按 [ADR remote-approval-parity](../../../adr/remote-approval-parity.md)，安卓端提交只需要
+  用户点击所提供的决定按钮。手机 MUST NOT 要求系统设备凭据或生物识别确认，也 MUST NOT 预先检查
+  锁屏或设备环境。提交前连接、目标或权限发生改变时仍必须阻止提交。绝不缓存决定，也不重试
   丢失的响应；应改为刷新待处理状态。
 - 对中继工作而言，规范 subject `relay:<accountId>:<deviceId>` 已经标识账号与控制设备。只有
   Desktop Main 在准入时，可以用经校验的 ledger genesis 与接收设备给出
@@ -370,7 +372,9 @@ Host 默认值与上限中较低者；`session/configure` 保持持久模式不�
 
 只有在 Host 策略允许远程会话授权时，才会向远程 approver 提供 `allow-session`；否则请求的
 `allowedDecisions` 不包含它。远程做出的会话授权与本地一样，是按工具名的授权（冻结决策 18），
-并随会话结束。
+并随会话结束。桌面主机向已授权的审批者提供此选项；无界面 `pi-host` 保留原有策略。
+按 [ADR remote-approval-parity](../../../adr/remote-approval-parity.md)，
+安卓端直接从已认证的控制连接提交所选决定，不发起系统设备凭据/生物识别确认，也不检查锁屏状态。
 
 ## 5. 网络与传输防护
 

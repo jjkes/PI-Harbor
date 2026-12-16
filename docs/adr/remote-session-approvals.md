@@ -1,6 +1,7 @@
 # ADR remote-session-approvals: Approve tool and contract requests from Android
 
-- Status: Accepted
+- Status: Accepted; amended by [remote-approval-parity](remote-approval-parity.md)
+  (Desktop-parity options, no Android device credential, remote session grants)
 - Date: 2026-12-16
 - Amends: [0357-account-relay-decisions](0357-account-relay-decisions.md) ·
   [remote-session-permission-selection](remote-session-permission-selection.md)

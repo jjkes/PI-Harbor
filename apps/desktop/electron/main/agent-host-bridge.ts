@@ -347,6 +347,9 @@ export function createAgentHostBridge(options: AgentHostBridgeOptions) {
     sessions,
     approvals,
     queueStore,
+    // Authorized approvers get Desktop's full decision vocabulary, including a
+    // by-tool session grant; role, live consent and ceiling guards still apply.
+    allowRemoteSessionGrants: true,
     // Even a malformed restored relay identity must never fall through as local.
     relayScopeForPrincipal: options.relayScopeForPrincipal,
     authorizeDelivery: options.authorizeDelivery ?? ((record) =>

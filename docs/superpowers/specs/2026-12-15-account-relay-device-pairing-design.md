@@ -71,7 +71,7 @@ On narrow windows, stack the actions below the device name and wrap the subview 
 
 ## 3. Android starts in the app
 
-Add **Devices** to the existing bottom navigation: **Sessions · Devices · Notifications · Settings**. First launch and first sign-in without usable computers land on Devices. Returning users with usable connections keep Sessions as the default. A background state change updates the current tab in place, except that losing access closes a protected detail screen immediately.
+Keep two bottom tabs: **Sessions · Settings**. Start on Sessions even when signed out. Open **Devices** and **Notifications** from Settings. The Sessions pairing shortcut opens the same Devices page with Settings underneath it. A background state change updates the current tab in place, except that losing access closes a protected detail screen immediately.
 
 ```text
 Devices                                   Devices                 [Refresh]
@@ -84,7 +84,7 @@ Not signed in                             This phone · Pixel 9
                                           Other devices
                                           Tablet         Android
 
-Sessions  Devices  Notifications  Settings   (same tabs in both states)
+Sessions  Settings                         (same tabs in both states)
 ```
 
 | State | Devices and account | Sessions and notifications |
@@ -97,7 +97,7 @@ Sessions  Devices  Notifications  Settings   (same tabs in both states)
 | `recoveryReview`, `removed`, `disabled` | Explain the next step, with review on Desktop where required. Suppress ordinary discovery and pairing. | Close links and protected views, dismiss stale banners, stop background work. |
 | Relay unavailable or secure storage unusable | Local preferences and diagnostics remain accessible. Show retry or the build limitation. Do not erase a stored identity on startup failure. | No connection until identity and access can be verified. |
 
-**Settings is always available.** Language, appearance, notification presentation preferences, app version and read-only relay information are local. Save preferences independently of login through the existing sealed settings store. If secure storage is unavailable, allow in-memory changes with a visible **Not saved** notice, never a plaintext fallback. Remote control, background connection activation and session-specific follows have separate eligibility checks. Do not prompt for notification permission on first launch.
+**Settings is always available.** Language, appearance, notification presentation preferences and app version are local. Never display the relay address or alias, including in sign-in or failure messages. Save preferences independently of login through the existing sealed settings store. If secure storage is unavailable, allow in-memory changes with a visible **Not saved** notice, never a plaintext fallback. Remote control, background connection activation and session-specific follows have separate eligibility checks. Do not prompt for notification permission on first launch.
 
 **Devices is not a list of connections.** On sign-in, use the current account's verified ledger projection for joined devices. Add self from the local identity if not yet on the ledger, deduplicated by device ID. Show name, platform and device role; show the short fingerprint in details. Exclude removed devices. Do not expose keys, vault contents, project names, paths, session counts or other pending sign-ins to an untrusted phone. A trusted Desktop can additionally see pending sign-ins for invitation and cleanup.
 

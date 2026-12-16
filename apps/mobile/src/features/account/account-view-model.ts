@@ -23,7 +23,7 @@ import { fingerprintOf } from "@pi-harbor/relay-client/protocol";
  */
 
 /** Why the account client could not start at all (design §1.4, §3.4). */
-export type StartupFailure = "relay_not_configured" | "keystore_unavailable" | "document_rejected";
+export type StartupFailure = "relay_not_configured" | "keystore_unavailable" | "document_rejected" | "network_unavailable";
 
 /** Only fresh presence decides online or offline; absence is `unknown` (§3). */
 export type DeviceStatus = "unknown" | "online" | "offline";
@@ -79,8 +79,6 @@ export type AccountView = {
   /** True once an account identity exists on this phone, whatever its state. */
   readonly signedIn: boolean;
   readonly email: string | null;
-  /** The read-only address or alias this build was compiled with (§1.1). */
-  readonly relayAddress: string | null;
   readonly ownFingerprint: string | null;
   /** This phone's account device id; a turn's `origin` is compared with it (§6.1). */
   readonly ownDeviceId: string | null;
@@ -96,7 +94,6 @@ export type AccountViewInput = {
   readonly started: boolean;
   readonly failure: StartupFailure | null;
   readonly snapshot: AccountSnapshot | null;
-  readonly relayAddress: string | null;
   readonly sharing: { readonly enabled: boolean; readonly confirmed: boolean };
 };
 
@@ -209,7 +206,6 @@ export function accountView(input: AccountViewInput): AccountView {
     accountState: snapshot?.state ?? null,
     signedIn,
     email: snapshot?.email ?? null,
-    relayAddress: input.relayAddress,
     ownFingerprint: fingerprintOrNull(snapshot?.deviceId ?? null),
     ownDeviceId: snapshot?.deviceId ?? null,
     deviceLabel: snapshot?.deviceLabel ?? null,
@@ -244,6 +240,8 @@ export function gateMessageKey(gate: AccountGate): string | null {
           return "mobile.relayNotConfigured";
         case "keystore_unavailable":
           return "mobile.account.keystoreUnavailable";
+        case "network_unavailable":
+          return "settings.account.errors.unavailable";
         case "document_rejected":
           return "mobile.account.signedOutAgain";
       }

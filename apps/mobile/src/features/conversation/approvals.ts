@@ -3,25 +3,33 @@ import {
   type RacpPermissionMode,
 } from "@pi-harbor/shared";
 
-import { isPermissionMode } from "./permissions";
+import { PERMISSION_MODE_ORDER, isPermissionMode } from "./permissions";
 
 /*
  * A-09 and A-10: the approval and question cards (android app design §5.5).
  *
  * The buttons are the intersection of the Host's `allowedDecisions` and what
- * the phone can honestly send: a tool offers "allow once" / "deny" (never a
- * session-wide permission), and a plan or goal offers "approve" / "reject" with
- * an explicit permission mode chosen from the request's allowed ladder. A
+ * the phone can send, using the same vocabulary Desktop offers locally: a
+ * tool offers "allow once" / "allow for this chat" / "deny", and a plan or
+ * goal offers "approve" once for each offered permission mode plus "reject".
+ * Every approve choice names its mode explicitly from the request's
+ * `allowedPermissionModes`, and the Host still validates the ceiling. A
  * device without the approver role gets a read-only card instead of buttons
  * the Host would refuse.
  */
 
-/** What the phone can send for a tool approval: no session-wide permission. */
-export const PHONE_TOOL_DECISIONS = ["allow-once", "deny"] as const;
+/** What the phone can send for a tool approval: Desktop's tool vocabulary. */
+export const PHONE_TOOL_DECISIONS = ["allow-once", "allow-session", "deny"] as const;
 
 /** Plan and goal approvals carry their own permission mode over relay. */
 export const PHONE_CONTRACT_DECISIONS = ["approve", "reject"] as const;
 export type PhoneDecision = (typeof PHONE_TOOL_DECISIONS)[number] | (typeof PHONE_CONTRACT_DECISIONS)[number];
+
+/** One button. A contract approval also names the permission mode it sends. */
+export type ApprovalChoice = {
+  readonly decision: PhoneDecision;
+  readonly permissionMode?: RacpPermissionMode;
+};
 
 export type ApprovalCard = {
   readonly id: string;
@@ -34,37 +42,40 @@ export type ApprovalCard = {
   readonly risk: "low" | "medium" | "high" | null;
   readonly expiresAt: string;
   /** Empty when this device may not decide. */
-  readonly decisions: readonly PhoneDecision[];
+  readonly choices: readonly ApprovalChoice[];
   readonly readOnly: boolean;
 };
 
 /**
- * The permission mode sent with a contract approval. Ask is the least
- * privileged offered mode, so it stays inside any Host ceiling; an older or
- * narrowed request may offer another mode, whose ceiling the Host still checks.
+ * The buttons this phone offers for one request. Tools follow the Host's
+ * decision order; a plan or goal lists one approve choice per offered mode in
+ * Desktop's permission-mode order (`ask`, `accept-edits`, `auto`), then reject.
  */
-export function approvalPermissionMode(request: RacpApprovalRequest): RacpPermissionMode | null {
-  if (request.kind === "tool") return null;
-  const offered = Array.isArray(request.allowedPermissionModes)
-    ? request.allowedPermissionModes.filter(isPermissionMode)
-    : [];
-  if (offered.includes("ask")) return "ask";
-  return offered[0] ?? null;
-}
-
-export function phoneDecisions(request: RacpApprovalRequest): readonly PhoneDecision[] {
+export function approvalChoices(request: RacpApprovalRequest): readonly ApprovalChoice[] {
   if (!allowedDecisionsAreCoherent(request)) return [];
-  const supported: readonly PhoneDecision[] = request.kind === "tool" ? PHONE_TOOL_DECISIONS : PHONE_CONTRACT_DECISIONS;
-  return supported.filter((decision) => request.allowedDecisions.includes(decision) &&
-    (decision !== "approve" || approvalPermissionMode(request) !== null));
+  const offered = new Set<string>(request.allowedDecisions);
+  if (request.kind === "tool") {
+    return PHONE_TOOL_DECISIONS
+      .filter((decision) => offered.has(decision))
+      .map((decision) => ({ decision }));
+  }
+  const choices: ApprovalChoice[] = [];
+  if (offered.has("approve")) {
+    const modes = new Set((request.allowedPermissionModes ?? []).filter(isPermissionMode));
+    for (const mode of PERMISSION_MODE_ORDER) {
+      if (modes.has(mode)) choices.push({ decision: "approve", permissionMode: mode });
+    }
+  }
+  if (offered.has("reject")) choices.push({ decision: "reject" });
+  return choices;
 }
 
 /**
  * One request as a card. `allowed` is read as a set, not as an order: the Host's
- * ordering is its own, and the phone's buttons are its own two.
+ * ordering is its own, and the phone's buttons follow Desktop's vocabulary.
  */
 export function approvalCard(request: RacpApprovalRequest, options: { readonly isApprover: boolean }): ApprovalCard {
-  const decisions = options.isApprover ? phoneDecisions(request) : [];
+  const choices = options.isApprover ? approvalChoices(request) : [];
   return {
     id: request.id,
     kind: request.kind,
@@ -74,8 +85,8 @@ export function approvalCard(request: RacpApprovalRequest, options: { readonly i
     toolName: request.toolName ?? null,
     risk: request.risk ?? null,
     expiresAt: request.expiresAt,
-    decisions,
-    readOnly: decisions.length === 0,
+    choices,
+    readOnly: choices.length === 0,
   };
 }
 

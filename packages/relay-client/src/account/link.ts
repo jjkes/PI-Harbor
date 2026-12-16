@@ -915,10 +915,9 @@ export class DeviceLink {
 
 /** `https://relay.example` → `wss://relay.example/v1/link` (detailed design §2.8). */
 export function linkUrl(relayOrigin: string): string {
-  const url = new URL(LINK_PATH, relayOrigin);
-  if (url.protocol === "https:") url.protocol = "wss:";
-  else if (url.protocol === "http:") url.protocol = "ws:";
-  return url.toString();
+  // React Native exposes URL.protocol as read-only. Resolve the path first,
+  // then change only the scheme, preserving the validated authority and port.
+  return new URL(LINK_PATH, relayOrigin).toString().replace(/^http(s?):/, "ws$1:");
 }
 
 function messageOf(error: unknown): string {

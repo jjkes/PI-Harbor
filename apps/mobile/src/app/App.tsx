@@ -7,7 +7,7 @@ import {
   type NavigatorScreenParams,
   type Theme as NavigationTheme,
 } from "@react-navigation/native";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { StatusBar, useColorScheme, useWindowDimensions, View } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { useAccount } from "../features/account/use-account";
@@ -16,30 +16,19 @@ import { bannerAction } from "../features/notifications/banners";
 import type { ActiveNotification } from "../features/notifications/center";
 import { useNotifications } from "../features/notifications/use-notifications";
 import { RecoverySheet, SessionsRequirement, SignInSheet } from "../screens/AccountSheets";
-import { DevicesScreen } from "../screens/DevicesScreen";
-import { NotificationsScreen } from "../screens/NotificationsScreen";
-import { SettingsScreen } from "../screens/SettingsScreen";
 import { createTranslator, deviceLocale } from "./i18n";
-import { Bell, Messages, Settings, Smartphone } from "./icons";
+import { Messages, Settings } from "./icons";
 import { NotificationBanners } from "./NotificationBanners";
 import { SessionsNavigator, type SessionsStackParams } from "./SessionsNavigator";
+import { SettingsNavigator, type SettingsStackParams } from "./SettingsNavigator";
 import { themeFor } from "./theme";
 
-/*
- * The persistent shell (pairing design 2026-12-15 §3): Sessions · Devices ·
- * Notifications · Settings are always mounted. An account requirement is drawn
- * inside a destination, never as a replacement for the navigation, and losing
- * access unmounts the protected Sessions stack at once.
- */
+// Both tabs stay accessible while signed out. Only Sessions has a protected stack.
+const tabIcons = { sessions: Messages, settings: Settings };
 
-const tabIcons = { sessions: Messages, devices: Smartphone, notifications: Bell, settings: Settings };
-
-/** The Sessions tab nests its own stack, so a banner can open a session in it. */
 type TabsParams = {
   sessions: NavigatorScreenParams<SessionsStackParams> | undefined;
-  devices: undefined;
-  notifications: undefined;
-  settings: undefined;
+  settings: NavigatorScreenParams<SettingsStackParams> | undefined;
 };
 
 const Tabs = createBottomTabNavigator<TabsParams>();
@@ -81,16 +70,6 @@ export function App() {
     if (signInOpen && account.view.signedIn) setSignInOpen(false);
   }, [signInOpen, account.view.signedIn]);
 
-  // §3: first launch and a first sign-in without usable computers land on
-  // Devices; a returning user with a connection keeps Sessions.
-  const decided = useRef(false);
-  useEffect(() => {
-    if (decided.current || account.view.gate.kind === "starting") return;
-    decided.current = true;
-    const usable = account.view.gate.kind === "ready" && hosts.hosts.length > 0;
-    if (!usable && navigationRef.isReady()) navigationRef.navigate("devices");
-  }, [account.view.gate.kind, hosts.hosts.length, navigationRef]);
-
   // §6.1/§6.5: a tap on a banner is “查看”. There is no deep link (§8), so the
   // session opens through the Sessions stack when its Host is still listed;
   // otherwise the banner only goes away.
@@ -113,7 +92,7 @@ export function App() {
           onDismiss={notifications.dismiss} t={t} theme={theme} />}
         <View style={{ flex: 1 }}>
           <NavigationContainer ref={navigationRef} theme={navigationTheme}>
-            <Tabs.Navigator screenOptions={({ route }) => ({
+            <Tabs.Navigator initialRouteName="sessions" screenOptions={({ route }) => ({
               headerShown: false,
               title: t(`mobile.nav.${route.name}`),
               tabBarHideOnKeyboard: true,
@@ -133,20 +112,13 @@ export function App() {
                   isFollowed={notifications.followed} onSetFollowed={notifications.setFollowed}
                   t={t} theme={theme} /> : (
                   <SessionsRequirement account={account} t={t} theme={theme} onOpenSignIn={openSignIn}
-                    onOpenDevices={() => navigation.navigate("devices")} />
+                    onOpenDevices={() => navigation.navigate("settings", { screen: "devices", initial: false })} />
                 )}
               </Tabs.Screen>
-              <Tabs.Screen name="devices">
-                {({ navigation }) => <DevicesScreen account={account} t={t} theme={theme} onOpenSignIn={openSignIn}
-                  onOpenRecovery={openRecovery} onOpenSessions={() => navigation.navigate("sessions")}
-                  onOpenSettings={() => navigation.navigate("settings")} onCheckConnection={() => hosts.refresh()} />}
-              </Tabs.Screen>
-              <Tabs.Screen name="notifications">
-                {() => <NotificationsScreen notifications={notifications} t={t} theme={theme} onOpenSignIn={openSignIn} />}
-              </Tabs.Screen>
-              <Tabs.Screen name="settings">
-                {() => <SettingsScreen account={account} t={t} theme={theme} onOpenSignIn={openSignIn}
-                  onOpenRecovery={openRecovery} />}
+              <Tabs.Screen name="settings" options={{ popToTopOnBlur: true }}>
+                {({ navigation }) => <SettingsNavigator account={account} notifications={notifications}
+                  t={t} theme={theme} onOpenSignIn={openSignIn} onOpenRecovery={openRecovery}
+                  onOpenSessions={() => navigation.navigate("sessions")} onCheckConnection={hosts.refresh} />}
               </Tabs.Screen>
             </Tabs.Navigator>
           </NavigationContainer>

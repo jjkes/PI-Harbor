@@ -4,9 +4,9 @@ import { ActivityIndicator, Image, Keyboard, Modal, Pressable, ScrollView, Style
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { displayName } from "../../app.json";
 import brand from "../app/brand.png";
-import { ArrowRight, Eye, EyeOff, Lock, Mail, Server, ShieldCheck, Smartphone, X } from "../app/icons";
+import { ArrowRight, Eye, EyeOff, Lock, Mail, ShieldCheck, Smartphone, X } from "../app/icons";
 import { radii, spacing, type Theme, typography } from "../app/theme";
-import { Button, Caption, Field, GroupHeading, Heading, IconButton, Notice, Paragraph, ReadOnlyRow } from "../app/ui";
+import { Button, Caption, Field, GroupHeading, Heading, IconButton, Notice, Paragraph } from "../app/ui";
 import { gateMessageKey } from "../features/account/account-view-model";
 import type { AccountController } from "../features/account/use-account";
 import type { ScreenProps } from "./types";
@@ -119,10 +119,6 @@ function SignInForm({ account, t, theme, onRecover }: ScreenProps & {
         label={t(account.busy ? "settings.account.signIn.submitting" : "mobile.account.signInAction")} />
       <Button theme={theme} variant="secondary" onPress={onRecover} disabled={account.busy}
         label={t("mobile.recovery.title")} />
-      <View style={[styles.relay, { borderColor: theme.palette.border }]}>
-        <ReadOnlyRow theme={theme} icon={Server} label={t("mobile.settings.relayAddress")}
-          value={account.view.relayAddress ?? t("mobile.relayNotConfigured")} hint={t("mobile.settings.relayFixed")} />
-      </View>
     </View>
   );
 }
@@ -259,6 +255,9 @@ export function SessionsRequirement({ account, t, theme, onOpenSignIn, onOpenDev
       {gate.kind === "signIn" && (
         <Button theme={theme} icon={ArrowRight} onPress={onOpenSignIn} label={t("mobile.account.signInAction")} />
       )}
+      {account.retryStartup && (
+        <Button theme={theme} onPress={account.retryStartup} label={t("mobile.hosts.retry")} />
+      )}
       {gate.kind === "waitingForDesktop" && (
         <Button theme={theme} icon={ArrowRight} onPress={onOpenDevices} label={t("mobile.devices.chooseComputer")} />
       )}
@@ -276,7 +275,6 @@ const styles = StyleSheet.create({
   mark: { width: 32, height: 32 },
   form: { gap: spacing.md },
   guide: { gap: spacing.sm, borderTopWidth: StyleSheet.hairlineWidth, paddingTop: spacing.md },
-  relay: { borderTopWidth: StyleSheet.hairlineWidth, paddingTop: spacing.sm },
   codePanel: { alignItems: "center", padding: spacing.lg, borderRadius: radii.sm, gap: spacing.xs },
   code: { fontFamily: "monospace", fontWeight: "700", fontSize: 42, textAlign: "center", width: "100%" },
   requirement: { flex: 1, alignItems: "center", justifyContent: "center", gap: spacing.md, padding: spacing.xl },

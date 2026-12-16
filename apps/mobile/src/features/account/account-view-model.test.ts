@@ -97,7 +97,6 @@ function view(overrides: Partial<AccountViewInput> = {}) {
     started: true,
     failure: null,
     snapshot: snapshot("signedOut"),
-    relayAddress: "https://relay.example.com",
     sharing: { enabled: false, confirmed: false },
     ...overrides,
   });
@@ -259,8 +258,8 @@ describe("A-13, the account's devices", () => {
     expect(model.devices[0]?.fingerprint).toBe("k3m9-x2pq-7tvd");
   });
 
-  it("keeps the address read-only and reports the signed-in identity", () => {
-    expect(model.relayAddress).toBe("https://relay.example.com");
+  it("reports the signed-in identity without exposing the relay to screens", () => {
+    expect(model).not.toHaveProperty("relayAddress");
     expect(model.email).toBe("owner@example.com");
   });
 });

@@ -8,7 +8,7 @@ import com.facebook.react.uimanager.ViewManager
 /** Registers the Keystore bridge with React Native (§3.4). */
 class KeystorePackage : ReactPackage {
   override fun createNativeModules(reactContext: ReactApplicationContext): List<NativeModule> =
-      listOf(KeystoreModule(reactContext), DecisionAuthModule(reactContext))
+      listOf(KeystoreModule(reactContext))
 
   override fun createViewManagers(
       reactContext: ReactApplicationContext

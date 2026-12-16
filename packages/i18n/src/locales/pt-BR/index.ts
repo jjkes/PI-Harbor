@@ -4011,7 +4011,6 @@ export const ptBR = {
       teamGates: "Portões de qualidade",
       teamLoadFailed: "Não foi possível carregar o modo equipe.",
       teamToggleFailed: "Não foi possível alternar o modo equipe. Tente novamente.",
-      deviceAuthUnavailable: "A verificação do dispositivo não está disponível. Configure primeiro um bloqueio de tela (PIN, padrão, senha ou biometria) no celular e tente novamente, ou aprove no Host.",
     },
     devices: {
       pairingBusy: "Outra solicitação de pareamento ainda está em andamento. Conclua ou cancele antes.",

@@ -1041,12 +1041,16 @@ export class AgentHost {
     this.requireRole(principal, "approval/respond");
     const request = this.approvals.get(response.approvalId);
     const check = this.decisionGuard(principal, binding, request);
-    // A bound relay approval never invents a permission mode: tools stay
-    // allow-once/deny, contracts require an explicit offered mode (validated by
-    // the broker), and rejections never carry a mode.
+    // A bound relay approval never invents a permission mode: tools answer with
+    // an offered decision (allow-session only when Host policy allows session
+    // grants), contracts require an explicit offered mode (validated by the
+    // broker), and rejections never carry a mode.
     if (check) {
       if (request?.kind === "tool") {
-        if ("permissionMode" in response || (response.decision !== "allow-once" && response.decision !== "deny")) {
+        const sessionGrant = response.decision === "allow-session" &&
+          (this.allowRemoteSessionGrants || principal.pairedDevice === true);
+        if ("permissionMode" in response ||
+            (response.decision !== "allow-once" && response.decision !== "deny" && !sessionGrant)) {
           throw racpError("FORBIDDEN", "decision unavailable for relay devices");
         }
       } else if (response.decision === "reject") {

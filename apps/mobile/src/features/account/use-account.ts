@@ -1,10 +1,10 @@
 import { accountErrorKey, type AppLanguageSetting } from "@pi-harbor/i18n";
-import { type AccountSnapshot, type DefaultAccountService, RELAY_CLIENT_ERROR_CODES } from "@pi-harbor/relay-client/account";
+import { type AccountSnapshot, type DefaultAccountService, isRelayError, RELAY_CLIENT_ERROR_CODES } from "@pi-harbor/relay-client/account";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppState, Platform } from "react-native";
 
-import { buildHasRelay, relayAddressLabel, relayBuildConfig } from "../../app/relay";
-import { sealedAccountStore } from "../../platform/account-store";
+import { buildHasRelay, relayBuildConfig } from "../../app/relay";
+import { relayDocumentSlots, sealedAccountStore } from "../../platform/account-store";
 import type { DocumentSlotPort } from "../../platform/documents";
 import { nativeDocuments } from "../../platform/documents-native";
 import { nativeKeystore } from "../../platform/keystore-native";
@@ -69,6 +69,8 @@ export type AccountController = {
   readonly busy: boolean;
   /** Copy key for the last failed action, cleared by the next one. */
   readonly failureKey: string | null;
+  /** Available only after a transient failure while restoring the account. */
+  readonly retryStartup?: () => void;
   /** A one-shot explanation shown on the sign-in screen. */
   readonly noticeKey: string | null;
   /** The email a verified password reset left behind, so sign-in starts filled (§4). */
@@ -135,6 +137,7 @@ export function useAccount(options: UseAccountOptions = {}): AccountController {
   const codesRef = useRef<ControlCodes | null>(null);
   const directedRef = useRef<DirectedPairing | null>(null);
   const [started, setStarted] = useState(false);
+  const [bootAttempt, setBootAttempt] = useState(0);
   const [owner, setOwner] = useState<{ documents: DocumentSlotPort; service: DefaultAccountService } | null>(null);
   const [failure, setFailure] = useState<StartupFailure | null>(null);
   const [busy, setBusy] = useState(false);
@@ -151,6 +154,7 @@ export function useAccount(options: UseAccountOptions = {}): AccountController {
   // answered still receives it (§5).
   const capabilitiesValue = useRef<AccountCapabilities | null>(null);
   const storageUsableRef = useRef(true);
+  const activeDocuments = useRef(documents);
   // The account the local, account-scoped settings currently belong to. It is
   // kept across a sign-out, so the same account coming back keeps its
   // preferences and a different account drops them (§3/D11).
@@ -207,11 +211,12 @@ export function useAccount(options: UseAccountOptions = {}): AccountController {
     setFailureKey(null);
     setNoticeKey(null);
 
-    async function boot(): Promise<void> {
-      const store = settingsStore(documents);
-      let stored = defaultSettings;
+    async function boot(slots = documents): Promise<void> {
+      activeDocuments.current = slots;
+      const store = settingsStore(slots);
+      let stored = slots === documents ? defaultSettings : clearAccountScopedSettings(savedSettings.current);
       try {
-        const loaded = await store.load();
+        const loaded = await store.load(stored);
         // Older settings can contain an enabled switch without explicit consent.
         stored = loaded.sharingConfirmed ? loaded : { ...loaded, sharingEnabled: false };
       } catch {
@@ -230,7 +235,7 @@ export function useAccount(options: UseAccountOptions = {}): AccountController {
         // A build without a relay has nothing to talk to; the gate says so (§1.4).
         relayOrigin: buildHasRelay ? relayBuildConfig.relayOrigin : null,
         keystore: nativeKeystore,
-        store: sealedAccountStore(documents),
+        store: sealedAccountStore(slots),
         deviceLabel: defaultDeviceLabel(),
         sharing: () => sharingRef.current,
         sockets: hermesWebSocketFactory(),
@@ -269,9 +274,21 @@ export function useAccount(options: UseAccountOptions = {}): AccountController {
         unsubscribe();
         unsubscribe = null;
         serviceRef.current = null;
+        await service.dispose();
+        if (disposed) return;
+        // Only the local, validated legacy document can select a separate slot.
+        // A server error or failed read must never cause an identity switch.
+        if (slots === documents && relayBuildConfig.relayOrigin && isRelayError(error) &&
+          error.code === "RELAY_ORIGIN_MISMATCH" && error.httpStatus === undefined) {
+          return boot(relayDocumentSlots(documents, relayBuildConfig.relayOrigin));
+        }
+        if (isRelayError(error) && (error.code === RELAY_CLIENT_ERROR_CODES.timeout ||
+          error.code === RELAY_CLIENT_ERROR_CODES.unreachable)) {
+          setFailure("network_unavailable");
+          return;
+        }
         setFailure("document_rejected");
         setFailureKey(errorKeyOf(error));
-        await service.dispose();
         return;
       }
       if (disposed) return;
@@ -314,7 +331,7 @@ export function useAccount(options: UseAccountOptions = {}): AccountController {
       // Disposing drops the link and the in-memory keys; the stored session stays.
       void service?.dispose();
     };
-  }, [documents, loadCapabilities]);
+  }, [documents, loadCapabilities, bootAttempt]);
 
   useEffect(() => {
     const subscription = AppState.addEventListener("change", (next) => {
@@ -345,7 +362,7 @@ export function useAccount(options: UseAccountOptions = {}): AccountController {
           if (changed && service === serviceRef.current) service?.refreshSharing();
           return;
         }
-        const saved = await settingsStore(documents).save(next);
+        const saved = await settingsStore(activeDocuments.current).save(next);
         savedSettings.current = saved;
         if (service !== serviceRef.current) return;
         sharingRef.current = saved.sharingEnabled;
@@ -529,7 +546,6 @@ export function useAccount(options: UseAccountOptions = {}): AccountController {
         started,
         failure,
         snapshot,
-        relayAddress: relayAddressLabel(),
         sharing: { enabled: settings.sharingEnabled, confirmed: settings.sharingConfirmed },
       }),
     [failure, settings.sharingConfirmed, settings.sharingEnabled, snapshot, started],
@@ -545,6 +561,7 @@ export function useAccount(options: UseAccountOptions = {}): AccountController {
     settings,
     busy,
     failureKey,
+    ...(failure === "network_unavailable" ? { retryStartup: () => setBootAttempt(bootAttempt + 1) } : {}),
     noticeKey,
     signInEmail,
     capabilities,

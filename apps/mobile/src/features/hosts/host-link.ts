@@ -17,7 +17,7 @@ import type {
   RacpSessionTeam,
   RacpTurn,
 } from "@pi-harbor/shared";
-import { type PhoneDecision, approvalPermissionMode, phoneDecisions } from "../conversation/approvals";
+import { type ApprovalChoice, approvalChoices } from "../conversation/approvals";
 import {
   type HostManagement,
   parseBranches,
@@ -83,7 +83,7 @@ export type RelayControls = {
   /** Promote one queued turn; needs a negotiated queue (§5.3, §6.3). */
   prioritizeTurn?: (sessionId: string, turnId: string) => Promise<RacpTurn>;
   resumeQueue?: (sessionId: string) => Promise<void>;
-  respondApproval?: (request: RacpApprovalRequest, decision: PhoneDecision, signal: AbortSignal) => Promise<boolean>;
+  respondApproval?: (request: RacpApprovalRequest, choice: ApprovalChoice, signal: AbortSignal) => Promise<boolean>;
   respondInput?: (request: RacpInputRequest, answers: RacpInputResponse["answers"], signal: AbortSignal) => Promise<boolean>;
   /** True only when the Host and this client negotiated remote model selection. */
   readonly relayModels: boolean;
@@ -358,25 +358,22 @@ export function createHostLink(options: HostLinkOptions): HostLink & { connect()
       }
     }
 
-    // Never offer an unverified send, even to another consumer of the link.
-    async function confirm(request: RacpApprovalRequest | RacpInputRequest, signal: AbortSignal) {
-      check(request, signal);
-      const { verifyDecision } = await import("../../platform/decision-auth-native");
-      check(request, signal);
-      if (!await verifyDecision(signal)) throw new Error("Device verification failed");
+    // A tap on the card is the confirmation: the authenticated control link is
+    // the only authority, and no OS credential or device-environment check stands
+    // between the button and the send.
+    function offered(request: RacpApprovalRequest, choice: ApprovalChoice) {
+      const choices = approvalChoices(request);
+      if (!choices.some(candidate => candidate.decision === choice.decision &&
+          candidate.permissionMode === choice.permissionMode)) throw new Error("Decision not offered");
     }
 
-    if (approver && caps.relayApprovals === true) grant.respondApproval = async (request, decision, signal) => {
-      if (!phoneDecisions(request).includes(decision)) throw new Error("Decision not offered");
-      await confirm(request, signal);
+    if (approver && caps.relayApprovals === true) grant.respondApproval = async (request, choice, signal) => {
+      offered(request, choice);
       check(request, signal);
-      if (!phoneDecisions(request).includes(decision)) throw new Error("Decision withdrawn");
-      const permissionMode = decision === "approve" ? approvalPermissionMode(request) : null;
-      if (decision === "approve" && permissionMode === null) throw new Error("Approval mode unavailable");
       const { id: approvalId, sessionId, turnId } = request;
       const result = await client.request<{ approvalId: string; status: string; alreadyResolved: boolean }>("approval/respond", {
-        sessionId, turnId, approvalId, decision,
-        ...(permissionMode === null ? {} : { permissionMode }),
+        sessionId, turnId, approvalId, decision: choice.decision,
+        ...(choice.permissionMode === undefined ? {} : { permissionMode: choice.permissionMode }),
         context: requestContext(),
       });
       if (result?.approvalId !== approvalId || !["resolved", "expired", "canceled"].includes(result.status)) {
@@ -386,7 +383,6 @@ export function createHostLink(options: HostLinkOptions): HostLink & { connect()
     };
     if (approver && caps.relayInputs === true) grant.respondInput = async (request, answers, signal) => {
       if (answers.length !== request.questions.length) throw new Error("Incomplete response");
-      await confirm(request, signal);
       check(request, signal);
       const { id: inputId, sessionId, turnId } = request;
       const result = await client.request<{ inputId: string; status: string }>("input/respond", {

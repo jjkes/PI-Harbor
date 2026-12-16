@@ -47,8 +47,16 @@ ledger-verified device keys and a one-way grant on the target Desktop
 initiates outbound routes. Disabling sharing or revoking access closes the
 route and its subscriptions. The SSH profile is unchanged.
 
-On Android, sign-in shows the fixed relay, field-level validation and localized
-account or network errors. A control code is display-only. With control off,
+Android opens on Sessions. Sessions and Settings are the only bottom tabs.
+Devices and Notifications are pages under Settings, accessible before sign-in;
+choosing a computer from Sessions opens the same Devices page. Back returns
+to Settings. No page, accessibility label or error may show the build-time
+relay origin or its alias. Sign-in shows field-level validation and localized
+account or network errors. The signed origin must match the relay's public
+origin. A validated account document for a different origin stays sealed in
+place; the new origin uses separate account and settings slots, with no
+inherited sharing consent or followed sessions. Network or storage failures
+must never trigger this switch. A control code is display-only. With control off,
 the Sessions tab links to Settings without enabling sharing. Otherwise show
 requests first, then recent sessions and computers. Distinguish offline, failed
 and empty listings. Opening a computer groups sessions by status and shows the
@@ -174,8 +182,10 @@ item matching the session, turn and item ID. Recheck consent and the item
 at resolution. Reject stale, duplicate and competing responses without a
 second dispatch. `context.requestId` identifies the submission, not the item.
 
-For tools accept only an offered `allow-once` or `deny`. Reject `allow-session`
-and all caller-supplied `permissionMode` fields. For plans and goals, accept an
+For tools accept only an offered decision from the pending request: `allow-once`,
+`deny`, or `allow-session` when Host policy allows remote session grants and
+lists it in `allowedDecisions` (otherwise it is absent and refused). Reject all
+caller-supplied `permissionMode` fields on tool responses. For plans and goals, accept an
 offered `reject` without a mode, or an offered `approve` only with an explicit
 `permissionMode` present in the pending request's `allowedPermissionModes` and
 within `policy.remoteMaxPermissionMode` (`FORBIDDEN` above the ceiling,

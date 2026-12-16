@@ -130,8 +130,9 @@ Host 回调确认该操作对已验证 scope、当前授权、共享状态和 re
 条目。拒绝过期、重复和竞争性响应，且不得有第二次分发。`context.requestId` 标识本次
 提交，而不是该条目。
 
-对于工具，只接受所提供的 `allow-once` 或 `deny`。拒绝 `allow-session` 以及所有调用方
-提供的 `permissionMode` 字段。对于 Plan 和 Goal，接受不带模式的 `reject`，或仅当显式
+对于工具，只接受待处理请求提供的决定：`allow-once`、`deny`，或 Host 策略允许远程会话
+授权且 `allowedDecisions` 中列出时的 `allow-session`（否则不提供并拒绝）。拒绝工具响应中所有
+调用方提供的 `permissionMode` 字段。对于 Plan 和 Goal，接受不带模式的 `reject`，或仅当显式
 `permissionMode` 存在于待处理请求的 `allowedPermissionModes` 且位于
 `policy.remoteMaxPermissionMode` 之内时接受 `approve`（超过上限返回 `FORBIDDEN`，缺失或
 未提供返回 `INVALID_ARGUMENT`）。绝不推断权限模式。对于提问，按顺序逐个问题校验单个答案：

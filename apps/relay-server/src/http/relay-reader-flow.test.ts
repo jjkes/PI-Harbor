@@ -546,7 +546,7 @@ it("delivers bound relay decisions once through the Desktop bridge and rechecks 
   expect(init.capabilities).toMatchObject({ relayApprovals: true, relayInputs: true, serverRequests: false });
   await expect(client.request("session/attach", { sessionId: session.id })).resolves.toMatchObject({
     snapshot: {
-      pendingApprovals: [{ id: approval.approvalId, turnId: turn.id }],
+      pendingApprovals: [{ id: approval.approvalId, turnId: turn.id, allowedDecisions: ["allow-once", "allow-session", "deny"] }],
       pendingInputs: [{ id: input.inputId, turnId: turn.id }],
     },
   });
@@ -555,7 +555,7 @@ it("delivers bound relay decisions once through the Desktop bridge and rechecks 
     await expect(client.request(method, { ...params, turnId: "stale" })).rejects.toThrow();
     await expect(client.request(method, { ...params, permissionMode: "auto" })).rejects.toThrow();
   }
-  await expect(client.request("approval/respond", { ...approval, decision: "allow-session" })).rejects.toThrow();
+  await expect(client.request("approval/respond", { ...approval, decision: "approve" })).rejects.toMatchObject({ code: "FORBIDDEN" });
   expect(runtime.invoke).not.toHaveBeenCalled();
   await expect(client.request("approval/respond", approval)).resolves.toMatchObject({ status: "resolved" });
   await expect(client.request("input/respond", input)).resolves.toMatchObject({ status: "resolved" });
@@ -563,14 +563,18 @@ it("delivers bound relay decisions once through the Desktop bridge and rechecks 
   await expect(client.request("input/respond", input)).rejects.toThrow();
   const next = pendingDecisions(pair, turn.id, "next");
   await expect(client.request("approval/respond", { ...next.approval, decision: "deny" })).resolves.toMatchObject({ status: "resolved" });
+  const grant = { ...pendingDecisions(pair, turn.id, "chat").approval, decision: "allow-session" };
+  await expect(client.request("approval/respond", grant)).resolves.toMatchObject({ status: "resolved", decision: "allow-session" });
+  await expect(client.request("approval/respond", grant)).rejects.toMatchObject({ code: "FORBIDDEN" });
   const last = pendingDecisions(pair, turn.id, "last");
   allowed = false;
-  await expect(client.request("approval/respond", last.approval)).rejects.toMatchObject({ code: "FORBIDDEN" });
+  await expect(client.request("approval/respond", { ...last.approval, decision: "allow-session" })).rejects.toMatchObject({ code: "FORBIDDEN" });
   await expect(client.request("input/respond", last.input)).rejects.toMatchObject({ code: "FORBIDDEN" });
   expect(runtime.invoke.mock.calls).toEqual([
     [IPC.invoke.toolResolvePermission, [{ requestId: approval.approvalId, decision: "allow-once" }]],
     [IPC.invoke.askToolResolve, [{ sessionId: session.id, requestId: input.inputId, answers: input.answers }]],
     [IPC.invoke.toolResolvePermission, [{ requestId: next.approval.approvalId, decision: "deny" }]],
+    [IPC.invoke.toolResolvePermission, [{ requestId: grant.approvalId, decision: "allow-session" }]],
   ]);
 }, 60_000);
 

@@ -1515,7 +1515,6 @@ describe("AgentHost approvals and inputs", () => {
       await expect(host.respondApproval(peer, approval, binding)).rejects.toThrow();
       await expect(host.respondInput(peer, answer, binding)).rejects.toThrow();
     }
-    await expect(host.respondApproval(relay, { ...approval, decision: "allow-session" }, binding)).rejects.toThrow();
     await expect(host.respondApproval(relay, { ...approval, permissionMode: "ask" }, binding)).rejects.toThrow();
     const untrusted = withDecisions(() => undefined);
     await expect(untrusted.host.respondApproval(relay, approval, binding)).rejects.toThrow();
@@ -1525,6 +1524,25 @@ describe("AgentHost approvals and inputs", () => {
     await expect(host.respondInput(relay, answer, binding)).rejects.toThrow();
     expect(approvals.tool).toEqual([]);
     expect(runtime.inputs).toEqual([]);
+  });
+
+  it("offers allow-session to a bound relay approver only when Host policy allows session grants", async () => {
+    const denied = build({ relayScopeForPrincipal: () => "current" });
+    denied.host.ingest(envelope("s1", "rt_1", { type: "agent_start" }));
+    denied.host.ingest(envelope("s1", "rt_1", permission()));
+    const raised = denied.received.find((event) => event.kind === "approval.requested")!;
+    expect((raised.payload as { allowedDecisions: string[] }).allowedDecisions).toEqual(["allow-once", "deny"]);
+    await expect(denied.host.respondApproval(relay, { approvalId: "req_1", decision: "allow-session", context: { requestId: "r" } }, binding))
+      .rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(denied.approvals.tool).toEqual([]);
+
+    const { host, approvals, received } = withDecisions();
+    const offer = received.find((event) => event.kind === "approval.requested")!;
+    expect((offer.payload as { allowedDecisions: string[] }).allowedDecisions)
+      .toEqual(["allow-once", "allow-session", "deny"]);
+    const result = await host.respondApproval(relay, { approvalId: "req_1", decision: "allow-session", context: { requestId: "r" } }, binding);
+    expect(result).toMatchObject({ status: "resolved", decision: "allow-session", alreadyResolved: false });
+    expect(approvals.tool).toEqual([{ requestId: "req_1", decision: "allow-session" }]);
   });
 
   it("validates positional answers and emits one resolution across competing local and relay calls", async () => {

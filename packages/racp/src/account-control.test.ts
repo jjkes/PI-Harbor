@@ -20,6 +20,7 @@ async function connect(options: {
   policy?: Partial<import("@pi-harbor/shared").RacpPolicy>;
   supportManagement?: boolean;
   supportTeam?: boolean;
+  allowRemoteSessionGrants?: boolean;
 } = {}) {
   const runtime = new FakeRuntime();
   const sessions = new Map(["s1", "s2", "native-pi:x", "remote:x"].map(id => [id, summary(id)]));
@@ -70,6 +71,7 @@ async function connect(options: {
       async listPendingTools() { return []; },
     },
     relayScopeForPrincipal: () => "ledger-and-host",
+    allowRemoteSessionGrants: options.allowRemoteSessionGrants === true,
   });
   const server = new RacpServer({
     agentHost, operations, hostId: "desktop", serverVersion: "1", log: () => undefined,
@@ -312,6 +314,18 @@ describe("account-device decisions", () => {
       await expect(client.request("input/respond", input)).rejects.toMatchObject(forbidden);
       expect(decisions).toEqual([{ requestId: "tool", decision: "allow-once" }]);
       expect(runtime.inputs).toEqual([{ requestId: "ask", sessionId: "s1", answers: [["a"]] }]);
+    } finally { await client.close(); }
+  });
+
+  it("accepts an offered allow-session from an account device when Host policy allows session grants", async () => {
+    const { client, agentHost, decisions } = await connect({ ...decisionsEnabled, allowRemoteSessionGrants: true });
+    try {
+      const { approval } = await pending(client, agentHost);
+      await expect(client.request("approval/respond", { ...approval, permissionMode: "ask" }))
+        .rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+      await expect(client.request("approval/respond", { ...approval, decision: "allow-session" }))
+        .resolves.toMatchObject({ status: "resolved", decision: "allow-session" });
+      expect(decisions).toEqual([{ requestId: "tool", decision: "allow-session" }]);
     } finally { await client.close(); }
   });
 

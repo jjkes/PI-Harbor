@@ -4112,7 +4112,6 @@ sklm: {
       teamGates: "质量门禁",
       teamLoadFailed: "读取团队模式失败。",
       teamToggleFailed: "切换团队模式失败，请重试。",
-      deviceAuthUnavailable: "无法完成设备验证。请先在手机系统设置中设置锁屏密码、图案或生物识别，再重试；也可以回到主机上审批。",
     },
     devices: {
       pairingBusy: "还有配对请求正在进行，请先完成或取消它。",

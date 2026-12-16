@@ -191,8 +191,9 @@ redisplay it.
   Require `relayApprovals` for approvals and `relayInputs` for answers.
   Missing, failed or stale checks MUST deny access. Bind each response to a
   still-pending, unexpired request in the exact visible local session and turn.
-  Reject duplicates, wrong targets and unoffered actions. Allow only
-  `allow-once` or `deny` for tools, never `allow-session`, and tool responses
+  Reject duplicates, wrong targets and unoffered actions. For tools accept an
+  offered `allow-once` or `deny`, and `allow-session` only when the pending
+  request lists it (Host policy allows remote session grants); tool responses
   never carry a `permissionMode`. For a plan or goal, permit `reject`, or
   `approve` only with an explicit `permissionMode` present in the pending
   request's `allowedPermissionModes` and not above `remoteMaxPermissionMode`;
@@ -250,11 +251,12 @@ redisplay it.
   returns `CONFLICT`), never permission mode, model selection or the ceiling;
   Desktop re-applies the stored roster to a live runtime for the next `Task`.
   Roster editing stays Desktop-only.
-- Android MUST obtain system device confirmation for each submission,
-  including denials and answers. A UI confirmation alone is insufficient.
-  Cancellation, failure, unavailability or a change in connection, target
-  or authority during confirmation MUST prevent submission. Never cache
-  confirmation or retry a lost response. Refresh pending state instead.
+- Under [ADR remote-approval-parity](../../adr/remote-approval-parity.md), an
+  Android submission needs only the user's tap on the offered decision button.
+  The phone MUST NOT require a system device credential or biometric prompt and
+  MUST NOT pre-check the lock-screen or device environment. A change in
+  connection, target or authority before submission MUST still prevent it.
+  Never cache a decision or retry a lost response. Refresh pending state instead.
 - For relay work the canonical subject `relay:<accountId>:<deviceId>` already
   identifies the account and controlling device. Only Desktop Main at admission
   may supply `relayScope = SHA256(JSON.stringify([genesisHash,localDeviceId]))`
@@ -579,7 +581,12 @@ or model selection.
 `allow-session` is offered to a remote approver only when Host policy allows
 remote session grants; otherwise the request's `allowedDecisions` omit it. A
 session grant made remotely is the same by-tool-name grant as a local one
-(frozen decision 18) and ends with the Session.
+(frozen decision 18) and ends with the Session. The Desktop Host enables this
+policy for authorized approvers; the headless Host keeps its existing policy.
+Under
+[ADR remote-approval-parity](../../adr/remote-approval-parity.md), the Android
+app submits the chosen decision directly from the authenticated control link
+with no OS device-credential or biometric prompt and no lock-screen check.
 
 ## 5. Network and transport protections
 

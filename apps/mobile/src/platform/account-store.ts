@@ -1,6 +1,19 @@
 import type { AccountDocument, AccountStorePort } from "@pi-harbor/relay-client/account";
+import { encodeBase64Url } from "@pi-harbor/relay-client/protocol";
 
+import { nobleCrypto } from "./crypto-noble";
 import type { DocumentSlotPort } from "./documents";
+
+/** Keep the original build's sealed slots intact if a later build changes origin. */
+export function relayDocumentSlots(documents: DocumentSlotPort, origin: string): DocumentSlotPort {
+  const scope = encodeBase64Url(nobleCrypto.sha256(new TextEncoder().encode(origin)));
+  const slot = (name: string) => `${name}:${scope}`;
+  return {
+    get: name => documents.get(slot(name)),
+    put: (name, json) => documents.put(slot(name), json),
+    delete: name => documents.delete(slot(name)),
+  };
+}
 
 /*
  * The account document on the phone (android app design §3.4, detailed design

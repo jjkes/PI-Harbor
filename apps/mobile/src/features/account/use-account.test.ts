@@ -1,3 +1,4 @@
+import { emptyAccountDocument } from "@pi-harbor/relay-client/account";
 import { expect, it, vi } from "vitest";
 import { memoryDocuments } from "../../platform/documents";
 import * as session from "./account-session";
@@ -28,10 +29,30 @@ vi.mock("react-native", () => ({
 vi.mock("../../app/relay", () => ({
   buildHasRelay: true,
   relayBuildConfig: { relayOrigin: "https://relay.example.com" },
-  relayAddressLabel: () => "relay.example.com",
 }));
 vi.mock("../../platform/documents-native", () => ({ nativeDocuments: {} }));
 vi.mock("../../platform/keystore-native", () => ({ nativeKeystore: { available: async () => true } }));
+
+it("starts signed out after a relay change without reusing or overwriting the old identity", async () => {
+  const old = JSON.stringify(emptyAccountDocument("https://previous.example.com", "2026-12-01T00:00:00.000Z"));
+  const documents = memoryDocuments({ account: old, settings: JSON.stringify({
+    v: 1, sharingEnabled: true, sharingConfirmed: true, theme: "dark", followedSessions: ["old:session"],
+  }) });
+  mount.update.mockClear();
+  vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("offline"); }));
+  try {
+    useAccount({ documents });
+    await vi.waitFor(() => expect(mount.update).toHaveBeenCalledWith(expect.objectContaining({ state: "signedOut" })));
+    expect(mount.update).toHaveBeenCalledWith(expect.objectContaining({
+      sharingEnabled: false, sharingConfirmed: false, theme: "dark", followedSessions: [],
+    }));
+    expect(await documents.get("account")).toBe(old);
+    expect(mount.update).not.toHaveBeenCalledWith("document_rejected");
+  } finally {
+    for (const cleanup of mount.cleanup.splice(0)) cleanup();
+    vi.unstubAllGlobals();
+  }
+});
 
 it("keeps the account slot intact when startup fails and does not retry as a new phone", async () => {
   const documents = {

@@ -4191,7 +4191,6 @@ importConfirm: "Imported extensions run inside the agent process with the same a
       teamGates: "Quality gates",
       teamLoadFailed: "Could not load Team mode.",
       teamToggleFailed: "Could not switch Team mode. Try again.",
-      deviceAuthUnavailable: "Device verification is unavailable. Set a screen lock (PIN, pattern, password, or biometrics) on your phone and try again, or approve on the Host.",
     },
     devices: {
       pairingBusy: "Another pairing request is still running. Finish or cancel it first.",

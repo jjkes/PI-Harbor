@@ -3957,7 +3957,6 @@ importConfirm: "İçe aktarılan uzantılar ajan sürecinde, ajanın kendi araç
       teamGates: "Kalite kapıları",
       teamLoadFailed: "Takım modu yüklenemedi.",
       teamToggleFailed: "Takım modu değiştirilemedi. Tekrar deneyin.",
-      deviceAuthUnavailable: "Cihaz doğrulaması kullanılamıyor. Önce telefonunuzda ekran kilidi (PIN, desen, parola veya biyometri) ayarlayıp yeniden deneyin ya da Host üzerinde onaylayın.",
     },
     devices: {
       pairingBusy: "Başka bir eşleştirme isteği hâlâ sürüyor. Önce onu tamamlayın veya iptal edin.",

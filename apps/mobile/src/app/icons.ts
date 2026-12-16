@@ -23,7 +23,6 @@ export { default as Message } from "lucide-react-native/icons/message-square-tex
 export { default as Messages } from "lucide-react-native/icons/messages-square";
 export { default as Monitor } from "lucide-react-native/icons/monitor";
 export { default as Refresh } from "lucide-react-native/icons/refresh-cw";
-export { default as Server } from "lucide-react-native/icons/server";
 export { default as Settings } from "lucide-react-native/icons/settings";
 export { default as ShieldCheck } from "lucide-react-native/icons/shield-check";
 export { default as Smartphone } from "lucide-react-native/icons/smartphone";

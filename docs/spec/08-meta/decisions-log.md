@@ -8490,3 +8490,16 @@ must keep splitting are covered by `markdown-blocks.test.mjs`.
   requests, and the changed nudge and Agent prompt miss the prompt cache once
   after upgrading. Stop remains the way to end a turn at a milestone. See
   ADR 0356 and `03-runtime/02-agent-runtime.md` §5e.1.
+
+## 2026-12-16 — Android approval choices and direct submission (D686)
+
+- **Decision:** An authorized Android approver submits a decision or answer
+  with a tap. Android does not check the screen lock or request a second OS
+  confirmation. Desktop offers `allow-session` for the requested tool in the
+  current conversation. Android omits it when the Host does not offer it.
+  Plan and goal approvals name the selected mode; modes above the negotiated
+  ceiling are disabled, and the Host enforces its live ceiling.
+- **Consequences:** A trusted phone without a screen lock can approve. Anyone
+  with access to that signed-in phone can act on a pending card. The Host still
+  checks consent, role, target and expiry and settles the request only once.
+  See [ADR remote-approval-parity](../../adr/remote-approval-parity.md).

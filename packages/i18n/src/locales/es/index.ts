@@ -3922,7 +3922,6 @@ sklm: {
       teamGates: "Controles de calidad",
       teamLoadFailed: "No se pudo cargar el modo equipo.",
       teamToggleFailed: "No se pudo cambiar el modo equipo. Inténtalo de nuevo.",
-      deviceAuthUnavailable: "La verificación del dispositivo no está disponible. Configura primero un bloqueo de pantalla (PIN, patrón, contraseña o biometría) en tu teléfono e inténtalo de nuevo, o aprueba en el Host.",
     },
     devices: {
       pairingBusy: "Ya hay otra solicitud de vinculación en curso. Termínala o cancélala primero.",

@@ -6,8 +6,8 @@
   "scripts": {
     "build": "node ../../scripts/relay-config.mjs --root ../.. --dev --out apps/mobile/src/generated/relay-config.ts",
     "build:release": "node ../../scripts/relay-config.mjs --root ../.. --out apps/mobile/src/generated/relay-config.ts",
-    "typecheck": "node ../../scripts/relay-config.mjs --root ../.. --dev --out apps/mobile/src/generated/relay-config.ts && tsc -p tsconfig.json --noEmit",
-    "test": "node ../../scripts/relay-config.mjs --root ../.. --dev --out apps/mobile/src/generated/relay-config.ts && vitest run",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
     "start": "react-native start",
     "android": "react-native run-android"
   },

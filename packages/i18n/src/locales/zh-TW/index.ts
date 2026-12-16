@@ -3968,7 +3968,6 @@ sklm: {
       teamGates: "品質門禁",
       teamLoadFailed: "讀取團隊模式失敗。",
       teamToggleFailed: "切換團隊模式失敗，請重試。",
-      deviceAuthUnavailable: "無法完成裝置驗證。請先在手機系統設定中設定螢幕鎖定密碼、圖案或生物辨識，再重試；也可以回到主機上核准。",
     },
     devices: {
       pairingBusy: "還有配對請求正在進行，請先完成或取消它。",

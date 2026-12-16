@@ -129,7 +129,7 @@ export function clearAccountScopedSettings(current: MobileSettings): MobileSetti
 }
 
 export type SettingsStore = {
-  load(): Promise<MobileSettings>;
+  load(fallback?: MobileSettings): Promise<MobileSettings>;
   /** Persists and answers what was stored, so a caller renders the written value. */
   save(next: MobileSettings): Promise<MobileSettings>;
 };
@@ -143,8 +143,9 @@ export function settingsStore(documents: DocumentSlotPort, options: SettingsStor
   const log = options.log ?? ((): void => undefined);
 
   return {
-    async load() {
+    async load(fallback = defaultSettings) {
       const raw = await documents.get(SETTINGS_SLOT);
+      if (raw === null) return fallback;
       const result = parse(raw);
       if (!result.usable) {
         // The slot held something this build cannot use: say so once, without the

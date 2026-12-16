@@ -7,14 +7,12 @@ import { themeFor } from "../app/theme";
 import { relayHostLinkFactory } from "../features/hosts/relay-link";
 import { ConversationScreen } from "./ConversationScreen";
 
-// The Node renderer has no native navigation, stateful mounts or OS credential UI.
+// The Node renderer has no native navigation or stateful mounts.
 // Keep the real screen, UI components, reader, link and RACP framing in this path.
 const phone = vi.hoisted(() => ({
   states: [] as unknown[],
   index: 0,
   focus: () => () => {},
-  verify: vi.fn<() => Promise<boolean>>(),
-  cancel: vi.fn(),
   buttons: new Map<string, () => Promise<void> | void>(),
   fields: new Map<string, (text: string) => void>(),
   pan: null as null | {
@@ -39,7 +37,7 @@ vi.mock("react-native-svg", () => ({
   Svg: () => null, Path: "path", Circle: "circle", Rect: "rect", Line: "line", Polyline: "polyline", Polygon: "polygon",
 }));
 vi.mock("react-native", () => ({
-  NativeModules: { DecisionAuth: { verify: phone.verify, cancel: phone.cancel } },
+  NativeModules: {},
   PanResponder: { create: (config: typeof phone.pan) => { phone.pan = config; return { panHandlers: {} }; } },
   StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1, absoluteFill: {} },
   View: ({ children }: { children: ReactNode }) => children,
@@ -88,7 +86,6 @@ afterEach(async () => {
   await close?.();
   phone.states.length = 0;
   phone.pan = null;
-  phone.verify.mockReset();
   vi.useRealTimers();
 });
 
@@ -164,12 +161,6 @@ function buttonStarting(prefix: string): () => Promise<void> | void {
   return button(label);
 }
 
-function verificationGate() {
-  let resolve!: (success: boolean) => void;
-  const promise = new Promise<boolean>(finish => { resolve = finish; });
-  return { resolve, promise };
-}
-
 it.each([
   [{}, roles], [full, ["viewer"]], [full, ["controller"]], [full, ["approver"]],
   [{ ...full, relayText: false }, roles], [{ ...full, relayApprovals: "true", relayInputs: 1 }, roles],
@@ -186,34 +177,39 @@ it.each([
   expect(f.responses()).toEqual([]);
 });
 
-it("negotiates the new bits, requires local verification and sends only the exact allowed decision once", async () => {
+it("negotiates the new bits and sends only the exact chosen decision once, without an OS credential gate", async () => {
   const f = await open({ ...full, relayInputs: false });
   expect(f.calls[0]?.params.capabilities).toMatchObject({ relayApprovals: true, relayInputs: true });
-  expect(f.render()).not.toContain("Allow for this chat");
   expect(phone.buttons.has("Submit answers")).toBe(false);
+  expect(phone.buttons.has("Allow once")).toBe(true);
+  expect(phone.buttons.has("Allow for this chat")).toBe(true);
+  expect(phone.buttons.has("Deny")).toBe(true);
   const press = button("Allow once");
-  phone.verify.mockResolvedValueOnce(false).mockRejectedValueOnce(Object.assign(new Error("unavailable"), {
-    code: "DEVICE_AUTH_UNAVAILABLE",
-  }));
-  await press();
-  expect(f.render()).toContain(t("chat.relayDecisionFailed"));
-  await press();
-  const unavailable = f.render();
-  expect(unavailable).toContain(t("mobile.chat.deviceAuthUnavailable"));
-  expect(unavailable).not.toContain(t("chat.relayDecisionFailed"));
-  expect(f.responses()).toEqual([]);
-  const gate = verificationGate();
-  phone.verify.mockReturnValueOnce(gate.promise);
-  const pending = press();
-  await press();
-  expect(f.responses()).toEqual([]);
-  gate.resolve(true);
-  await pending;
   await press();
   expect(f.responses()).toEqual([{ method: "approval/respond", params: {
     sessionId: "s", turnId: "turn", approvalId: "a", decision: "allow-once", context: { requestId: expect.stringMatching(/\S/) },
   } }]);
   expect(f.render()).not.toContain(approval.summary);
+  await press();
+  expect(f.responses()).toHaveLength(1);
+});
+
+it("sends the session-wide decision exactly as the Host offers it", async () => {
+  const f = await open();
+  await button("Allow for this chat")();
+  expect(f.responses()).toEqual([{ method: "approval/respond", params: {
+    sessionId: "s", turnId: "turn", approvalId: "a", decision: "allow-session", context: { requestId: expect.stringMatching(/\S/) },
+  } }]);
+});
+
+it("keeps the card and shows a generic failure when the Host rejects the response", async () => {
+  const f = await open(full, roles, { replies: { "approval/respond": {} } });
+  await button("Deny")();
+  expect(f.responses()).toHaveLength(1);
+  const body = f.render();
+  expect(body).toContain(t("chat.relayDecisionFailed"));
+  expect(body).toContain(approval.summary);
+  expect(body).not.toContain(t("chat.relayOnHost"));
 });
 
 it("selects several choices, skips a question and submits free text by position", async () => {
@@ -225,7 +221,6 @@ it("selects several choices, skips a question and submits free text by position"
   }
   phone.fields.get("Comment")?.("details");
   f.render();
-  phone.verify.mockResolvedValueOnce(true);
   await button("Submit answers")();
   expect(f.responses()).toEqual([{ method: "input/respond", params: {
     sessionId: "s", turnId: "turn", inputId: "i", answers: [["Blue", "Red"], null, ["details"]],
@@ -234,53 +229,76 @@ it("selects several choices, skips a question and submits free text by position"
   expect(f.render()).not.toContain("Pick");
 });
 
-it.each(["plan", "goal"])("offers approve and reject for a %s approval with an explicit permission mode", async kind => {
-  const f = await open();
+it.each(["plan", "goal"] as const)("offers Desktop's approve modes and reject for a %s approval", async kind => {
+  const f = await open(full, roles, { replies: {
+    "connection/initialize": { server: { hostId: "host" }, capabilities: full, principal: { roles },
+      policy: { remoteMaxPermissionMode: "auto", applyCeilingToPairedDevices: false, approvalLifetimeMs: 120_000 } },
+  } });
   const body = f.emit("approval.requested", { ...approval, revision: 2, kind,
-    allowedDecisions: ["approve", "reject"], allowedPermissionModes: ["ask", "accept-edits"] });
-  expect(body).toContain("Approve");
-  expect(phone.buttons.has("Approve")).toBe(true);
-  expect(phone.buttons.has("Deny")).toBe(false);
-  phone.verify.mockResolvedValueOnce(true);
-  await button("Approve")();
+    allowedDecisions: ["approve", "reject"], allowedPermissionModes: ["accept-edits", "auto", "ask"] });
+  expect(body).toContain(t(`${kind}.approveAuto`));
+  expect(phone.buttons.has(t(`${kind}.approveAsk`))).toBe(true);
+  expect(phone.buttons.has(t(`${kind}.approveAcceptEdits`))).toBe(true);
+  expect(phone.buttons.has(t(`${kind}.approveAuto`))).toBe(true);
+  expect(phone.buttons.has(t(`${kind}.reject`))).toBe(true);
+  expect(phone.buttons.has("Allow once")).toBe(false);
+  await button(t(`${kind}.approveAcceptEdits`))();
   expect(f.responses()[0]?.params).toEqual({ sessionId: "s", turnId: "turn", approvalId: "a", decision: "approve",
-    permissionMode: "ask", context: { requestId: expect.any(String) } });
+    permissionMode: "accept-edits", context: { requestId: expect.any(String) } });
 });
 
-it.each(["leave", "reconnect", "resolved", "updated", "expired", "ended"])("discards late verification after %s", async reason => {
+it("disables offered contract modes above the Host ceiling but keeps rejection available", async () => {
+  const f = await open(full, roles, { replies: {
+    "connection/initialize": { server: { hostId: "host" }, capabilities: full, principal: { roles },
+      policy: { remoteMaxPermissionMode: "ask", applyCeilingToPairedDevices: false, approvalLifetimeMs: 120_000 } },
+  } });
+  const body = f.emit("approval.requested", { ...approval, revision: 2, kind: "goal",
+    allowedDecisions: ["approve", "reject"], allowedPermissionModes: ["ask", "accept-edits", "auto"] });
+  expect(body).toContain(t("goal.approveAuto"));
+  expect(phone.buttons.has(t("goal.approveAsk"))).toBe(true);
+  expect(phone.buttons.has(t("goal.approveAcceptEdits"))).toBe(false);
+  expect(phone.buttons.has(t("goal.approveAuto"))).toBe(false);
+  await button(t("goal.reject"))();
+  expect(f.responses()).toEqual([{ method: "approval/respond", params: {
+    sessionId: "s", turnId: "turn", approvalId: "a", decision: "reject", context: { requestId: expect.any(String) },
+  } }]);
+});
+
+it("offers only the approve modes the Host lists", async () => {
+  const f = await open();
+  f.emit("approval.requested", { ...approval, revision: 2, kind: "plan",
+    allowedDecisions: ["approve", "reject"], allowedPermissionModes: ["ask"] });
+  expect(phone.buttons.has(t("plan.approveAsk"))).toBe(true);
+  expect(phone.buttons.has(t("plan.approveAcceptEdits"))).toBe(false);
+  expect(phone.buttons.has(t("plan.approveAuto"))).toBe(false);
+  expect(phone.buttons.has(t("plan.reject"))).toBe(true);
+  await button(t("plan.approveAsk"))();
+  expect(f.responses()[0]?.params).toMatchObject({ decision: "approve", permissionMode: "ask" });
+});
+
+it.each(["leave", "reconnect", "resolved", "updated", "expired", "ended"])("does not send a decision after %s", async reason => {
   const f = await open();
   f.emit("approval.requested", { ...approval, revision: 2, expiresAt: "2026-01-01T00:00:05Z" });
-  const gate = verificationGate();
-  phone.verify.mockReturnValueOnce(gate.promise);
   const press = button("Deny");
-  const pending = press();
-  await vi.waitFor(() => expect(phone.verify).toHaveBeenCalledTimes(1));
   if (reason === "leave") leave?.();
   if (reason === "reconnect") { f.drop(); await vi.advanceTimersByTimeAsync(501); }
   if (reason === "resolved") expect(f.emit("approval.resolved", { approvalId: "a" })).not.toContain(approval.summary);
   if (reason === "updated") f.emit("approval.requested", { ...approval, revision: 3, allowedDecisions: ["allow-once"] });
   if (reason === "expired") await vi.advanceTimersByTimeAsync(5001);
   if (reason === "ended") f.emit("turn.interrupted", {});
-  gate.resolve(true);
-  await pending;
   await press();
   expect(f.responses()).toEqual([]);
 });
 
-it("skips blank text and discards a replaced answer while verification is open", async () => {
+it("skips blank text and discards an answer whose input card was resolved", async () => {
   const f = await open();
-  const gate = verificationGate();
-  phone.verify.mockReturnValueOnce(gate.promise);
-  const pending = button("Submit answers")();
-  await vi.waitFor(() => expect(phone.verify).toHaveBeenCalledTimes(1));
+  const submit = button("Submit answers");
   f.emit("input.resolved", { inputId: "i" });
-  gate.resolve(true);
-  await pending;
+  await submit();
   expect(f.responses()).toEqual([]);
   f.emit("input.requested", { ...input, id: "next" });
   phone.fields.get("Comment")?.("  ");
   f.render();
-  phone.verify.mockResolvedValueOnce(true);
   f.replies["input/respond"] = { inputId: "next", status: "resolved" };
   await button("Submit answers")();
   expect(f.responses()[0]?.params.answers).toEqual([null, null, null]);

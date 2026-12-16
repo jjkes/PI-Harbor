@@ -136,7 +136,7 @@ const relayTarget = {
 const RelayApprovalParams = Type.Object({
   ...relayTarget,
   approvalId: decisionId,
-  decision: Type.Union([Type.Literal("allow-once"), Type.Literal("deny"), Type.Literal("approve"), Type.Literal("reject")]),
+  decision: Type.Union([Type.Literal("allow-once"), Type.Literal("allow-session"), Type.Literal("deny"), Type.Literal("approve"), Type.Literal("reject")]),
   permissionMode: Type.Optional(RacpPermissionModeSchema),
 }, { additionalProperties: false });
 const RelayInputParams = Type.Object({

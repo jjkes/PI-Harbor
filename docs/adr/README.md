@@ -26,7 +26,8 @@ Each ADR includes:
 | 0355 | [Bind relay admissions to a Host and claim queued input before delivery](0355-scoped-queue-delivery-claims.md) | Accepted for implementation (amends ADR 0213 / 0265) |
 | 0356 | [Negotiate relay turn controls and keep queue review local](0356-relay-turn-controls-and-local-queue-review.md) | Accepted for implementation (amends ADR 0354 / 0355) |
 | 0357 | [Require separate consent for account-relay decisions](0357-account-relay-decisions.md) | Accepted for implementation (amends ADR 0356) |
-| remote-session-approvals | [Approve tool and contract requests from Android](remote-session-approvals.md) | Accepted (amends ADR 0357; defaults `localApprovalOnly` to false) |
+| remote-session-approvals | [Approve tool and contract requests from Android](remote-session-approvals.md) | Accepted (amends ADR 0357; defaults `localApprovalOnly` to false; amended by [remote-approval-parity](remote-approval-parity.md)) |
+| remote-approval-parity | [Desktop-parity approval options and direct Android submission](remote-approval-parity.md) | Accepted (amends remote-session-approvals; enables remote session grants, removes the Android device-credential prompt) |
 | remote-session-model-selection | [Display-safe model catalog and idle model selection over RACP](remote-session-model-selection.md) | Accepted (adds negotiated `relayModels`) |
 | remote-session-permission-selection | [Narrow permission selection over RACP](remote-session-permission-selection.md) | Accepted (adds negotiated `relayPermissionMode`) |
 | relay-session-management | [Project workspaces, session creation and Host-authoritative archival over account relay](relay-session-management.md) | Accepted (adds negotiated `relayManage`, SQLite schema v35) |

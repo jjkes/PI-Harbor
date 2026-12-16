@@ -1,17 +1,41 @@
 import { View } from "react-native";
+import type { RacpPermissionMode } from "@pi-harbor/shared";
 import { spacing } from "../app/theme";
+import type { Translate } from "../app/i18n";
 import { Button, Caption, Field, GroupHeading, Notice, Paragraph, ReadOnlyRow } from "../app/ui";
+import type { ApprovalCard, ApprovalChoice } from "../features/conversation/approvals";
+import { type ConversationPermission, PERMISSION_LABEL_KEYS } from "../features/conversation/permissions";
 import type { ConversationPrompts } from "../features/conversation/prompts";
 import type { ScreenProps } from "./types";
 
-const labels = {
-  "allow-once": "permission.allowOnce",
-  approve: "settings.configSync.approve",
-  deny: "permission.deny",
-  reject: "settings.configSync.reject",
+/** Desktop's plan/goal approve labels, keyed by the permission mode they send. */
+const APPROVE_LABELS: Record<RacpPermissionMode, string> = {
+  ask: "approveAsk",
+  "accept-edits": "approveAcceptEdits",
+  auto: "approveAuto",
 };
 
-export function PromptCards({ prompts, hostLabel, t, theme }: ScreenProps & {
+function choiceLabel(kind: ApprovalCard["kind"], choice: ApprovalChoice, t: Translate): string {
+  switch (choice.decision) {
+    case "allow-once":
+      return t("permission.allowOnce");
+    case "allow-session":
+      return t("permission.allowSession");
+    case "deny":
+      return t("permission.deny");
+    case "reject":
+      return t(`${kind === "goal" ? "goal" : "plan"}.reject`);
+    case "approve":
+      return t(`${kind === "goal" ? "goal" : "plan"}.${APPROVE_LABELS[choice.permissionMode ?? "ask"]}`);
+  }
+}
+
+function choiceKey(choice: ApprovalChoice): string {
+  return choice.permissionMode === undefined ? choice.decision : `${choice.decision}:${choice.permissionMode}`;
+}
+
+export function PromptCards({ prompts, permission, hostLabel, t, theme }: ScreenProps & {
+  readonly permission: Pick<ConversationPermission, "ceiling" | "allowedModes">;
   readonly prompts: ConversationPrompts;
   readonly hostLabel?: string;
 }) {
@@ -19,9 +43,10 @@ export function PromptCards({ prompts, hostLabel, t, theme }: ScreenProps & {
   if (!approvals.length && !inputs.length && !notice) return null;
   const host = hostLabel || t("mobile.account.deviceHost");
   const elsewhere = `${host} · ${t("chat.relayOnHost")}`;
+  const aboveCeiling = ({ permissionMode }: ApprovalChoice) =>
+    permissionMode !== undefined && !permission.allowedModes.includes(permissionMode);
   return (
     <View style={{ gap: spacing.md, paddingBottom: spacing.md }}>
-      {notice === "device-unavailable" ? <Notice theme={theme} tone="danger">{t("mobile.chat.deviceAuthUnavailable")}</Notice> : null}
       {notice === "failed" ? <Notice theme={theme} tone="danger">{t("chat.relayDecisionFailed")}</Notice> : null}
       {notice === "resolved" ? <Notice theme={theme}>{host} · {t("sessionCollaboration.statusCompleted")}</Notice> : null}
       {pending ? <Caption theme={theme}>{t("mobile.account.working")}</Caption> : null}
@@ -34,12 +59,16 @@ export function PromptCards({ prompts, hostLabel, t, theme }: ScreenProps & {
           <ReadOnlyRow theme={theme} label={card.toolName || card.title}
             value={[card.summary, card.question].filter(Boolean).join("\n")}
             hint={workspace ? t("permission.workspace", { workspace }) : undefined} />
+          {permission.ceiling && card.choices.some(aboveCeiling) ? (
+            <Caption theme={theme}>{t("mobile.chat.permissionCeiling", { mode: t(PERMISSION_LABEL_KEYS[permission.ceiling]) })}</Caption>
+          ) : null}
           {card.readOnly ? <Notice theme={theme}>{elsewhere}</Notice> : (
             <View style={{ flexDirection: "row", flexWrap: "wrap", gap: spacing.sm }}>
-              {card.decisions.map(decision => (
-                <Button key={decision} theme={theme} label={t(labels[decision])} disabled={pending}
-                  variant={decision === "deny" || decision === "reject" ? "secondary" : "primary"}
-                  onPress={() => card.decide(decision)} />
+              {card.choices.map(choice => (
+                <Button key={choiceKey(choice)} theme={theme} label={choiceLabel(card.kind, choice, t)}
+                  disabled={pending || aboveCeiling(choice)}
+                  variant={choice.decision === "allow-once" || choice.decision === "approve" ? "primary" : "secondary"}
+                  onPress={() => card.decide(choice)} />
               ))}
             </View>
           )}

@@ -16403,16 +16403,20 @@ browser milestones are scheduled.
       submit either response. Turn the setting off (the new default), reconnect
       and omit decision opt-in, then omit control opt-in. Neither may submit.
       With both opt-ins verify `approver` and independently negotiated
-      `relayApprovals` and `relayInputs`. No server requests are enabled.
-  26. On Android, review the pending items from the attached session. Cancel
-      system device confirmation, then test unavailable and failed confirmation.
-      No response leaves the device. Require a fresh system confirmation for
-      each `allow-once`, `deny` and question response. Verify one delivery
-      to the original Host request per confirmed action and refreshed pending
-      state. Change sessions during confirmation: discard the result.
+      `relayApprovals` and `relayInputs`. No server requests are enabled. An
+      authorized tool approval lists `allow-once`, `allow-session` and `deny`,
+      and `allow-session` resolves as the same by-tool session grant as on
+      Desktop.
+  26. On Android, review the pending items from the attached session on a
+      phone with no screen lock. Approve or answer with one tap: no system
+      device-credential or biometric prompt appears and one response reaches
+      the original Host request. Verify one delivery per action and refreshed
+      pending state. Change sessions, leave the conversation or let the card
+      expire after rendering it: a stale tap sends nothing.
   27. Reject a wrong session, turn or item, expired or duplicate submissions,
-      malformed answers, `allow-session`, any `permissionMode` on a tool
-      response and a permission mode on a rejection. Race a local resolution
+      malformed answers, `allow-session` when the Host did not offer it, any
+      `permissionMode` on a tool response and a permission mode on a rejection.
+      Race a local resolution
       against a remote one: only one may settle. For plans and goals, accept an
       offered `reject` without a mode, or `approve` only with an explicit
       offered mode within the Host ceiling; missing/unoffered modes are
@@ -16421,7 +16425,16 @@ browser milestones are scheduled.
       connection cannot submit it. Lose a reply and reconnect: refresh pending
       state without resending.
   28. On Android in light and dark modes, test sign-in on a narrow screen at
-      normal and 200% font size. Verify the relay is read-only. Submit empty
+      normal and 200% font size. Start on Sessions with exactly two tabs:
+      Sessions and Settings. Open Settings > Devices and Settings > Notifications
+      before signing in. Both the header and Android Back return to Settings.
+      From a pending account, Choose a computer opens the same Devices page;
+      Back still reaches Settings. Check that no screen, accessibility label or
+      error shows the configured relay origin or alias. Use a build whose origin
+      matches the test relay's public origin; verify the phone can establish its
+      device link. Switch to a build for a different test relay: the original
+      identity stays sealed, sharing starts off and sign-in is available. Switch
+      back and verify the original account is still available. Submit empty
       fields, a malformed email and a short password. Correct each inline error,
       reveal the password and submit with the keyboard. The password is masked
       again. Verify network loss and incorrect credentials show different
@@ -17129,7 +17142,7 @@ never claims an end-to-end pass.
 
 - **Preconditions**: A's session has persistent permission mode `auto`. B holds a controller grant for A whose live ceiling is `ask`. A's host default is `auto`, and the account-device principal is not exempt from the ceiling.
 - **Steps and expected results**:
-  1. On B send text that writes a file. The turn starts with the ceiling applied; the write waits for an approval and does not run until A or an authorized approver answers. An `allow-session` answer is refused, so B cannot raise the limit for the session.
+  1. On B send text that writes a file. The turn starts with the ceiling applied; the write waits for an approval and does not run until A or an authorized approver answers. A controller without `approver` cannot grant `allow-session`. An authorized approver may choose it only when offered: the grant covers that tool in this session and changes neither the durable mode nor the remote ceiling. Repeat with session grants disabled: the option is absent and a submitted `allow-session` is refused.
   2. On B call `session/create` with `permissionMode: "auto"`: expect `FORBIDDEN` (`PERMISSION_MODE_ABOVE_CEILING`) and no session created.
   3. On B call `session/configure` changing the session to `auto`, or submit an approval reply that would change the persistent mode: also `FORBIDDEN` without mutation.
   4. Omit `permissionMode` on create: the created session gets the clamped `ask`. Omit it when configuring the existing `auto` session: `auto` is preserved and the per-turn ceiling still applies.

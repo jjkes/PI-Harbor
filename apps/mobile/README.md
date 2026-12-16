@@ -43,8 +43,8 @@ android/                    Gradle project, manifest, and the Kotlin bridges
 pure `AccountView` (§4, §7.1). The shell is always mounted; the gate only decides
 which account requirement a destination has to explain:
 
-- **A-01** sign in with the same account as the computer. Check the read-only
-  relay address below the form. Field errors identify invalid input, the eye
+- **A-01** sign in with the same account as the computer. The app never displays
+  the relay origin or alias. Field errors identify invalid input, the eye
   toggles password visibility and submission hides the password again. Editing
   either field clears the last sign-in error. Network failures have a separate
   prompt from incorrect credentials.
@@ -59,7 +59,7 @@ which account requirement a destination has to explain:
   the multiline composer. Unknown errors direct the user to the computer.
 - **Appearance** in Settings follows Android by default and supports a saved
   light or dark override. **Language** follows the phone unless a shipped catalog
-  is pinned; the choice lives in the sealed settings document. The Notifications tab (A-12) shows the background
+  is pinned; the choice lives in the sealed settings document. **Settings > Notifications** (A-12) shows the background
   connection switch and status, the permission checklist, the reminder switches
   and whether each computer supports background notifications (see below).
 
@@ -70,8 +70,8 @@ scaled from `apps/desktop/build/logo_dark.png`. Screen tests in
 native drawing, navigation and OS dialog boundaries replaced; they cover the
 screens, the conversation's “关注” bell and the in-app banners.
 
-- **Devices** (pairing design 2026-12-15 §3, §5): the shell always mounts
-  Sessions · Devices · Notifications · Settings. Devices lists the account's
+- **Settings > Devices** (pairing design 2026-12-15 §3, §5): the only bottom tabs
+  are Sessions (initial) and Settings. Devices lists the account's
   verified ledger projection plus this phone — it is not the list of
   connectable computers — and owns the directed request inbox, the code
   display and the explicit **Use a control code** fallback. A phone never
@@ -227,8 +227,10 @@ when the Host is known; see the notifications section for the stored list.
 
 The two rules the design makes explicit live in the model, not in a screen: a
 `message_update` without `stream: "delta"` **replaces** the row instead of
-appending (§5.4, otherwise a re-delivered answer doubles), and a tool approval
-offers only `allow-once`/`deny` — never the Host's `allow-session` (§5.5).
+appending (§5.4, otherwise a re-delivered answer doubles), and an approval
+card offers only the decisions the Host lists, using Desktop's vocabulary:
+`allow-once`/`allow-session`/`deny` for tools and one `approve` per offered
+permission mode plus `reject` for plans or goals (§5.5).
 
 After each handshake the app checks the pinned Host ID, `controller` role and
 `relayText` capability. Only then does A-07 offer plain text. Sends use fresh
@@ -256,20 +258,24 @@ computer if the summary is insufficient.
 
 The phone stays `controlOnly`. Declaring `relayDecisions` grants nothing by
 itself. The current pinned control connection must also have `approver` and
-the matching `relayApprovals` or `relayInputs` capability. Otherwise the card
-`allow-once` / `deny` for tools and `approve` / `reject` for plans or goals.
-Approving a plan or goal sends an explicit permission mode taken from the
-request's `allowedPermissionModes` (`ask` when offered); the Host validates it
-against the ceiling and never infers a mode. A Host with an explicit
-local-only approval policy still leaves the card read-only.
-Question answers follow the original order, with `null` for skipped questions.
+the matching `relayApprovals` or `relayInputs` capability; otherwise the card
+is read-only. The phone shows only the decisions offered by the Host:
 
-Each response requires a fresh Android system prompt. `DecisionAuthModule`
-uses strong biometrics or device credentials on API 30+, and the system device
-credential confirmation on API 26–29. It receives no credential material. Missing
-or canceled verification, a failed check, timeout, expiry, replacement, resolution,
-leaving the conversation or losing the connection prevents a pending verification
-from sending. There is no automatic retry.
+- Tools: `allow-once`, `allow-session`, or `deny`. Update the Desktop Host
+  as well as the phone to get `allow-session`. It covers the same tool in
+  this chat only and does not change the session's permission mode.
+- Plans and goals: `reject` or one `approve` button per offered mode (`ask`,
+  `accept-edits`, `auto`). Modes above the negotiated ceiling are disabled
+  with a Host limit caption. The Host checks the selected mode against its
+  current policy at submission.
+- Questions: answers follow the original order, with `null` for skipped questions.
+
+A tap on the button is the confirmation. The phone does not show a system
+device-credential or biometric prompt, does not inspect the lock screen or
+device environment, and has no native decision-auth bridge. The authenticated,
+consented control link remains the only authority. Expiry, replacement,
+resolution, leaving the conversation or losing the connection still prevents a
+pending action from sending. There is no automatic retry.
 
 ## Notifications and background connection (MC-13)
 
@@ -419,19 +425,23 @@ If Maven Central trickles on your network, pass a local mirror init script with
 ### Run
 
 ```bash
+pnpm --filter @pi-harbor/mobile build   # select the relay before starting Metro
 pnpm --filter @pi-harbor/mobile start   # Metro on 8081
 cd apps/mobile && pnpm android          # build + install on a connected device
 adb reverse tcp:8081 tcp:8081           # Metro
 adb reverse tcp:18787 tcp:18787         # the development relay
 ```
 
-The relay address is baked in at build time, so the device has to reach exactly
-that origin: `adb reverse` maps the host's loopback ports onto the phone.
+The built origin must exactly match the relay's `RELAY_PUBLIC_URL` and the
+`origin` returned by `GET /v1/info`. For a local development relay, use
+`adb reverse` with the configured port. Port forwarding alone cannot correct
+a different scheme, hostname or port in a signed login proof. Set
+`PI_RELAY_ORIGIN` at build time if the development default does not match.
+Typechecking and tests leave the selected configuration untouched.
 
-Approving or answering a pending request asks for the system device credential
-first. A device or emulator without a secure lock screen (PIN, pattern, password,
-or biometrics) cannot submit the decision; configure a screen lock before
-testing direct approvals.
+Approving or answering a pending request submits directly from the card's
+button; there is no system device-credential or biometric step, so a device or
+emulator without a secure lock screen can submit decisions.
 
 On an emulator, React Native's packager check targets `10.0.2.2` (the emulator's
 alias for the host loopback), which is why the debug network-security config
@@ -473,7 +483,7 @@ produces the same bundle.
 | `react` | 19.2.8 | Matches the workspace's React so pnpm keeps one copy. |
 | `react-native` | 0.87.1 | Last minor whose React peer (`^19.2.3`) the workspace already satisfies; upgrading it must not silently upgrade Desktop's React. |
 | `@react-native/metro-config`, `@react-native/babel-preset` | 0.87.1 | Must match the React Native version. |
-| `@react-navigation/native`, `native-stack`, `bottom-tabs` | 7.5.3, 7.21.2, 7.22.1 | §7.2 navigation: three bottom tabs with stack pages. |
+| `@react-navigation/native`, `native-stack`, `bottom-tabs` | 7.5.3, 7.21.2, 7.22.1 | §7.2 navigation: two bottom tabs with stack pages. |
 | `react-native-screens`, `react-native-safe-area-context` | 4.31.0, 5.11.1 | Required peers of the navigator. |
 | `@noble/curves` | 2.5.0 | Ed25519 and X25519 for the crypto port (§3.3). |
 | `@noble/hashes` | 2.5.0 | SHA-256/512, HMAC and HKDF for the crypto port. |
@@ -490,7 +500,7 @@ pnpm --filter @pi-harbor/mobile test
 | Test | Covers |
 | --- | --- |
 | `src/platform/crypto-noble.test.ts` | T-MC-09: the noble port and the Node port agree on the RFC 8032, RFC 7748, RFC 5869 and AES-GCM vectors, including the non-canonical and small-order cases. |
-| `src/platform/relay-config.test.ts` | T-MC-04: the bundled configuration is byte-for-byte the script's output; the runtime guard rejects a tampered origin. |
+| `src/platform/relay-config.test.ts` | T-MC-04: generation preserves a configured HTTPS origin; the runtime guard rejects a tampered origin. |
 | `src/platform/bundle-dependencies.test.ts` | T-MC-10: no Node builtin, `ws`, Electron or server-side module, and only the four allowed workspace packages. |
 | `src/platform/websocket.test.ts` | T-MC-09 (transport): handler assignment reaches the platform socket, frames arrive as `string \| Uint8Array`, a `Uint8Array` is sent as a standalone copy. |
 | `src/platform/account-store.test.ts` | T-MC-17 (storage): the account document round-trips through one sealed slot, and an unreadable slot is a signed-out device. |
@@ -510,7 +520,7 @@ pnpm --filter @pi-harbor/mobile test
 | `src/screens/conversation/MarkdownBody.test.tsx` | Markdown renderer: table cells and inline spans, clickable link roles, ordered/nested/task list markers and checkbox state. |
 | `src/features/conversation/agent-graph.test.ts` | T-MC-23: root/delegate tree, nested Team calls, lifecycle settlement, resume merging, history-window placeholder nodes, failed Task results and tool attribution. |
 | `src/features/conversation/team.test.ts` | Team state: capability opt-in, load-once, revisioned toggle, conflict re-read, failed read retry and late-grant rejection. |
-| `src/features/conversation/approvals.test.ts` | A-09/A-10: only the decisions the phone supports and the Host allows, a read-only card without the approver role, answers by position. |
+| `src/features/conversation/approvals.test.ts` | A-09/A-10: Desktop's tool and per-mode contract choices limited to the Host's lists, a read-only card without the approver role, answers by position. |
 | `src/features/notifications/model.test.ts` | T-MC-14: the §6.1 decision table — kinds, approver role, local-initiated or followed turn, foreground watching vs banner vs system, ids, resolved revoke, view-only approval shortcut, generic lock-screen copy, §6.3 background kinds and `eventKindFilter`, the envelope adapter and the snapshot rebuild (T-MC-16). |
 | `src/features/notifications/dedupe.test.ts` | T-MC-16: the §6.4 ledger — 500-id cap with oldest eviction, 7-day expiry at the exact boundary, restart round trip, corrupt or foreign documents read as empty. |
 | `src/features/notifications/center.test.ts` | T-MC-14 + T-MC-16 end to end through `memoryNotifications`: post/update/revoke, banner in the foreground, opened session revokes only finished turns, generic copy counts, restart does not re-alert, snapshot rebuild never backfills completions. |
@@ -524,16 +534,17 @@ Device-only checks (T-MC-18: foreground service, process death, boot restart,
 battery settings) need an Android emulator or a real phone and are not run here.
 
 `src/screens/ConversationScreen.test.tsx` exercises the rendered screen through
-the real reader and relay link with an in-memory RACP peer and a test-only native
-boundary. For T-MC-21 on a device, check a phone with no screen lock, cancel a
-prompt, complete a device credential or strong biometric prompt, and resolve the
-same request on the computer during verification. Only a current, successfully
-verified action may send once. Repeat after leaving and reconnecting.
+the real reader and relay link with an in-memory RACP peer. For T-MC-21 on a
+device, check that a phone with no screen lock can approve or answer with one
+tap, resolve the same request on the computer while the card is open, and leave
+or reconnect before tapping. Only a current action may send once.
 
 ## App version and local preferences
 
-`app.json` carries the `version` the Settings tab shows next to the read-only
-relay address. Appearance, language and the notification presentation
+`app.json` carries the `version` shown in Settings. When a build changes relay,
+the original account stays sealed. The new relay uses its own sealed slots,
+starting with sharing off and no followed sessions. Appearance, language and
+the notification presentation
 preferences are local: they survive a sign-out, an account change and a failed
 startup. When the sealed settings slot cannot be opened at all, those
 preferences change in memory only and Settings says they were not saved; a

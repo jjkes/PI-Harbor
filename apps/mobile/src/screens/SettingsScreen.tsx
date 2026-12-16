@@ -3,9 +3,9 @@ import { useState } from "react";
 import { Alert, Pressable, StyleSheet, Switch, Text, View } from "react-native";
 import { version } from "../../app.json";
 import { deviceLocale } from "../app/i18n";
-import { CircleUserRound, Server } from "../app/icons";
+import { Bell, CircleUserRound, Smartphone } from "../app/icons";
 import { radii, spacing, typography } from "../app/theme";
-import { Button, Caption, GroupHeading, Heading, Notice, ReadOnlyRow, Screen } from "../app/ui";
+import { Button, Caption, GroupHeading, Heading, ListRow, Notice, ReadOnlyRow, Screen } from "../app/ui";
 import type { ThemePreference } from "../features/account/settings";
 import type { AccountController } from "../features/account/use-account";
 import { SignOutAction } from "./SignOutAction";
@@ -13,7 +13,7 @@ import type { ScreenProps } from "./types";
 
 /*
  * Settings is always available (pairing design 2026-12-15 §3): appearance,
- * language, the notification presentation preferences and the read-only relay
+ * language, the notification presentation preferences and the app version
  * information are local and survive a sign-out, an account change and a failed
  * startup. Only the sharing switch and sign-out belong to an account.
  */
@@ -22,6 +22,8 @@ export type SettingsScreenProps = ScreenProps & {
   readonly account: AccountController;
   readonly onOpenSignIn?: () => void;
   readonly onOpenRecovery?: () => void;
+  readonly onOpenDevices: () => void;
+  readonly onOpenNotifications: () => void;
 };
 
 const choices = ["system", "light", "dark"] as const;
@@ -30,7 +32,9 @@ const labels: Record<ThemePreference, string> = {
 };
 type Preference = "sharing" | "theme" | "language";
 
-export function SettingsScreen({ account, t, theme, onOpenSignIn, onOpenRecovery }: SettingsScreenProps) {
+export function SettingsScreen({
+  account, t, theme, onOpenSignIn, onOpenRecovery, onOpenDevices, onOpenNotifications,
+}: SettingsScreenProps) {
   const { view } = account;
   const p = theme.palette;
   const [saving, setSaving] = useState<Preference | null>(null);
@@ -97,6 +101,11 @@ export function SettingsScreen({ account, t, theme, onOpenSignIn, onOpenRecovery
       </View>
 
       <View style={divider}>
+        <ListRow theme={theme} title={t("mobile.nav.devices")} icon={Smartphone} onPress={onOpenDevices} />
+        <ListRow theme={theme} title={t("mobile.nav.notifications")} icon={Bell} onPress={onOpenNotifications} />
+      </View>
+
+      <View style={divider}>
         <GroupHeading theme={theme}>{t("settings.appearance")}</GroupHeading>
         <View style={[styles.themes, { backgroundColor: p.surfaceRaised }]}>
           {choices.map(choice => {
@@ -142,8 +151,6 @@ export function SettingsScreen({ account, t, theme, onOpenSignIn, onOpenRecovery
       {account.failureKey && <Notice theme={theme} tone="danger">{t(account.failureKey)}</Notice>}
 
       <View style={divider}>
-        <ReadOnlyRow theme={theme} icon={Server} label={t("mobile.settings.relayAddress")}
-          value={view.relayAddress ?? t("mobile.relayNotConfigured")} hint={t("mobile.settings.relayFixed")} />
         <ReadOnlyRow theme={theme} label={t("mobile.settings.appVersion")} value={version} />
       </View>
       {view.signedIn && <SignOutAction account={account} theme={theme} t={t} disabled={disabled} />}

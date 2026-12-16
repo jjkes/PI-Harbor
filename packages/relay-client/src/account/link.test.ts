@@ -579,6 +579,23 @@ describe("DeviceLink binary data", () => {
 });
 
 describe("linkUrl", () => {
+  it("opens the device link when the platform exposes a read-only URL protocol", () => {
+    // React Native's URL has a protocol getter but no setter.
+    class ReadOnlyURL extends URL {
+      override get protocol() { return super.protocol; }
+    }
+    const rig = createRig({ relayOrigin: "https://relay.test:8443" });
+    vi.stubGlobal("URL", ReadOnlyURL);
+    try {
+      rig.link.start();
+      expect(rig.sockets.count).toBe(1);
+      expect(reachReady(rig).url).toBe("wss://relay.test:8443/v1/link");
+      expect(rig.link.state()).toBe("ready");
+    } finally {
+      vi.unstubAllGlobals();
+      rig.link.stop();
+    }
+  });
   it("maps the relay origin to the upgrade endpoint", () => {
     expect(linkUrl("https://relay.example")).toBe("wss://relay.example/v1/link");
     expect(linkUrl("http://127.0.0.1:8787")).toBe("ws://127.0.0.1:8787/v1/link");

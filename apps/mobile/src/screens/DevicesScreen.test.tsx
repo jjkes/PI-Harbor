@@ -76,7 +76,6 @@ function controller(overrides: Partial<AccountController> = {}): AccountControll
       accountState: "pendingPairing",
       signedIn: true,
       email: "phone@example.com",
-      relayAddress: "Example relay",
       ownFingerprint: "k3m9-x2pq-7tvd",
       ownDeviceId: SELF,
       deviceLabel: "Pixel",

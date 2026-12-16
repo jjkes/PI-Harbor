@@ -140,8 +140,11 @@
 > pending request; [ADR remote-session-approvals](../adr/remote-session-approvals.md)
 > defaults `localApprovalOnly` to `false`, so an authorized controller can
 > approve tools (`allow-once`/`deny`) and plans/goals (only with an explicit
-> offered permission mode within the Host ceiling). Android must obtain system
-> device confirmation before each response.
+> offered permission mode within the Host ceiling).
+> [ADR remote-approval-parity](../adr/remote-approval-parity.md) adds
+> `allow-session` when Host policy offers it, gives Android Desktop's approval
+> vocabulary, and submits Android decisions directly without a system device
+> confirmation prompt.
 > [ADR 0355](../adr/0355-scoped-queue-delivery-claims.md) keeps relay scope and
 > delivery claims private (SQLite v32 to v33, Host protocol v11). Local review
 > can dismiss an unresolved or legacy entry without replay or release of a

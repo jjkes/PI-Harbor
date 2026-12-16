@@ -3924,7 +3924,6 @@ sklm: {
       teamGates: "Qualitätsprüfungen",
       teamLoadFailed: "Team-Modus konnte nicht geladen werden.",
       teamToggleFailed: "Team-Modus konnte nicht umgeschaltet werden. Versuche es erneut.",
-      deviceAuthUnavailable: "Gerätebestätigung nicht verfügbar. Richte zuerst eine Bildschirmsperre (PIN, Muster, Passwort oder Biometrie) auf deinem Smartphone ein und versuche es erneut – oder genehmige auf dem Host.",
     },
     devices: {
       pairingBusy: "Eine andere Kopplungsanfrage läuft noch. Schließe sie ab oder brich sie ab.",

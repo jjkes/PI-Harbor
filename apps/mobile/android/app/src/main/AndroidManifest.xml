@@ -6,8 +6,6 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    <!-- §8: approving a tool call asks for the device credential or biometric. -->
-    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
 
     <!--
       No component accepts an Intent from another app: there is no deep link

@@ -6,14 +6,16 @@ import { NotificationBanners } from "../app/NotificationBanners";
 import { themeFor } from "../app/theme";
 import type { AccountGate } from "../features/account/account-view-model";
 import { defaultSettings } from "../features/account/settings";
-import type { AccountController } from "../features/account/use-account";
+import { type AccountController, useAccount } from "../features/account/use-account";
+import { DefaultAccountService, RelayError, RELAY_CLIENT_ERROR_CODES } from "@pi-harbor/relay-client/account";
+import { memoryDocuments } from "../platform/documents";
 import { homeModel } from "../features/hosts/home-model";
 import type { HostSessions } from "../features/hosts/connections";
 import type { ActiveNotification } from "../features/notifications/center";
 import { defaultNotificationPreferences, type NotificationPreferences } from "../features/notifications/preferences";
 import type { NotificationsController } from "../features/notifications/use-notifications";
 import { notificationsViewModel } from "../features/notifications/view-model";
-import { SignInSheet } from "./AccountSheets";
+import { SessionsRequirement, SignInSheet } from "./AccountSheets";
 import { ConversationScreen } from "./ConversationScreen";
 import { HomeScreen } from "./HomeScreen";
 import { HostSessionsScreen } from "./HostSessionsScreen";
@@ -22,11 +24,16 @@ import { SettingsScreen } from "./SettingsScreen";
 import { DevicesScreen } from "./DevicesScreen";
 
 const native = vi.hoisted(() => ({ alert: vi.fn() }));
+vi.mock("../app/relay", () => ({
+  buildHasRelay: true, relayBuildConfig: { relayOrigin: "https://relay.example.com" },
+}));
+vi.mock("../platform/keystore-native", () => ({ nativeKeystore: { available: async () => true } }));
 vi.mock("react-native", () => ({
   View: "View", Text: "Text", Switch: "Switch", Pressable: "Pressable", TextInput: "TextInput",
   ScrollView: "ScrollView", FlatList: "FlatList", ActivityIndicator: "ActivityIndicator", Modal: "Modal", Image: "Image",
   StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1, absoluteFill: {} },
   Alert: { alert: native.alert }, Keyboard: { dismiss: vi.fn() }, NativeModules: {},
+  Platform: {}, AppState: { currentState: "active", addEventListener: () => ({ remove: vi.fn() }) },
   PanResponder: { create: () => ({ panHandlers: {} }) },
   Linking: { openURL: vi.fn(async () => {}) },
 }));
@@ -38,6 +45,7 @@ vi.mock("@react-navigation/native", () => ({ useFocusEffect: () => {} }));
 
 const t = createTranslator("zh-CN");
 const base = { theme: themeFor("light"), t };
+const settingsBase = { ...base, onOpenDevices: vi.fn(), onOpenNotifications: vi.fn() };
 let screen: ReactTestRenderer;
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -69,7 +77,7 @@ async function type(label: string, value: string) {
 function controller(gate: AccountGate): AccountController {
   return {
     view: {
-      gate, email: gate.kind === "signIn" ? null : "phone@example.com", relayAddress: "Example relay",
+      gate, email: gate.kind === "signIn" ? null : "phone@example.com",
       sharing: { enabled: false, available: gate.kind === "ready", needsConfirmation: true },
       signedIn: gate.kind !== "signIn" && gate.kind !== "starting",
       accountState: null, ownFingerprint: null, ownDeviceId: null, deviceLabel: null, devices: [], hosts: [],
@@ -87,13 +95,39 @@ function controller(gate: AccountGate): AccountController {
   };
 }
 
-it("keeps the relay read-only, catches typos, hides the password and clears stale errors on edit", async () => {
+it("retries a failed account restore from Sessions without showing the endpoint or erasing the account", async () => {
+  const documents = memoryDocuments();
+  const clear = vi.spyOn(documents, "delete");
+  const start = vi.spyOn(DefaultAccountService.prototype, "start").mockRejectedValueOnce(new RelayError({
+    code: RELAY_CLIENT_ERROR_CODES.timeout, message: "timeout at https://relay.example.com",
+  }));
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 404 })));
+  function Sessions() {
+    const account = useAccount({ documents });
+    return <SessionsRequirement {...base} account={account} onOpenSignIn={vi.fn()} onOpenDevices={vi.fn()} />;
+  }
+  try {
+    await show(<Sessions />);
+    expect(content()).toContain(t("settings.account.errors.unavailable"));
+    expect(content()).not.toContain("relay.example.com");
+    expect(content()).not.toContain(t("mobile.account.signedOutAgain"));
+    await press(t("mobile.hosts.retry"));
+    expect(control(t("mobile.account.signInAction"))).toBeDefined();
+    expect(content()).not.toContain(t("settings.account.errors.unavailable"));
+    expect(clear).not.toHaveBeenCalled();
+  } finally {
+    start.mockRestore();
+  }
+});
+
+it("keeps the relay off sign-in, catches typos, hides the password and clears stale errors on edit", async () => {
   const account = controller({ kind: "signIn" });
   const form = (failureKey: string | null) => (
     <SignInSheet {...base} visible account={{ ...account, failureKey }} onClose={vi.fn()} onRecover={vi.fn()} />
   );
   await show(form(null));
-  expect(content()).toContain("Example relay");
+  expect(content()).not.toContain("Example relay");
+  expect(content()).not.toContain(t("mobile.settings.relayAddress"));
   const email = t("mobile.account.email");
   const password = t("mobile.account.password");
   await type(email, "incomplete");
@@ -118,7 +152,7 @@ it("keeps the relay read-only, catches typos, hides the password and clears stal
 it.each(["ready", "waitingForDesktop"] as const)("confirms sign-out for the current account from %s", async kind => {
   const account = controller({ kind });
   const signOut = t("mobile.account.signOut");
-  await show(kind === "ready" ? <SettingsScreen {...base} account={account} /> : (
+  await show(kind === "ready" ? <SettingsScreen {...settingsBase} account={account} /> : (
     <DevicesScreen {...base} account={{ ...account, controlCode: {
       kind: "showing", code: "012345", expiresAt: "2099-01-01T00:00:00Z",
     } }} onOpenSignIn={vi.fn()} onOpenRecovery={vi.fn()} />
@@ -211,7 +245,7 @@ it("distinguishes disabled sharing from a missing computer and offers settings",
 it("waits for sharing consent and reports a failed preference save without exposing native errors", async () => {
   const account = controller({ kind: "ready" });
   vi.mocked(account.setSharing).mockRejectedValueOnce(new Error("private native error"));
-  await show(<SettingsScreen {...base} account={account} />);
+  await show(<SettingsScreen {...settingsBase} account={account} />);
   const toggle = () => control(t("mobile.account.sharing"));
   await act(() => toggle()?.props.onValueChange(true));
   expect(account.setSharing).not.toHaveBeenCalled();
@@ -224,10 +258,25 @@ it("waits for sharing consent and reports a failed preference save without expos
   expect(account.setTheme).toHaveBeenCalledWith("dark");
 });
 
+it("opens Devices and Notifications from Settings without showing the relay, even on a network error", async () => {
+  const account = { ...controller({ kind: "signIn" }), failureKey: "settings.account.errors.unavailable" };
+  const devices = vi.fn();
+  const notifications = vi.fn();
+  await show(<SettingsScreen {...base} account={account} onOpenDevices={devices} onOpenNotifications={notifications} />);
+  expect(content()).toContain(t(account.failureKey));
+  expect(content()).toContain(t("mobile.settings.appVersion"));
+  expect(content()).not.toContain("Example relay");
+  expect(content()).not.toContain(t("mobile.settings.relayAddress"));
+  await press(t("mobile.nav.devices"));
+  expect(devices).toHaveBeenCalledOnce();
+  await press(t("mobile.nav.notifications"));
+  expect(notifications).toHaveBeenCalledOnce();
+});
+
 it("pins a UI language from Settings and reports a failed save", async () => {
   const account = controller({ kind: "ready" });
   vi.mocked(account.setLanguage).mockRejectedValueOnce(new Error("private native error"));
-  await show(<SettingsScreen {...base} account={account} />);
+  await show(<SettingsScreen {...settingsBase} account={account} />);
   expect(content()).toContain(t("settings.languageAuto"));
   await press("简体中文");
   expect(account.setLanguage).toHaveBeenCalledWith("zh-CN");
@@ -377,7 +426,7 @@ it("draws an in-app banner, opens it on tap and closes it with its button", asyn
   expect(content()).toBe("");
 });
 
-it("offers sign-in on the notifications tab while signed out and keeps the local switches", async () => {
+it("offers sign-in in notification settings while signed out and keeps the local switches", async () => {
   const openSignIn = vi.fn();
   const view = notificationsViewModel({
     signedIn: false,

@@ -11,9 +11,3 @@ export const relayBuildConfig: RelayBuildConfig = resolveBuildRelayConfig(RELAY_
 
 /** False when this build has no relay: the account surface then says so (§1.4). */
 export const buildHasRelay: boolean = relayIsConfigured(relayBuildConfig);
-
-/** What a read-only address field shows: the alias when the build set one. */
-export function relayAddressLabel(config: RelayBuildConfig = relayBuildConfig): string | null {
-  if (config.relayOrigin === null) return null;
-  return config.displayName ?? config.relayOrigin;
-}

@@ -3922,7 +3922,6 @@ sklm: {
       teamGates: "Contrôles qualité",
       teamLoadFailed: "Impossible de charger le mode équipe.",
       teamToggleFailed: "Impossible de modifier le mode équipe. Réessayez.",
-      deviceAuthUnavailable: "La vérification de l’appareil n’est pas disponible. Configurez d’abord un verrouillage d’écran (code, schéma, mot de passe ou biométrie) sur votre téléphone, puis réessayez, ou approuvez sur l’hôte.",
     },
     devices: {
       pairingBusy: "Une autre demande d'association est encore en cours. Terminez-la ou annulez-la d'abord.",
