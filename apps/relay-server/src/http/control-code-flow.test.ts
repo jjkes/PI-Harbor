@@ -38,7 +38,7 @@ it("grants phone control only on the redeeming desktop until the phone is remove
   onTestFinished(() => relay.close());
   relay.setNow(now());
   const credentials = { email: "control@example.com", password: TEST_PASSWORD };
-  const { code: setupCode } = createAccount({ db: relay.db, now }, credentials.email);
+  const { code: setupCode } = await createAccount({ db: relay.db, now }, credentials.email);
   if (!setupCode) throw new Error("Expected an activation code");
 
   const desktopStore = memoryAccountStore();
@@ -96,7 +96,7 @@ it("keeps a paired phone able to create control codes when its clock differs fro
   onTestFinished(() => relay.close());
   relay.setNow(now());
   const credentials = { email: "skew@example.com", password: TEST_PASSWORD };
-  const { code: setupCode } = createAccount({ db: relay.db, now }, credentials.email);
+  const { code: setupCode } = await createAccount({ db: relay.db, now }, credentials.email);
   if (!setupCode) throw new Error("Expected an activation code");
 
   const desktop = await device(relay, "host_primary");

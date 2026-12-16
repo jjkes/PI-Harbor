@@ -34,10 +34,10 @@ function pairingIdOf(request: RelayRequest): string {
  * `201` on creation, so a client can tell "opened now" from "already open" —
  * the latter is a `409 PAIRING_EXPIRED` from the mailbox.
  */
-function createMailbox(request: RelayRequest, services: RelayServices): RelayResponse {
-  const auth = requireDevice(services, request, "active");
+async function createMailbox(request: RelayRequest, services: RelayServices): Promise<RelayResponse> {
+  const auth = await requireDevice(services, request, "active");
   const body = validate(PairingCreateRequestSchema, request.body, "the pairing request");
-  return { status: 201, body: services.pairings.create(auth, body.pairingId) };
+  return { status: 201, body: await services.pairings.create(auth, body.pairingId) };
 }
 
 /**
@@ -45,24 +45,24 @@ function createMailbox(request: RelayRequest, services: RelayServices): RelayRes
  * accepts it as long as its token is valid, and the mailbox answers 404 for
  * every state that is not `created`.
  */
-function joinMailbox(request: RelayRequest, services: RelayServices): RelayResponse {
-  const auth = requireDevice(services, request, "any");
+async function joinMailbox(request: RelayRequest, services: RelayServices): Promise<RelayResponse> {
+  const auth = await requireDevice(services, request, "any");
   const body = validate(PairingJoinRequestSchema, request.body, "the pairing join");
-  return { status: 200, body: services.pairings.join(auth, pairingIdOf(request), body) };
+  return { status: 200, body: await services.pairings.join(auth, pairingIdOf(request), body) };
 }
 
-function acceptMailbox(request: RelayRequest, services: RelayServices): RelayResponse {
-  const auth = requireDevice(services, request, "active");
+async function acceptMailbox(request: RelayRequest, services: RelayServices): Promise<RelayResponse> {
+  const auth = await requireDevice(services, request, "active");
   const body = validate(PairingAcceptRequestSchema, request.body, "the pairing accept");
-  return { status: 200, body: services.pairings.accept(auth, pairingIdOf(request), body) };
+  return { status: 200, body: await services.pairings.accept(auth, pairingIdOf(request), body) };
 }
 
-function readMailbox(request: RelayRequest, services: RelayServices): RelayResponse {
-  const auth = requireDevice(services, request, "any");
-  return { status: 200, body: services.pairings.read(auth, pairingIdOf(request)) };
+async function readMailbox(request: RelayRequest, services: RelayServices): Promise<RelayResponse> {
+  const auth = await requireDevice(services, request, "any");
+  return { status: 200, body: await services.pairings.read(auth, pairingIdOf(request)) };
 }
 
-function deleteMailbox(request: RelayRequest, services: RelayServices): RelayResponse {
-  const auth = requireDevice(services, request, "active");
-  return { status: 200, body: services.pairings.close(auth, pairingIdOf(request)) };
+async function deleteMailbox(request: RelayRequest, services: RelayServices): Promise<RelayResponse> {
+  const auth = await requireDevice(services, request, "active");
+  return { status: 200, body: await services.pairings.close(auth, pairingIdOf(request)) };
 }

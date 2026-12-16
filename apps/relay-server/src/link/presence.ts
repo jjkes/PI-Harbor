@@ -30,18 +30,18 @@ export interface PresenceOptions {
 
 export interface Presence {
   /** The current view: memory first, the device row as the fallback. */
-  view(accountId: string, deviceId: string): PresenceEntry;
+  view(accountId: string, deviceId: string): Promise<PresenceEntry>;
   online(accountId: string, deviceId: string): boolean;
   /** Every device of the account, in the order the device list uses. */
-  devices(accountId: string): readonly PresenceDevice[];
+  devices(accountId: string): Promise<readonly PresenceDevice[]>;
   /** A long connection became ready; the other devices hear about it. */
-  connect(accountId: string, deviceId: string): PresenceEntry;
+  connect(accountId: string, deviceId: string): Promise<PresenceEntry>;
   /** A long connection ended. */
-  disconnect(accountId: string, deviceId: string): void;
+  disconnect(accountId: string, deviceId: string): Promise<void>;
   /** `presence.set`: memory and the device row, then `presence.changed` to the others. */
-  report(accountId: string, deviceId: string, input: { sharing: boolean; signedOut?: boolean }): PresenceEntry;
+  report(accountId: string, deviceId: string, input: { sharing: boolean; signedOut?: boolean }): Promise<PresenceEntry>;
   /** What a device receives on `ready`: the state of every device it shares an account with. */
-  snapshot(accountId: string): readonly LinkFrame[];
+  snapshot(accountId: string): Promise<readonly LinkFrame[]>;
 }
 
 const DEFAULT_STATE = { sharing: false, signedOut: false } as const;
@@ -58,25 +58,19 @@ export function createPresence(options: PresenceOptions): Presence {
   /** Per account, the devices that currently hold a ready long connection. */
   const online = new Map<string, Set<string>>();
 
-  const selectRow = db.connection.prepare(
-    "SELECT sharing, signed_out FROM devices WHERE account_id = ? AND device_id = ?",
-  );
-  const selectDevices = db.connection.prepare(
-    "SELECT device_id, sharing, signed_out FROM devices WHERE account_id = ? ORDER BY created_at, device_id",
-  );
-  const touch = db.connection.prepare("UPDATE devices SET last_seen_at = ? WHERE account_id = ? AND device_id = ?");
-  const writeState = db.connection.prepare(
-    "UPDATE devices SET sharing = ?, signed_out = ?, last_seen_at = ? WHERE account_id = ? AND device_id = ?",
-  );
-
   function isOnline(accountId: string, deviceId: string): boolean {
     return online.get(accountId)?.has(deviceId) === true;
   }
 
-  function stateOf(accountId: string, deviceId: string): ReportedState | null {
+  async function stateOf(accountId: string, deviceId: string): Promise<ReportedState | null> {
     const fromMemory = reported.get(accountId)?.get(deviceId);
     if (fromMemory !== undefined) return fromMemory;
-    const row = selectRow.get(accountId, deviceId);
+    const row = (
+      await db.query("SELECT sharing, signed_out FROM devices WHERE account_id = $1 AND device_id = $2", [
+        accountId,
+        deviceId,
+      ])
+    ).rows[0];
     if (row === undefined) return null;
     const state: ReportedState = { sharing: Number(row.sharing) !== 0, signedOut: Number(row.signed_out) !== 0 };
     remember(accountId, deviceId, state);
@@ -92,8 +86,8 @@ export function createPresence(options: PresenceOptions): Presence {
     devices.set(deviceId, state);
   }
 
-  function entryOf(accountId: string, deviceId: string): PresenceEntry {
-    const state = stateOf(accountId, deviceId) ?? DEFAULT_STATE;
+  async function entryOf(accountId: string, deviceId: string): Promise<PresenceEntry> {
+    const state = (await stateOf(accountId, deviceId)) ?? DEFAULT_STATE;
     return { online: isOnline(accountId, deviceId), sharing: state.sharing, signedOut: state.signedOut };
   }
 
@@ -101,51 +95,78 @@ export function createPresence(options: PresenceOptions): Presence {
     return { type: "presence.changed", deviceId, online: entry.online, sharing: entry.sharing, signedOut: entry.signedOut };
   }
 
-  function announce(accountId: string, deviceId: string): void {
-    options.deliver(accountId, changed(deviceId, entryOf(accountId, deviceId)), deviceId);
+  function announce(accountId: string, deviceId: string, entry: PresenceEntry): void {
+    options.deliver(accountId, changed(deviceId, entry), deviceId);
   }
 
   return {
-    view: entryOf,
+    view: (accountId, deviceId) => entryOf(accountId, deviceId),
     online: isOnline,
-    devices(accountId) {
-      const rows = selectDevices.all(accountId);
-      return rows.map((row: Record<string, unknown>) => {
+    async devices(accountId) {
+      const rows = (
+        await db.query(
+          "SELECT device_id, sharing, signed_out FROM devices WHERE account_id = $1 ORDER BY created_at, device_id",
+          [accountId],
+        )
+      ).rows;
+      const devices: PresenceDevice[] = [];
+      for (const row of rows) {
         const deviceId = String(row.device_id);
-        return { deviceId, entry: entryOf(accountId, deviceId) };
-      });
+        devices.push({ deviceId, entry: await entryOf(accountId, deviceId) });
+      }
+      return devices;
     },
-    connect(accountId, deviceId) {
-      stateOf(accountId, deviceId);
+    async connect(accountId, deviceId) {
+      await stateOf(accountId, deviceId);
       let devices = online.get(accountId);
       if (devices === undefined) {
         devices = new Set();
         online.set(accountId, devices);
       }
       devices.add(deviceId);
-      touch.run(options.now(), accountId, deviceId);
-      const entry = entryOf(accountId, deviceId);
-      announce(accountId, deviceId);
+      await db.query("UPDATE devices SET last_seen_at = $1 WHERE account_id = $2 AND device_id = $3", [
+        options.now(),
+        accountId,
+        deviceId,
+      ]);
+      const entry = await entryOf(accountId, deviceId);
+      announce(accountId, deviceId, entry);
       return entry;
     },
-    disconnect(accountId, deviceId) {
+    async disconnect(accountId, deviceId) {
       online.get(accountId)?.delete(deviceId);
-      touch.run(options.now(), accountId, deviceId);
-      announce(accountId, deviceId);
+      await db.query("UPDATE devices SET last_seen_at = $1 WHERE account_id = $2 AND device_id = $3", [
+        options.now(),
+        accountId,
+        deviceId,
+      ]);
+      const entry = await entryOf(accountId, deviceId);
+      announce(accountId, deviceId, entry);
     },
-    report(accountId, deviceId, input) {
-      const previous = stateOf(accountId, deviceId) ?? DEFAULT_STATE;
+    async report(accountId, deviceId, input) {
+      const previous = (await stateOf(accountId, deviceId)) ?? DEFAULT_STATE;
       const state: ReportedState = { sharing: input.sharing, signedOut: input.signedOut ?? previous.signedOut };
       remember(accountId, deviceId, state);
-      writeState.run(state.sharing ? 1 : 0, state.signedOut ? 1 : 0, options.now(), accountId, deviceId);
-      const entry = entryOf(accountId, deviceId);
-      announce(accountId, deviceId);
+      await db.query(
+        "UPDATE devices SET sharing = $1, signed_out = $2, last_seen_at = $3 WHERE account_id = $4 AND device_id = $5",
+        [state.sharing ? 1 : 0, state.signedOut ? 1 : 0, options.now(), accountId, deviceId],
+      );
+      const entry = await entryOf(accountId, deviceId);
+      announce(accountId, deviceId, entry);
       return entry;
     },
-    snapshot(accountId) {
-      return selectDevices
-        .all(accountId)
-        .map((row: Record<string, unknown>) => changed(String(row.device_id), entryOf(accountId, String(row.device_id))));
+    async snapshot(accountId) {
+      const rows = (
+        await db.query("SELECT device_id, sharing, signed_out FROM devices WHERE account_id = $1 ORDER BY created_at, device_id", [
+          accountId,
+        ])
+      ).rows;
+      const frames: LinkFrame[] = [];
+      for (const row of rows) {
+        const deviceId = String(row.device_id);
+        frames.push(changed(deviceId, await entryOf(accountId, deviceId)));
+      }
+      return frames;
     },
   };
 }

@@ -59,7 +59,7 @@ describe("control codes over HTTP", () => {
     }
     expect((await redeem(host)).status).toBe(404);
     expect((await redeem(phone)).status).toBe(403);
-    expect(relay.trust.state(accountId)?.headSeq).toBe(0);
+    expect((await relay.trust.state(accountId))?.headSeq).toBe(0);
   });
 
   it("rejects cross-account lookups without consuming the original and allows separate namespaces", async () => {
@@ -127,14 +127,16 @@ describe("control codes over HTTP", () => {
   it("rechecks signed-out and blocked state at redemption", async () => {
     const { phone, device, host, accountId } = await account();
     expect((await create(phone, device)).status).toBe(201);
-    const setState = relay.db.connection.prepare(
-      "UPDATE devices SET signed_out = ?, relay_state = ? WHERE account_id = ? AND device_id = ?",
-    );
-    setState.run(1, "pending", accountId, device.deviceId);
+    const setState = (signedOut: number, relayState: string) =>
+      relay.db.query(
+        "UPDATE devices SET signed_out = $1, relay_state = $2 WHERE account_id = $3 AND device_id = $4",
+        [signedOut, relayState, accountId, device.deviceId],
+      );
+    await setState(1, "pending");
     expect((await redeem(host)).status).toBe(404);
-    setState.run(0, "pending", accountId, device.deviceId);
+    await setState(0, "pending");
     expect((await create(phone, device)).status).toBe(201);
-    setState.run(0, "blocked", accountId, device.deviceId);
+    await setState(0, "blocked");
     expect((await redeem(host)).status).toBe(404);
   });
 

@@ -63,7 +63,7 @@ export interface LinkHub {
   /** The route table, for the admin and debug surface. */
   readonly routes: RouteTable;
   /** One sweeper pass. The hub calls it on a timer; tests may call it directly. */
-  tick(): void;
+  tick(): Promise<void>;
 }
 
 export function createLinkHub(options: LinkHubOptions): LinkHub {
@@ -91,18 +91,12 @@ export function createLinkHub(options: LinkHubOptions): LinkHub {
     session(accountId, deviceId) {
       return sessions.get(accountId)?.get(deviceId) ?? null;
     },
-    view(accountId, deviceId) {
-      const entry = presence.view(accountId, deviceId);
+    async view(accountId, deviceId) {
+      const entry = await presence.view(accountId, deviceId);
       return { online: entry.online, sharing: entry.sharing };
     },
   };
   const routes = createRouteTable({ db, now, directory });
-
-  const selectDevice = db.connection.prepare(
-    `SELECT d.relay_state, a.status AS account_status
-     FROM devices d JOIN accounts a ON a.id = d.account_id
-     WHERE d.account_id = ? AND d.device_id = ?`,
-  );
 
   const wss = new WebSocketServer({
     noServer: true,
@@ -122,12 +116,12 @@ export function createLinkHub(options: LinkHubOptions): LinkHub {
    * A link came up or went away. During shutdown nothing is written: the
    * database is on its way out, and the closes are not news (design §2.10, §2.11).
    */
-  function audit(kind: "link.open" | "link.close", accountId: string, deviceId: string): void {
+  async function audit(kind: "link.open" | "link.close", accountId: string, deviceId: string): Promise<void> {
     if (shuttingDown) return;
-    recordAudit(db.connection, now(), { kind, outcome: "ok", accountId, deviceId });
+    await recordAudit(db, now(), { kind, outcome: "ok", accountId, deviceId });
   }
 
-  function register(session: LinkConnection): void {
+  async function register(session: LinkConnection): Promise<void> {
     const held = sessions.get(session.accountId);
     const previous = held?.get(session.deviceId);
     // One live connection per device: the newer one wins, the older says 1000.
@@ -139,7 +133,7 @@ export function createLinkHub(options: LinkHubOptions): LinkHub {
     } else {
       held.set(session.deviceId, session);
     }
-    audit("link.open", session.accountId, session.deviceId);
+    await audit("link.open", session.accountId, session.deviceId);
   }
 
   /** `true` when this session was still the device's current connection. */
@@ -178,11 +172,11 @@ export function createLinkHub(options: LinkHubOptions): LinkHub {
       routes,
       register,
       unregister,
-      released: (session) => {
+      released: async (session) => {
         connections.delete(session);
         // A connection that never authenticated has no account to file under.
         if (session.accountId !== "" && session.deviceId !== "") {
-          audit("link.close", session.accountId, session.deviceId);
+          await audit("link.close", session.accountId, session.deviceId);
         }
       },
     });
@@ -190,10 +184,17 @@ export function createLinkHub(options: LinkHubOptions): LinkHub {
   }
 
   /** A device removed, blocked or under a disabled account may not hold a link. */
-  function checkDevices(): void {
+  async function checkDevices(): Promise<void> {
     for (const connection of connections) {
       if (!connection.ready) continue;
-      const row = selectDevice.get(connection.accountId, connection.deviceId);
+      const row = (
+        await db.query(
+          `SELECT d.relay_state, a.status AS account_status
+           FROM devices d JOIN accounts a ON a.id = d.account_id
+           WHERE d.account_id = $1 AND d.device_id = $2`,
+          [connection.accountId, connection.deviceId],
+        )
+      ).rows[0];
       if (row === undefined || String(row.relay_state) === "blocked") {
         connection.block("DEVICE_BLOCKED");
         continue;
@@ -202,13 +203,13 @@ export function createLinkHub(options: LinkHubOptions): LinkHub {
     }
   }
 
-  function tick(): void {
+  async function tick(): Promise<void> {
     const at = now();
     for (const connection of connections) connection.tick(at);
-    routes.sweep(at);
+    await routes.sweep(at);
     if (at >= nextDeviceCheck) {
       nextDeviceCheck = at + DEVICE_CHECK_INTERVAL_MS;
-      checkDevices();
+      await checkDevices();
     }
   }
 
@@ -272,7 +273,11 @@ export function createLinkHub(options: LinkHubOptions): LinkHub {
       if (attached) return;
       attached = true;
       server.on("upgrade", onUpgrade);
-      sweeper = setInterval(tick, LINK_SWEEP_INTERVAL_MS);
+      sweeper = setInterval(() => {
+        void tick().catch((error) => {
+          process.emitWarning(`the link sweeper failed: ${String(error)}`);
+        });
+      }, LINK_SWEEP_INTERVAL_MS);
       // The sweeper must never be the reason the process stays alive.
       sweeper.unref();
     },
@@ -295,4 +300,3 @@ export function createLinkHub(options: LinkHubOptions): LinkHub {
     tick,
   };
 }
-

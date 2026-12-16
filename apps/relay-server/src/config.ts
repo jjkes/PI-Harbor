@@ -19,6 +19,8 @@ export interface RelayConfig {
    */
   readonly publicOrigin: string;
   readonly dataDir: string;
+  /** `RELAY_DATABASE_URL`: the PostgreSQL connection (postgres:// or postgresql://). */
+  readonly databaseUrl: string;
   readonly listen: RelayListenAddress;
   /** Take the client IP from `X-Forwarded-For`. */
   readonly trustProxy: boolean;
@@ -95,6 +97,7 @@ export const LIMITS = {
 type RelayEnvName =
   | "RELAY_PUBLIC_URL"
   | "RELAY_DATA_DIR"
+  | "RELAY_DATABASE_URL"
   | "RELAY_LISTEN"
   | "RELAY_TRUST_PROXY"
   | "RELAY_OPEN_SIGNUP"
@@ -137,6 +140,7 @@ interface VariableSpec {
 }
 
 const VARIABLES: { readonly [Name in RelayEnvName]: VariableSpec } = {
+  RELAY_DATABASE_URL: { format: "text" },
   RELAY_PUBLIC_URL: { format: "text" },
   RELAY_DATA_DIR: { format: "text", fallback: "/data" },
   RELAY_LISTEN: { format: "text", fallback: "127.0.0.1:8787" },
@@ -165,6 +169,7 @@ export function loadRelayConfig(env: NodeJS.ProcessEnv = process.env): RelayConf
   const publicOrigin = parsePublicUrl(read("RELAY_PUBLIC_URL"), dev, issues);
   const listen = parseListen(read("RELAY_LISTEN"), dev, issues);
   const dataDir = read("RELAY_DATA_DIR");
+  const databaseUrl = parseDatabaseUrl(read("RELAY_DATABASE_URL"), issues);
   const trustProxy = read("RELAY_TRUST_PROXY") === "1";
   const openSignup = read("RELAY_OPEN_SIGNUP") === "1";
   const auditRetentionDays = parseInteger("RELAY_AUDIT_RETENTION_DAYS", read, 1, 365, issues);
@@ -198,6 +203,7 @@ export function loadRelayConfig(env: NodeJS.ProcessEnv = process.env): RelayConf
     publicOrigin === undefined ||
     listen === undefined ||
     dataDir === undefined ||
+    databaseUrl === undefined ||
     auditRetentionDays === undefined ||
     vaultMaxObjectBytes === undefined ||
     vaultMaxAccountBytes === undefined ||
@@ -210,6 +216,7 @@ export function loadRelayConfig(env: NodeJS.ProcessEnv = process.env): RelayConf
   return {
     publicOrigin,
     dataDir: resolve(dataDir),
+    databaseUrl,
     listen,
     trustProxy,
     openSignup,
@@ -268,6 +275,33 @@ function parsePublicUrl(value: string | undefined, dev: boolean, issues: string[
   return issues.length === before ? url.origin : undefined;
 }
 
+/**
+ * `RELAY_DATABASE_URL` is a `postgres://` / `postgresql://` URL with a host
+ * and a database name. The issues never repeat the value: a URL may carry a
+ * password.
+ */
+function parseDatabaseUrl(value: string | undefined, issues: string[]): string | undefined {
+  if (value === undefined) return undefined;
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    issues.push("RELAY_DATABASE_URL must be an absolute postgres:// or postgresql:// URL");
+    return undefined;
+  }
+  const before = issues.length;
+  if (url.protocol !== "postgres:" && url.protocol !== "postgresql:") {
+    issues.push("RELAY_DATABASE_URL must use postgres:// or postgresql://");
+  }
+  if (url.hostname === "") {
+    issues.push("RELAY_DATABASE_URL must name a host");
+  }
+  if (url.pathname === "" || url.pathname === "/") {
+    issues.push("RELAY_DATABASE_URL must name a database");
+  }
+  return issues.length === before ? value : undefined;
+}
+
 const LISTEN_PATTERN = /^(?:\[([0-9A-Fa-f:.]+)\]|([^:[\]]+)):([0-9]{1,5})$/;
 
 function parseListen(value: string | undefined, dev: boolean, issues: string[]): RelayListenAddress | undefined {
@@ -318,4 +352,20 @@ function isLoopbackHost(host: string): boolean {
 export function readRelayDataDir(env: NodeJS.ProcessEnv = process.env): string {
   const value = env.RELAY_DATA_DIR?.trim();
   return resolve(value === undefined || value === "" ? "/data" : value);
+}
+
+/**
+ * `RELAY_DATABASE_URL` on its own, for `pi-relay-admin` (detailed design
+ * §2.10): the operator CLI needs the database and the data directory, not the
+ * listener configuration.
+ */
+export function readRelayDatabaseUrl(env: NodeJS.ProcessEnv = process.env): string {
+  const value = env.RELAY_DATABASE_URL?.trim();
+  if (value === undefined || value === "") {
+    throw new RelayConfigError(["RELAY_DATABASE_URL is required"]);
+  }
+  const issues: string[] = [];
+  const parsed = parseDatabaseUrl(value, issues);
+  if (parsed === undefined) throw new RelayConfigError(issues);
+  return parsed;
 }

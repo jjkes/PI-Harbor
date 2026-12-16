@@ -58,10 +58,10 @@ export interface LinkConnectionDeps {
   readonly presence: Presence;
   readonly routes: RouteTable;
   /** Records the session as the device's one live connection, evicting the previous one. */
-  readonly register: (session: LinkConnection) => void;
+  readonly register: (session: LinkConnection) => Promise<void>;
   /** `true` when this session was still the device's current one. */
   readonly unregister: (session: LinkConnection) => boolean;
-  readonly released: (session: LinkConnection) => void;
+  readonly released: (session: LinkConnection) => Promise<void>;
 }
 
 interface PendingAuth {
@@ -74,9 +74,6 @@ const NO_DEVICE = "";
 
 export function createLinkConnection(socket: WebSocket, deps: LinkConnectionDeps): LinkConnection {
   const db = deps.db;
-  const deviceRow = db.connection.prepare(
-    "SELECT sign_pub, relay_state FROM devices WHERE account_id = ? AND device_id = ?",
-  );
 
   let phase: LinkPhase = "handshake";
   let accountId = NO_DEVICE;
@@ -89,6 +86,11 @@ export function createLinkConnection(socket: WebSocket, deps: LinkConnectionDeps
   let teardownCode = "PEER_OFFLINE";
   let droppedFrames = 0;
   let finished = false;
+  /**
+   * Frames are processed strictly in arrival order even though database work
+   * is asynchronous: a frame waits for the previous one to finish.
+   */
+  let queue: Promise<void> = Promise.resolve();
 
   const session: LinkConnection = {
     get accountId() {
@@ -114,7 +116,12 @@ export function createLinkConnection(socket: WebSocket, deps: LinkConnectionDeps
   };
 
   socket.on("message", (data, isBinary) => {
-    receive(data, isBinary);
+    queue = queue
+      .then(() => receive(data, isBinary))
+      .catch((error: unknown) => {
+        process.emitWarning(`the relay link failed to process a frame: ${String(error)}`);
+        socket.terminate();
+      });
   });
   socket.on("pong", () => {
     lastSeen = deps.now();
@@ -124,7 +131,7 @@ export function createLinkConnection(socket: WebSocket, deps: LinkConnectionDeps
     socket.terminate();
   });
   socket.on("close", () => {
-    finish();
+    void finish();
   });
 
   function send(frame: LinkFrame): void {
@@ -169,20 +176,20 @@ export function createLinkConnection(socket: WebSocket, deps: LinkConnectionDeps
     close(CLOSE_POLICY, code);
   }
 
-  function finish(): void {
+  async function finish(): Promise<void> {
     if (finished) return;
     finished = true;
     phase = "closed";
-    deps.released(session);
+    await deps.released(session);
     // A superseded connection must not report the device offline, and its routes
     // must not take down the routes its replacement already opened: both are
     // decided by identity, not by device id.
     const current = deps.unregister(session);
-    deps.routes.closeSession(session, teardownCode);
-    if (current) deps.presence.disconnect(accountId, deviceId);
+    await deps.routes.closeSession(session, teardownCode);
+    if (current) await deps.presence.disconnect(accountId, deviceId);
   }
 
-  function receive(data: RawData, isBinary: boolean): void {
+  async function receive(data: RawData, isBinary: boolean): Promise<void> {
     if (phase === "closed") return;
     const frame = toBuffer(data);
     lastSeen = deps.now();
@@ -191,17 +198,17 @@ export function createLinkConnection(socket: WebSocket, deps: LinkConnectionDeps
         close(CLOSE_TOO_LARGE, `a binary frame is at most ${LINK_BINARY_LIMIT} bytes`);
         return;
       }
-      onBinary(frame);
+      await onBinary(frame);
       return;
     }
     if (frame.byteLength > LINK_JSON_LIMIT) {
       close(CLOSE_TOO_LARGE, `a JSON frame is at most ${LINK_JSON_LIMIT} bytes`);
       return;
     }
-    onText(frame.toString("utf8"));
+    await onText(frame.toString("utf8"));
   }
 
-  function onBinary(frame: Buffer): void {
+  async function onBinary(frame: Buffer): Promise<void> {
     if (phase !== "ready") {
       fail(BAD_FRAME_CODE, "a data frame is only valid on a ready link", CLOSE_POLICY);
       return;
@@ -212,30 +219,30 @@ export function createLinkConnection(socket: WebSocket, deps: LinkConnectionDeps
       droppedFrames += 1;
       return;
     }
-    const outcome = deps.routes.forwardData(session, routeId, frame);
+    const outcome = await deps.routes.forwardData(session, routeId, frame);
     if (outcome.kind === "fatal") fail(BAD_FRAME_CODE, outcome.message, CLOSE_POLICY);
   }
 
-  function onText(text: string): void {
+  async function onText(text: string): Promise<void> {
     const frame = parseFrame(text);
     if (frame === null) {
       fail(BAD_FRAME_CODE, "the frame is not one this protocol defines", CLOSE_POLICY);
       return;
     }
     if (phase !== "ready") {
-      onHandshakeFrame(frame);
+      await onHandshakeFrame(frame);
       return;
     }
-    onReadyFrame(frame);
+    await onReadyFrame(frame);
   }
 
-  function onHandshakeFrame(frame: LinkFrame): void {
+  async function onHandshakeFrame(frame: LinkFrame): Promise<void> {
     switch (frame.type) {
       case "link.hello":
-        hello(frame.accessToken, frame.deviceId);
+        await hello(frame.accessToken, frame.deviceId);
         return;
       case "link.auth":
-        auth(frame.sig);
+        await auth(frame.sig);
         return;
       default:
         fail(
@@ -246,12 +253,12 @@ export function createLinkConnection(socket: WebSocket, deps: LinkConnectionDeps
     }
   }
 
-  function hello(accessToken: string, claimedDeviceId: string): void {
+  async function hello(accessToken: string, claimedDeviceId: string): Promise<void> {
     if (phase !== "handshake") {
       fail(BAD_FRAME_CODE, "the link is already past link.hello", CLOSE_POLICY);
       return;
     }
-    const result = verifyAccessToken(db, accessToken, deps.now());
+    const result = await verifyAccessToken(db, accessToken, deps.now());
     if (!result.ok) {
       const code =
         result.reason === "device_blocked"
@@ -278,12 +285,17 @@ export function createLinkConnection(socket: WebSocket, deps: LinkConnectionDeps
     send({ type: "link.challenge", nonce: pending.nonce });
   }
 
-  function auth(sig: string): void {
+  async function auth(sig: string): Promise<void> {
     if (phase !== "authenticating" || pending === null) {
       fail(BAD_FRAME_CODE, "link.challenge must come before link.auth", CLOSE_POLICY);
       return;
     }
-    const row = deviceRow.get(pending.accountId, pending.deviceId);
+    const row = (
+      await db.query("SELECT sign_pub, relay_state FROM devices WHERE account_id = $1 AND device_id = $2", [
+        pending.accountId,
+        pending.deviceId,
+      ])
+    ).rows[0];
     if (row === undefined || String(row.relay_state) === "blocked") {
       fail("DEVICE_BLOCKED", "this device was removed from the account", CLOSE_POLICY);
       return;
@@ -306,16 +318,16 @@ export function createLinkConnection(socket: WebSocket, deps: LinkConnectionDeps
     // Register first so the superseded connection is closed with 1000, then
     // report presence, then tell this device it is ready and what the account
     // currently looks like (detailed design §2.8).
-    deps.register(session);
-    deps.presence.connect(accountId, deviceId);
+    await deps.register(session);
+    await deps.presence.connect(accountId, deviceId);
     send({ type: "link.ready", serverTime: isoTimestamp(deps.now()) });
-    for (const frame of deps.presence.snapshot(accountId)) send(frame);
+    for (const frame of await deps.presence.snapshot(accountId)) send(frame);
   }
 
-  function onReadyFrame(frame: LinkFrame): void {
+  async function onReadyFrame(frame: LinkFrame): Promise<void> {
     switch (frame.type) {
       case "presence.set":
-        deps.presence.report(accountId, deviceId, {
+        await deps.presence.report(accountId, deviceId, {
           sharing: frame.sharing,
           ...(frame.signedOut === undefined ? {} : { signedOut: frame.signedOut }),
         });
@@ -326,19 +338,19 @@ export function createLinkConnection(socket: WebSocket, deps: LinkConnectionDeps
       case "link.pong":
         return;
       case "route.open":
-        report(deps.routes.handleOpen(session, frame));
+        report(await deps.routes.handleOpen(session, frame));
         return;
       case "route.accept":
-        report(deps.routes.handleAccept(session, frame));
+        report(await deps.routes.handleAccept(session, frame));
         return;
       case "route.reject":
-        report(deps.routes.handleReject(session, frame));
+        report(await deps.routes.handleReject(session, frame));
         return;
       case "route.credit":
-        report(deps.routes.handleCredit(session, frame));
+        report(await deps.routes.handleCredit(session, frame));
         return;
       case "route.close":
-        report(deps.routes.handleClose(session, frame));
+        report(await deps.routes.handleClose(session, frame));
         return;
       case "p2p.offer":
       case "p2p.answer":

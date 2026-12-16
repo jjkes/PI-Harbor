@@ -1,6 +1,6 @@
 import { runAdminCli } from "../admin/cli.js";
 import { ADMIN_USAGE } from "../admin/commands.js";
-import { readRelayDataDir } from "../config.js";
+import { readRelayDataDir, readRelayDatabaseUrl } from "../config.js";
 
 /**
  * `pi-relay-admin <命令>` (detailed design §2.10). One command per run: a relay
@@ -17,15 +17,17 @@ async function main(): Promise<void> {
     return;
   }
   let dataDir: string;
+  let databaseUrl: string;
   try {
     dataDir = readRelayDataDir();
+    databaseUrl = readRelayDatabaseUrl();
   } catch (error) {
-    console.error(`无法确定 RELAY_DATA_DIR：${messageOf(error)}`);
+    console.error(`无法确定 pi-relay-admin 配置：${messageOf(error)}`);
     process.exitCode = 78;
     return;
   }
   try {
-    const result = await runAdminCli({ dataDir, command, args });
+    const result = await runAdminCli({ dataDir, databaseUrl, command, args });
     for (const line of result.lines) {
       if (result.ok) console.log(line);
       else console.error(line);

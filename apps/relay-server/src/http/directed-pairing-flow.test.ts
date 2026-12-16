@@ -39,7 +39,7 @@ it("grants access only after the Host redeems the controller's code and saves it
   onTestFinished(() => relay.close());
   relay.setNow(now());
   const credentials = { email: "directed@example.com", password: TEST_PASSWORD };
-  const { code: setupCode } = createAccount({ db: relay.db, now }, credentials.email);
+  const { code: setupCode } = await createAccount({ db: relay.db, now }, credentials.email);
   if (!setupCode) throw new Error("Expected an activation code");
 
   const desktop = await device(relay, "host_primary");
@@ -97,7 +97,7 @@ it("grants access only after the Host redeems the controller's code and saves it
   // A strict reset ends every other session and does not sign the phone in.
   const accountId = desktop.getSnapshot().accountId;
   if (!accountId) throw new Error("Expected an account");
-  const { code: resetCode } = issueSetupCode({ db: relay.db, now }, accountId, "reset");
+  const { code: resetCode } = await issueSetupCode({ db: relay.db, now }, accountId, "reset");
   if (!resetCode) throw new Error("Expected a reset code");
   const newPassword = "another horse battery";
   await phone.resetPassword({ email: credentials.email, resetCode, newPassword });
@@ -112,7 +112,7 @@ it("lets a controller without a Host ID ask first, shows both sides the fresh te
   onTestFinished(() => relay.close());
   relay.setNow(now());
   const credentials = { email: "directed-controller@example.com", password: TEST_PASSWORD };
-  const { code: setupCode } = createAccount({ db: relay.db, now }, credentials.email);
+  const { code: setupCode } = await createAccount({ db: relay.db, now }, credentials.email);
   if (!setupCode) throw new Error("Expected an activation code");
 
   const desktop = await device(relay, "host_primary");

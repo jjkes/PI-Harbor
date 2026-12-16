@@ -1,7 +1,7 @@
 import { recordAudit } from "../audit/events.js";
 import { DeviceSelfPatchSchema, type RelayDevice, type RelayDeviceState } from "@pi-harbor/shared/relay";
 import { revokeDeviceSessions } from "../auth/tokens.js";
-import type { RelayDb } from "../db/relay-db.js";
+import type { Queryable } from "../db/relay-db.js";
 import type { RelayHandler, RelayRequest, RelayResponse, RelayServices } from "./context.js";
 import { isoTimestamp, requireDevice, wireRelayState } from "./context.js";
 import { forbidden, notFound } from "./errors.js";
@@ -80,10 +80,13 @@ function toRelayDevice(record: DeviceRecord): RelayDevice {
   };
 }
 
-function selectDevice(db: RelayDb, accountId: string, deviceId: string): DeviceRecord | null {
-  const row = db.connection
-    .prepare(`SELECT ${DEVICE_COLUMNS} FROM devices WHERE account_id = ? AND device_id = ?`)
-    .get(accountId, deviceId);
+async function selectDevice(db: Queryable, accountId: string, deviceId: string): Promise<DeviceRecord | null> {
+  const row = (
+    await db.query(`SELECT ${DEVICE_COLUMNS} FROM devices WHERE account_id = $1 AND device_id = $2`, [
+      accountId,
+      deviceId,
+    ])
+  ).rows[0];
   return row === undefined ? null : toDeviceRecord(row);
 }
 
@@ -92,26 +95,34 @@ function selectDevice(db: RelayDb, accountId: string, deviceId: string): DeviceR
  * so an unpaired install learns nothing about the other devices (detailed
  * design §2.4, summary §8.5).
  */
-function listDevices(request: RelayRequest, services: RelayServices): RelayResponse {
-  const auth = requireDevice(services, request);
+async function listDevices(request: RelayRequest, services: RelayServices): Promise<RelayResponse> {
+  const auth = await requireDevice(services, request);
   const rows =
     auth.relayState === "active"
-      ? services.db.connection
-          .prepare(`SELECT ${DEVICE_COLUMNS} FROM devices WHERE account_id = ? ORDER BY created_at, device_id`)
-          .all(auth.accountId)
-      : services.db.connection
-          .prepare(`SELECT ${DEVICE_COLUMNS} FROM devices WHERE account_id = ? AND device_id = ?`)
-          .all(auth.accountId, auth.deviceId);
-  return { status: 200, body: { devices: rows.map((row: Record<string, unknown>) => toRelayDevice(toDeviceRecord(row))) } };
+      ? (
+          await services.db.query(
+            `SELECT ${DEVICE_COLUMNS} FROM devices WHERE account_id = $1 ORDER BY created_at, device_id`,
+            [auth.accountId],
+          )
+        ).rows
+      : (
+          await services.db.query(
+            `SELECT ${DEVICE_COLUMNS} FROM devices WHERE account_id = $1 AND device_id = $2`,
+            [auth.accountId, auth.deviceId],
+          )
+        ).rows;
+  return { status: 200, body: { devices: rows.map((row) => toRelayDevice(toDeviceRecord(row))) } };
 }
 
-function patchSelf(request: RelayRequest, services: RelayServices): RelayResponse {
-  const auth = requireDevice(services, request);
+async function patchSelf(request: RelayRequest, services: RelayServices): Promise<RelayResponse> {
+  const auth = await requireDevice(services, request);
   const body = validate(DeviceSelfPatchSchema, request.body, "the device update");
-  services.db.connection
-    .prepare("UPDATE devices SET platform = COALESCE(?, platform), client_version = COALESCE(?, client_version) WHERE account_id = ? AND device_id = ?")
-    .run(body.platform ?? null, body.clientVersion ?? null, auth.accountId, auth.deviceId);
-  const device = selectDevice(services.db, auth.accountId, auth.deviceId);
+  await services.db.query(
+    `UPDATE devices SET platform = COALESCE($1, platform), client_version = COALESCE($2, client_version)
+     WHERE account_id = $3 AND device_id = $4`,
+    [body.platform ?? null, body.clientVersion ?? null, auth.accountId, auth.deviceId],
+  );
+  const device = await selectDevice(services.db, auth.accountId, auth.deviceId);
   if (device === null) throw new Error("the authenticated device row disappeared");
   return { status: 200, body: toRelayDevice(device) };
 }
@@ -121,18 +132,18 @@ function patchSelf(request: RelayRequest, services: RelayServices): RelayRespons
  * that the trust chain has admitted is a `device.remove` entry, not an
  * administrative delete.
  */
-function deleteDevice(request: RelayRequest, services: RelayServices): RelayResponse {
-  const auth = requireDevice(services, request, "active");
+async function deleteDevice(request: RelayRequest, services: RelayServices): Promise<RelayResponse> {
+  const auth = await requireDevice(services, request, "active");
   const deviceId = request.params.deviceId ?? "";
-  const target = selectDevice(services.db, auth.accountId, deviceId);
+  const target = await selectDevice(services.db, auth.accountId, deviceId);
   if (target === null) throw notFound("no such device");
   if (target.relayState !== "pending") {
     throw forbidden("RELAY_FORBIDDEN", "only a device that is still pending can be deleted");
   }
-  services.db.tx("immediate", () => {
-    revokeDeviceSessions(services.db, { accountId: auth.accountId, deviceId, now: services.now() });
-    services.db.connection.prepare("DELETE FROM devices WHERE account_id = ? AND device_id = ?").run(auth.accountId, deviceId);
-    recordAudit(services.db.connection, services.now(), {
+  await services.db.tx(async (q) => {
+    await revokeDeviceSessions(q, { accountId: auth.accountId, deviceId, now: services.now() });
+    await q.query("DELETE FROM devices WHERE account_id = $1 AND device_id = $2", [auth.accountId, deviceId]);
+    await recordAudit(q, services.now(), {
       kind: "device.cleared",
       outcome: "ok",
       accountId: auth.accountId,

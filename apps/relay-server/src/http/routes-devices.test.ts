@@ -25,7 +25,7 @@ describe("device endpoints", () => {
     const desktop = createTestDevice({ label: "desktop", platform: "desktop" });
     const { credentials, tokens } = await registerAccount(relay, desktop);
     // The trust chain admits a device; this test is about visibility, not folding.
-    relay.db.connection.prepare("UPDATE devices SET relay_state = 'active'").run();
+    await relay.db.query("UPDATE devices SET relay_state = 'active'");
 
     const phone = createTestDevice({ label: "phone", platform: "android" });
     const phoneTokens = parse<{ accessToken: string }>(await login(relay, credentials, phone));
@@ -64,7 +64,7 @@ describe("device endpoints", () => {
     const relay = await start();
     const desktop = createTestDevice();
     const { credentials, tokens } = await registerAccount(relay, desktop);
-    relay.db.connection.prepare("UPDATE devices SET relay_state = 'active'").run();
+    await relay.db.query("UPDATE devices SET relay_state = 'active'");
     const phone = createTestDevice();
     const phoneTokens = parse<{ accessToken: string }>(await login(relay, credentials, phone));
 

@@ -52,7 +52,7 @@ interface Account {
 async function trustedAccount(relay: TestRelay, label: string, platform: string): Promise<Account> {
   const device = createTestDevice({ label, platform });
   const { tokens, credentials } = await registerAccount(relay, device);
-  relay.db.connection.prepare("UPDATE devices SET relay_state = 'active' WHERE device_id = ?").run(device.deviceId);
+  await relay.db.query("UPDATE devices SET relay_state = 'active' WHERE device_id = $1", [device.deviceId]);
   return { token: tokens.accessToken, credentials, device };
 }
 
@@ -64,19 +64,24 @@ async function pendingToken(relay: TestRelay, account: Account, label: string): 
 }
 
 /** One `device.add` entry, enough for `accept` to see the joiner on the chain. */
-function admitOnLedger(relay: TestRelay, accountId: string, seq: number, headHash: string, deviceId: string): void {
-  relay.db.connection
-    .prepare(
-      `INSERT INTO ledger_entries (account_id, seq, entry_hash, kind, signer, body_json, relay_appended_at)
-       VALUES (?, ?, ?, 'device.add', ?, ?, ?)`,
-    )
-    .run(accountId, seq, headHash, "signer", JSON.stringify({ body: { device: { deviceId } } }), Date.now());
+async function admitOnLedger(
+  relay: TestRelay,
+  accountId: string,
+  seq: number,
+  headHash: string,
+  deviceId: string,
+): Promise<void> {
+  await relay.db.query(
+    `INSERT INTO ledger_entries (account_id, seq, entry_hash, kind, signer, body_json, relay_appended_at)
+     VALUES ($1, $2, $3, 'device.add', $4, $5, $6)`,
+    [accountId, seq, headHash, "signer", JSON.stringify({ body: { device: { deviceId } } }), Date.now()],
+  );
 }
 
-function accountIdOf(relay: TestRelay, deviceId: string): string {
-  const row = relay.db.connection
-    .prepare("SELECT account_id FROM devices WHERE device_id = ?")
-    .get(deviceId) as { account_id: string } | undefined;
+async function accountIdOf(relay: TestRelay, deviceId: string): Promise<string> {
+  const row = (
+    await relay.db.query("SELECT account_id FROM devices WHERE device_id = $1", [deviceId])
+  ).rows[0] as { account_id: string } | undefined;
   if (row === undefined) throw new Error(`no device row for ${deviceId}`);
   return row.account_id;
 }
@@ -182,7 +187,7 @@ describe("pairing mailbox", () => {
     expect(tooEarly.status).toBe(409);
     expect(errorOf(tooEarly).code).toBe("LEDGER_CONFLICT");
 
-    admitOnLedger(relay, accountIdOf(relay, account.device.deviceId), 1, headHash, phone.deviceId);
+    await admitOnLedger(relay, await accountIdOf(relay, account.device.deviceId), 1, headHash, phone.deviceId);
     const accepted = await relay.request(`/v1/pairings/${id}/accept`, {
       method: "POST",
       token: account.token,
@@ -244,14 +249,14 @@ describe("pairing mailbox", () => {
       },
     });
 
-    expect(mailbox.sweep()).toBe(0);
+    expect(await mailbox.sweep()).toBe(0);
     clock += 5 * 60 * 1000 + 1;
-    expect(mailbox.sweep()).toBe(1);
+    expect(await mailbox.sweep()).toBe(1);
     expect(events).toEqual([{ deviceId: account.device.deviceId, event: "closed" }]);
-    expect(mailbox.sweep()).toBe(0);
-    const status = mailbox.read(
+    expect(await mailbox.sweep()).toBe(0);
+    const status = await mailbox.read(
       {
-        accountId: accountIdOf(relay, account.device.deviceId),
+        accountId: await accountIdOf(relay, account.device.deviceId),
         deviceId: account.device.deviceId,
         sessionId: "session",
         familyId: "family",

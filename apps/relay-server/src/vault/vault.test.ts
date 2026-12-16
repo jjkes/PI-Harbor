@@ -275,10 +275,16 @@ describe("vault wrapped keys", () => {
 
 describe("vault deletion and collection", () => {
   /** Put a `vault.set` at seq 1 by hand, then drop the cached trust state. */
-  function setCurrentVault(relay: TestRelay, device: ReturnType<typeof createTestDevice>, tokens: TokenResponse): void {
-    const opened = relay.db.connection
-      .prepare("SELECT entry_hash FROM ledger_entries WHERE account_id = ? ORDER BY seq DESC LIMIT 1")
-      .get(tokens.account.accountId);
+  async function setCurrentVault(
+    relay: TestRelay,
+    device: ReturnType<typeof createTestDevice>,
+    tokens: TokenResponse,
+  ): Promise<void> {
+    const opened = (
+      await relay.db.query("SELECT entry_hash FROM ledger_entries WHERE account_id = $1 ORDER BY seq DESC LIMIT 1", [
+        tokens.account.accountId,
+      ])
+    ).rows[0];
     const entry: LedgerEntry = signEntry(device, {
       v: 1,
       account: tokens.account.accountId,
@@ -289,12 +295,10 @@ describe("vault deletion and collection", () => {
       signer: device.deviceId,
       body: { vaultId: VAULT, generation: 1 },
     });
-    relay.db.connection
-      .prepare(
-        `INSERT INTO ledger_entries (account_id, seq, entry_hash, kind, signer, body_json, relay_appended_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
+    await relay.db.query(
+      `INSERT INTO ledger_entries (account_id, seq, entry_hash, kind, signer, body_json, relay_appended_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      [
         tokens.account.accountId,
         1,
         entryHashOf(entry),
@@ -302,13 +306,14 @@ describe("vault deletion and collection", () => {
         entry.signer,
         JSON.stringify(entry),
         Date.parse("2026-12-01T08:00:00.000Z"),
-      );
+      ],
+    );
     relay.trust.invalidate(tokens.account.accountId);
   }
 
   it("refuses to delete the vault the chain points at", async () => {
     const { relay, device, tokens } = await ownerWithVault({}, true);
-    setCurrentVault(relay, device, tokens);
+    await setCurrentVault(relay, device, tokens);
 
     const refused = await relay.request(`/v1/vaults/${VAULT}`, { method: "DELETE", token: tokens.accessToken });
 
@@ -326,9 +331,9 @@ describe("vault deletion and collection", () => {
     });
 
     expect(removed.status).toBe(204);
-    const left = relay.db.connection
-      .prepare("SELECT COUNT(*) AS total FROM vault_objects WHERE vault_id = ?")
-      .get(OTHER_VAULT);
+    const left = (
+      await relay.db.query("SELECT COUNT(*) AS total FROM vault_objects WHERE vault_id = $1", [OTHER_VAULT])
+    ).rows[0];
     expect(Number(left?.total)).toBe(0);
   });
 
@@ -337,22 +342,21 @@ describe("vault deletion and collection", () => {
     await putObject(relay, tokens.accessToken, OTHER_VAULT, "a", bytesOf("one"), { "if-none-match": "*" });
     // Age the only row so it is isolated: no `vault.set` points at it, and the
     // last write is older than the thirty-day window.
-    relay.db.connection
-      .prepare("UPDATE vault_objects SET updated_at = ? WHERE vault_id = ?")
-      .run(Date.parse("2025-01-01T00:00:00.000Z"), OTHER_VAULT);
+    await relay.db.query("UPDATE vault_objects SET updated_at = $1 WHERE vault_id = $2", [
+      Date.parse("2025-01-01T00:00:00.000Z"),
+      OTHER_VAULT,
+    ]);
 
-    const rows = relay.db.connection.prepare("SELECT COUNT(*) AS total FROM vault_objects").get();
+    const rows = (await relay.db.query("SELECT COUNT(*) AS total FROM vault_objects")).rows[0];
     expect(Number(rows?.total)).toBe(1);
-    const removed = relay.server.sweepVaults();
+    const removed = await relay.server.sweepVaults();
 
     expect(removed).toBe(1);
-    const left = relay.db.connection
-      .prepare("SELECT COUNT(*) AS total FROM vault_objects WHERE vault_id = ?")
-      .get(OTHER_VAULT);
+    const left = (
+      await relay.db.query("SELECT COUNT(*) AS total FROM vault_objects WHERE vault_id = $1", [OTHER_VAULT])
+    ).rows[0];
     expect(Number(left?.total)).toBe(0);
-    const audit = relay.db.connection
-      .prepare("SELECT COUNT(*) AS total FROM audit_events WHERE kind = 'vault.gc'")
-      .get();
+    const audit = (await relay.db.query("SELECT COUNT(*) AS total FROM audit_events WHERE kind = 'vault.gc'")).rows[0];
     expect(Number(audit?.total)).toBe(1);
   });
 });

@@ -142,7 +142,7 @@ Main、pi-host ── 私有 RPC ──► host-core（configSync.account.*、se
 | 信任链副本、固定的创世哈希、本机签名记录、未送达的撤回 | Main（relay-client） | 账号状态文件，不写进 `remote-hosts.json` | §3、§5 |
 | vault key、包装私钥、轮换日志 | host-core | host-core 密钥存储；轮换日志位置见 §6 | §6 |
 | 会话、`turn_queue` | host-core | Desktop 自己的 SQLite | §4 |
-| 账号、令牌哈希、设备目录、信任链、回执、配对信箱、保险库密文对象、审计 | relay-server | 中继自己的 SQLite | §2 |
+| 账号、令牌哈希、设备目录、信任链、回执、配对信箱、保险库密文对象、审计 | relay-server | 中继自己的 PostgreSQL（ADR 0358） | §2 |
 | 脱敏的 `AccountState` | Renderer | 只在内存里，不落盘 | §7 |
 
 ### 1.3 运行时组件
@@ -238,21 +238,22 @@ sequenceDiagram
 | `src/vault/store.ts` | 对象条件读写、包装对象、配额、整库删除、孤立回收 | 360 |
 | `src/audit/audit.ts` | 写入与保留期清理 | 120 |
 | `src/admin/socket.ts`、`src/admin/cli.ts` | 管理套接字与 CLI | 各 ≤260 |
-| `src/db/sqlite.ts`、`migrations.ts`、`repos/*.ts` | 连接与 PRAGMA、迁移与备份、仓储 | 各 ≤300 |
+| `src/db/postgres.ts`、`migrations.ts`、`relay-db.ts` | 连接池与事务/advisory lock、迁移 | 各 ≤300 |
 | `Dockerfile`、`deploy/compose.yaml`、`deploy/Caddyfile` | §2.11 | — |
 
 - Node 版本与仓库一致：根 `package.json` 的 `engines` 是 `node >=22.19.0`、`pnpm >=10`。
 - 依赖：`ws`（仓库已用 8.21.1，同版本）、`typebox`（`packages/shared` 已依赖 `^1.3.13`）、`fastify`（v5，新增）。测试用仓库 packages 已在用的 vitest。不用 `@fastify/rate-limit`：登录限流要按（账号, IP）计，统一在 `auth/limiter.ts` 实现。WebSocket 直接用 `ws` 挂在 Fastify 底层 server 的 `upgrade` 事件上。
-- SQLite 用 Node 内置的 `node:sqlite`（`DatabaseSync`），不引入原生依赖。驱动只出现在 `db/`，仓储接口不暴露驱动类型；RS-01 要先在仓库锁定的 Node 版本上确认它的稳定性级别和告警行为，不合适就在 `db/` 内换成 `better-sqlite3`。
+- 数据库用外部 PostgreSQL，驱动是 `pg`（连接池）。驱动只出现在 `db/`，仓储接口不暴露驱动类型；`RelayDb.tx` 在每条连接上 `BEGIN` 后取同一条事务级 advisory lock，保持原来单写者的串行化语义。所有查询都是异步的，仓储和路由返回 Promise。
 - 依赖方向：只依赖 `@pi-harbor/shared` 和 `@pi-harbor/relay-client/protocol`（§1.1）。不声明 `@pi-harbor/racp`、`@pi-harbor/agent-host`，pnpm 的严格解析会挡住误引入。
-- 单进程。数据库调用是同步的，`scrypt` 放在 libuv 线程池里异步执行。
+- 单进程。数据库调用是异步的（`pg` 连接池），`scrypt` 放在 libuv 线程池里异步执行。
 
 ### 2.2 配置
 
 | 变量 | 默认 | 校验与含义 |
 |---|---|---|
 | `RELAY_PUBLIC_URL` | 必填 | `https://` URL；主机是回环地址或 `RELAY_DEV=1` 时允许 `http://`。它的 origin 就是附录 D 签名内容里的 `relayOrigin` |
-| `RELAY_DATA_DIR` | `/data` | 可写目录，放 `relay.sqlite`、`backups/`、`admin.sock` |
+| `RELAY_DATABASE_URL` | 无，必填 | PostgreSQL 连接（`postgres://` 或 `postgresql://`，可带 host/database/options）；错误信息不回显值 |
+| `RELAY_DATA_DIR` | `/data` | 可写目录，放 `admin.sock` |
 | `RELAY_LISTEN` | `127.0.0.1:8787` | `host:port`。非回环地址需要 `RELAY_DEV=1`，否则拒绝启动（概要设计 §6.6） |
 | `RELAY_TRUST_PROXY` | `0` | `1` 时按 `X-Forwarded-For` 取客户端 IP |
 | `RELAY_OPEN_SIGNUP` | `0` | `1` 时开放 `POST /v1/auth/register` |
@@ -347,9 +348,9 @@ CREATE INDEX audit_time ON audit_events(created_at);
 
 - `audit_events.detail` 是模式版本 2 加的列：`ledger.append` 用它记 seq 与条目种类（§2.10），不存任何请求里的值。
 - 时间在库里存整数毫秒，接口里用 ISO 8601。所有查询都带令牌里的 `account_id`，账号之间互相读不到（概要设计 §7.1）。
-- 连接参数：`PRAGMA journal_mode = WAL`、`foreign_keys = ON`、`busy_timeout = 5000`、`synchronous = NORMAL`。
-- 迁移：`migrations.ts` 里是按版本编号的 SQL 列表。启动时在一个事务里执行未应用的版本。执行前先用 `VACUUM INTO 'backups/pre-migrate-<from>-<to>.sqlite'` 备份。库的版本高于代码的版本时拒绝启动，防止旧版本中继写坏新库。
-- 仓储接口只暴露同步方法和领域类型，不暴露驱动：
+- 连接参数：`pg` 连接池（默认上限 10 条连接）；每条写事务在 `BEGIN` 后取同一条 `pg_advisory_xact_lock`，事务结束自动释放，保持单写者串行化。
+- 迁移：`migrations.ts` 里是按版本编号的 PostgreSQL DDL 列表。启动时在一个事务里执行未应用的版本，并把 `schema_version` 更新为最新版本。库的版本高于代码的版本时拒绝启动，防止旧版本中继写坏新库。数据库备份由运维用 `pg_dump`/`pg_basebackup` 完成，中继不再做迁移前备份。
+- 仓储接口只暴露异步方法和领域类型，不暴露驱动：
 
 ```ts
 interface RelayDb {
@@ -546,19 +547,19 @@ stateDiagram-v2
 
 - 审计类别：`auth.login`、`auth.login_failed`、`auth.refresh_replay`、`auth.logout`、`auth.password`、`device.pending`、`device.cleared`、`device.blocked`、`ledger.append`（只记 seq 和种类）、`pairing.*`、`link.open`、`link.close`、`route.*`（对端、routeId、字节数、结果）、`vault.delete`、`vault.gc`、`admin.*`。不记 IP、口令、令牌、开通码、请求正文。每六小时按 `RELAY_AUDIT_RETENTION_DAYS` 删除过期记录。
 - 日志用一行一条的结构化 JSON（`audit/log.ts`），只含元数据：时间、级别、事件、requestId、方法、路径、状态码、耗时。脱敏字段（按字段名不分大小写，任意深度）：`authorization`、`cookie`、`password`、`oldPassword`、`newPassword`、`setupCode`、`accessToken`、`refreshToken`、`body`、`wrapper`。长连接的 `link.hello` 不进日志，请求正文和保险库正文从不传入。
-- 管理 CLI：`pi-relay-admin <命令>` 连接 `RELAY_DATA_DIR/admin.sock`（Unix 套接字，权限 0600），由运行中的服务执行命令，这样缓存、长连接和路由能同步更新。服务没有运行时，CLI 才直接打开数据库，用 `BEGIN EXCLUSIVE` 执行。命令见概要设计 §6.6：
+- 管理 CLI：`pi-relay-admin <命令>` 连接 `RELAY_DATA_DIR/admin.sock`（Unix 套接字，权限 0600），由运行中的服务执行命令，这样缓存、长连接和路由能同步更新。服务没有运行时，CLI 才用 `RELAY_DATABASE_URL` 直接连数据库执行；事务级 advisory lock 让它与运行中的服务串行。命令见概要设计 §6.6：
   - `create-account <email>`：建账号，标准输出打印一次开通码（格式同配对码，§3.8；库里只存哈希），24 小时有效。
   - `issue-setup-code <email>`：发 `reset` 码。
   - `disable-account`、`delete-account`：停用或删除账号，关闭它的全部长连接。
   - `reset-trust <email>`：在一个事务里删除该账号的信任链条目、回执、配对信箱、保险库对象与包装，设备全部置为 `pending`，令牌保留，发新的 `activate` 码（旧的开通码、重置码一并作废）；然后关闭账号的全部长连接。旧设备重连后拉到空链或新的创世条目，进入 `genesis_changed`（§3.13、P-21），不会被直接登出。
   - `block-device <deviceId>`：设备置为 `blocked`，吊销令牌，关闭长连接和路由。不改信任链，设备之间是否互信仍看各自的链。
-  - `backup`：`VACUUM INTO 'backups/relay-<时间>.sqlite'`，保留最近 7 份。
+  - （原 SQLite 在线 `backup` 命令已随 ADR 0358 移除；备份由 `pg_dump` 等外部工具完成。）
 - 管理界面：设置 `RELAY_ADMIN_SECRET` 时，中继在 `RELAY_ADMIN_PATH` 下提供一组自托管 HTML 页面（`admin/surface.ts` 路由与查询、`admin/pages.ts` 模板）。`RELAY_ADMIN_USERNAME` 指定唯一管理员账号（默认 `admin`），该 secret 是管理员密码。未设置或为空时整条路径落到普通 404，部署漏配不会意外暴露。
   - 登录：管理员在 `/admin/login` 提交账号和密码；成功后用 303 返回管理首页并签发随机会话 Cookie。Cookie 带 `HttpOnly`、`SameSite=Strict` 和管理路径 `Path`，公开地址为 HTTPS 时还带 `Secure`，有效期 8 小时。服务端只保存令牌摘要，最多保留 128 个内存会话，重启即全部失效；`POST /logout` 吊销当前会话并清除 Cookie。既有 HTTP Basic 客户端继续可用，但必须使用同一组账号和密码。表单或 Basic 凭据连续输错都按 IP 退避，超限返回 429 与 `Retry-After`，正确凭据不被错误尝试锁死。
-  - 页面：概览（协议版本、运行时长、监听与公开地址、数据库文件大小、计数、最近 10 条审计、立即备份）、账号列表（按邮箱片段搜索，最多 200 个，含新建账号表单）、账号详情（状态、创世设备、账本头 `seq` 与前 12 位 head hash、活跃会话数、设备表）、审计（按类型筛选，最近 200 条）、删除确认页。
-  - 动作与 CLI 一一对应：新建账号并显示一次激活码、手动生成激活码或签发重置码、停用或启用、结束全部会话、重置信任链、删除账号、封禁设备、清除待配对设备、在线备份。它们调用 `admin/actions.ts` 里的同一批函数，动作自己写 `audit_events` 行，所以两条入口的结果不会分叉。
+  - 页面：概览（协议版本、运行时长、监听与公开地址、数据库（PostgreSQL）、计数、最近 10 条审计）、账号列表（按邮箱片段搜索，最多 200 个，含新建账号表单）、账号详情（状态、创世设备、账本头 `seq` 与前 12 位 head hash、活跃会话数、设备表）、审计（按类型筛选，最近 200 条）、删除确认页。
+  - 动作与 CLI 一一对应：新建账号并显示一次激活码、手动生成激活码或签发重置码、停用或启用、结束全部会话、重置信任链、删除账号、封禁设备、清除待配对设备。它们调用 `admin/actions.ts` 里的同一批函数，动作自己写 `audit_events` 行，所以两条入口的结果不会分叉。
   - 动作提交后按 `AdminSync` 通知运行中的中继：`reset-trust`、`delete-account` 清该账号的信任缓存并以 1001 关闭它的长连接；`disable-account`、`block-device` 走策略路径（1008，携带 `RELAY_ACCOUNT_DISABLED` 或 `DEVICE_BLOCKED`）。管理套接字与管理界面共用同一份钩子。
-  - CSRF：所有 `POST`（包括登录和退出）要求同源，即 `Origin`（缺时用 `Referer`）的 origin 与配置的 `RELAY_PUBLIC_URL` origin 一致，否则 403；不信任可被客户端控制或经代理改写的请求 `Host`。仅 `RELAY_DEV=1` 时，若配置与来源主机都是回环地址，允许 `localhost`、`127.0.0.1`、`::1` 在同协议、同端口下互为别名；本地浏览器发送 `Origin: null` 时，要求配置公开主机和请求 Host 都是回环地址。生产模式不允许这些例外。两者都缺时视为非浏览器调用，由会话 Cookie 或 Basic 凭据把关。表单请求体上限 8 KiB。
+  - 管理 POST（包括登录、退出和状态变更）不按 `Origin`/`Referer` 做跨站拒绝，也不要求与 `RELAY_PUBLIC_URL` 同源：反向代理改写主机或公开地址配置不一致时仍可操作。访问控制只由会话 Cookie 或 Basic 凭据把关。表单请求体上限 8 KiB。
   - 页面是无框架、无前端脚本的手写 HTML，每个动态值都转义；响应带 `default-src 'none'; style-src 'unsafe-inline'; form-action 'self'` 的 CSP，以及 `x-frame-options: DENY`、`referrer-policy: no-referrer`、`cache-control: no-store`。
   - 新签发的代码只出现在动作 303 跳转后的那一次渲染里，库里只有哈希，既不进审计也不进日志。跳转 URL 只携带随机的一次性交接 ID；代码明文只在服务端内存中最多等待 5 分钟（最多 32 个），落地页读取时立即删除，刷新、回退或伪造 `code` 查询参数都不能再次显示。删除账号必须把该账号的邮箱再输一遍，不一致只回到确认页，不删除任何行。
   - 页面不展示口令哈希、令牌、包装密钥和账本正文，与 §2.3 的“中继不保存明文”一致。
@@ -569,14 +570,14 @@ stateDiagram-v2
 - `deploy/compose.yaml`：服务 `relay` 与 `caddy`。`caddy` 设 `network_mode: "service:relay"`，与中继共用网络命名空间，用 `127.0.0.1:8787` 访问中继，所以中继仍只监听回环地址；80、443 端口发布在 `relay` 上。`RELAY_TRUST_PROXY=1`。
 - `deploy/Caddyfile`：`{$RELAY_PUBLIC_HOST} { reverse_proxy 127.0.0.1:8787 }`，自动申请证书；Caddy 默认转发 WebSocket 升级。只在内网暴露（Tailscale、WireGuard）时可以不用 Caddy，配 `RELAY_DEV=0` 并让反向代理终止 TLS。
 - 优雅退出（`SIGTERM`）：停止接受新请求和升级；全部长连接以 1001 关闭，路由不重放（概要设计 §13）；等进行中的请求最多 10 秒；停止清扫任务；执行 WAL checkpoint 后关闭数据库。
-- 备份与恢复：`pi-relay-admin backup` 做在线备份。恢复时停服务，用备份文件替换 `relay.sqlite`，删除 `-wal`、`-shm` 文件，再启动。升级前的自动备份见 §2.3。
+- 备份与恢复：PostgreSQL 由运维工具备份（`pg_dump` / `pg_basebackup`）与恢复；中继不再提供 SQLite 在线备份命令，也没有 `/data` 数据库文件。
 
 ### 2.12 测试设计
 
 | 编号 | 层 | 场景与断言 | 依据 |
 |---|---|---|---|
 | T-RS-01 | 单元 | 配置校验：缺 `RELAY_PUBLIC_URL`、非回环监听没有 `RELAY_DEV`、`http://` 公网地址都拒绝启动 | §2.2 |
-| T-RS-02 | 集成 | 迁移：空库建表；库版本高于代码时拒绝启动；迁移前生成备份 | §2.3 |
+| T-RS-02 | 集成 | 迁移：空库建表；库版本高于代码时拒绝启动；失败迁移整体回滚 | §2.3 |
 | T-RS-03 | 契约 | `http.ts`、`link.ts` 的 schema 拒绝多余字段；响应不输出未声明字段 | §2.4 |
 | T-RS-04 | 单元 | 刷新轮换；重放已轮换的 refresh 吊销整个令牌族并断开长连接；登出只吊销本设备 | §2.5，概要设计 §17.1 |
 | T-RS-05 | 单元 | 登录证明绑定 `relayOrigin`、`deviceId`、挑战值；挑战值只用一次、60 秒过期；邮箱不存在时仍执行一次 scrypt，错误码与口令错误相同 | §2.5 |
@@ -593,13 +594,13 @@ stateDiagram-v2
 | T-RS-16 | 集成 | 审计和日志里没有口令、令牌、开通码、IP 和保险库正文（概要设计 §17.3 E2E-RELAY-014 的中继部分） | §2.10 |
 | T-RS-17 | 集成 | 管理套接字执行 `reset-trust` 后缓存清空、长连接关闭、设备变为 `pending`；服务不在时 CLI 直接开库 | §2.10 |
 | T-RS-18 | 集成 | `SIGTERM`：长连接以 1001 关闭，进行中的请求完成，数据库正常关闭 | §2.11 |
-| T-RS-19 | 集成 | 管理界面：无凭据显示登录页，只有配置的管理员账密能登录；会话 Cookie 的 HttpOnly/SameSite/Secure、8 小时过期和退出均生效，连续错误按 IP 限流且正确账密不被锁死；登录后新建账号及手动签发的激活码能激活首台设备（库里只有哈希）；页面执行 `reset-trust`、`block-device` 时与 CLI 一样关闭长连接（1001 / 1008 `DEVICE_BLOCKED`）；删除账号要求回输邮箱，不一致不删任何行；跨站 `POST` 返回 403；未设置 `RELAY_ADMIN_SECRET` 时整条路径 404 | §2.10 |
+| T-RS-19 | 集成 | 管理界面：无凭据显示登录页，只有配置的管理员账密能登录；会话 Cookie 的 HttpOnly/SameSite/Secure、8 小时过期和退出均生效，连续错误按 IP 限流且正确账密不被锁死；登录后新建账号及手动签发的激活码能激活首台设备（库里只有哈希）；页面执行 `reset-trust`、`block-device` 时与 CLI 一样关闭长连接（1001 / 1008 `DEVICE_BLOCKED`）；删除账号要求回输邮箱，不一致不删任何行；带任意 `Origin`/`Referer` 的管理 `POST` 不被拒绝；未设置 `RELAY_ADMIN_SECRET` 时整条路径 404 | §2.10 |
 
 ### 2.13 实施任务
 
 | 编号 | 内容 | 阶段 | 依赖 | 验收 |
 |---|---|---|---|---|
-| RS-01 | 工程骨架、`config.ts`、`db/`（驱动确认、迁移、备份、仓储） | P1 | — | T-RS-01、02 |
+| RS-01 | 工程骨架、`config.ts`、`db/`（PostgreSQL 连接池、迁移、仓储） | P1 | — | T-RS-01、02 |
 | RS-02 | `packages/shared/src/relay/http.ts`、`link.ts` | P1 | RC-01 | T-RS-03 |
 | RS-03 | `auth/`：登录、开通、注册、令牌、scrypt、限流 | P1 | RS-01、RS-02、RC-02 | T-RS-04 至 07 |
 | RS-04 | `devices/`：设备目录、待配对上限与过期、清除 | P1 | RS-03 | T-RS-10 的设备部分 |

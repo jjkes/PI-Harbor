@@ -4,7 +4,7 @@ import type { ChallengeStore } from "../auth/challenge.js";
 import type { RateLimiter } from "../auth/limiter.js";
 import { type AuthContext, verifyAccessToken } from "../auth/tokens.js";
 import type { RelayConfig } from "../config.js";
-import type { RelayDb } from "../db/relay-db.js";
+import type { Queryable, RelayDb } from "../db/relay-db.js";
 import type { TrustCache } from "../ledger/trust-state.js";
 import type { ControlCodeMailbox } from "../pairing/control-codes.js";
 import type { DirectedPairingMailbox } from "../pairing/directed-pairings.js";
@@ -80,14 +80,14 @@ const BEARER = /^Bearer +([A-Za-z0-9._~+/-]+=*)$/;
  * `disabled` are 403 because the client has to say why; everything else about
  * a token is 401 and one message, so a probe learns nothing.
  */
-export function requireDevice(
+export async function requireDevice(
   services: RelayServices,
   request: RelayRequest,
   trust: TrustRequirement = "any",
-): AuthContext {
+): Promise<AuthContext> {
   const token = bearerToken(request.headers.authorization);
   if (token === null) throw authRequired("a bearer access token is required");
-  const result = verifyAccessToken(services.db, token, services.now());
+  const result = await verifyAccessToken(services.db, token, services.now());
   if (!result.ok) {
     if (result.reason === "device_blocked") throw forbidden("DEVICE_BLOCKED", "this device was removed from the account");
     if (result.reason === "account_disabled") throw forbidden("RELAY_ACCOUNT_DISABLED", "this account is disabled");
@@ -96,7 +96,7 @@ export function requireDevice(
   if (trust === "active" && result.auth.relayState !== "active") {
     throw forbidden("DEVICE_PENDING", "this device is not trusted yet");
   }
-  markSeen(services, result.auth);
+  await markSeen(services, result.auth);
   return result.auth;
 }
 
@@ -111,10 +111,12 @@ function bearerToken(header: string | undefined): string | null {
  * reported a state (detailed design §2.3); an authenticated request is the
  * cheapest honest signal, so every one of them refreshes it.
  */
-function markSeen(services: RelayServices, auth: AuthContext): void {
-  services.db.connection
-    .prepare("UPDATE devices SET last_seen_at = ? WHERE account_id = ? AND device_id = ?")
-    .run(services.now(), auth.accountId, auth.deviceId);
+async function markSeen(services: RelayServices, auth: AuthContext): Promise<void> {
+  await services.db.query("UPDATE devices SET last_seen_at = $1 WHERE account_id = $2 AND device_id = $3", [
+    services.now(),
+    auth.accountId,
+    auth.deviceId,
+  ]);
 }
 
 /**
@@ -142,10 +144,12 @@ export function isoTimestamp(ms: number): string {
  * "has this account written its trust root yet", which login, refresh and the
  * ledger endpoints all ask.
  */
-export function ledgerHead(db: RelayDb, accountId: string): LedgerHead | null {
-  const row = db.connection
-    .prepare("SELECT seq, entry_hash FROM ledger_entries WHERE account_id = ? ORDER BY seq DESC LIMIT 1")
-    .get(accountId);
+export async function ledgerHead(db: Queryable, accountId: string): Promise<LedgerHead | null> {
+  const row = (
+    await db.query("SELECT seq, entry_hash FROM ledger_entries WHERE account_id = $1 ORDER BY seq DESC LIMIT 1", [
+      accountId,
+    ])
+  ).rows[0];
   return row === undefined ? null : { seq: Number(row.seq), headHash: String(row.entry_hash) };
 }
 

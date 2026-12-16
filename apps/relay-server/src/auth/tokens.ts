@@ -3,7 +3,7 @@ import type { RelayDeviceState } from "@pi-harbor/shared/relay";
 import { recordAudit } from "../audit/events.js";
 import { encodeBase64Url } from "../base64url.js";
 import { LIMITS } from "../config.js";
-import type { RelayDb } from "../db/relay-db.js";
+import type { Queryable, RelayDb } from "../db/relay-db.js";
 import { authRequired, forbidden } from "../http/errors.js";
 
 /** `pra_` and `prr_` make a leaked token recognisable to a secret scanner (detailed design §2.5). */
@@ -92,24 +92,27 @@ function toSessionRow(row: Record<string, unknown>): SessionRow {
  * is the family's first row; every rotation adds another row to the family, so
  * revoking the family revokes every device session it ever produced.
  */
-export function issueTokenFamily(db: RelayDb, input: { accountId: string; deviceId: string; now: number }): IssuedTokens {
+export async function issueTokenFamily(
+  db: RelayDb,
+  input: { accountId: string; deviceId: string; now: number },
+): Promise<IssuedTokens> {
   const accessToken = newOpaqueToken(ACCESS_TOKEN_PREFIX);
   const refreshToken = newOpaqueToken(REFRESH_TOKEN_PREFIX);
   const sessionId = newId();
   const familyId = newId();
   const accessExpiresAt = input.now + LIMITS.accessTokenTtlMs;
   const refreshExpiresAt = input.now + LIMITS.refreshTokenTtlMs;
-  db.tx("immediate", () => {
-    const connection = db.connection;
-    connection
-      .prepare(
-        `INSERT INTO auth_sessions (id, account_id, device_id, family_id, refresh_hash, expires_at)
-         VALUES (?, ?, ?, ?, ?, ?)`,
-      )
-      .run(sessionId, input.accountId, input.deviceId, familyId, tokenHash(refreshToken), refreshExpiresAt);
-    connection
-      .prepare("INSERT INTO access_tokens (token_hash, session_id, expires_at) VALUES (?, ?, ?)")
-      .run(tokenHash(accessToken), sessionId, accessExpiresAt);
+  await db.tx(async (q) => {
+    await q.query(
+      `INSERT INTO auth_sessions (id, account_id, device_id, family_id, refresh_hash, expires_at)
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+      [sessionId, input.accountId, input.deviceId, familyId, tokenHash(refreshToken), refreshExpiresAt],
+    );
+    await q.query("INSERT INTO access_tokens (token_hash, session_id, expires_at) VALUES ($1, $2, $3)", [
+      tokenHash(accessToken),
+      sessionId,
+      accessExpiresAt,
+    ]);
   });
   return { accessToken, refreshToken, accessExpiresAt, refreshExpiresAt, sessionId, familyId };
 }
@@ -119,10 +122,9 @@ export function issueTokenFamily(db: RelayDb, input: { accountId: string; device
  * `rotated_at`, a fresh row joins the same family, and a second presentation of
  * the old token revokes the family instead of issuing tokens.
  */
-export function rotateRefreshToken(db: RelayDb, input: { refreshToken: string; now: number }): IssuedFamily {
-  const issued = db.tx("immediate", (): IssuedFamily | null => {
-    const connection = db.connection;
-    const found = connection.prepare(`${SESSION_SELECT} WHERE s.refresh_hash = ?`).get(tokenHash(input.refreshToken));
+export async function rotateRefreshToken(db: RelayDb, input: { refreshToken: string; now: number }): Promise<IssuedFamily> {
+  const issued = await db.tx(async (q): Promise<IssuedFamily | null> => {
+    const found = (await q.query(`${SESSION_SELECT} WHERE s.refresh_hash = $1`, [tokenHash(input.refreshToken)])).rows[0];
     if (found === undefined) throw authRequired("the refresh token is not valid");
     const session = toSessionRow(found);
     if (session.revoked_at !== null) throw authRequired("the refresh token is not valid");
@@ -130,9 +132,9 @@ export function rotateRefreshToken(db: RelayDb, input: { refreshToken: string; n
       // A rotated token presented again means two parties hold it: drop the family.
       // The revocation must survive, so the failure is raised after the commit
       // rather than rolling the family back to life.
-      revokeFamily(db, session.family_id, input.now);
+      await revokeFamily(q, session.family_id, input.now);
       // The family is gone because the token was replayed: that is worth a row.
-      recordAudit(db.connection, input.now, {
+      await recordAudit(q, input.now, {
         kind: "auth.refresh_replay",
         outcome: "refused",
         accountId: session.account_id,
@@ -149,16 +151,17 @@ export function rotateRefreshToken(db: RelayDb, input: { refreshToken: string; n
     const sessionId = newId();
     const accessExpiresAt = input.now + LIMITS.accessTokenTtlMs;
     const refreshExpiresAt = input.now + LIMITS.refreshTokenTtlMs;
-    connection.prepare("UPDATE auth_sessions SET rotated_at = ? WHERE id = ?").run(input.now, session.id);
-    connection
-      .prepare(
-        `INSERT INTO auth_sessions (id, account_id, device_id, family_id, refresh_hash, expires_at)
-         VALUES (?, ?, ?, ?, ?, ?)`,
-      )
-      .run(sessionId, session.account_id, session.device_id, session.family_id, tokenHash(refreshToken), refreshExpiresAt);
-    connection
-      .prepare("INSERT INTO access_tokens (token_hash, session_id, expires_at) VALUES (?, ?, ?)")
-      .run(tokenHash(accessToken), sessionId, accessExpiresAt);
+    await q.query("UPDATE auth_sessions SET rotated_at = $1 WHERE id = $2", [input.now, session.id]);
+    await q.query(
+      `INSERT INTO auth_sessions (id, account_id, device_id, family_id, refresh_hash, expires_at)
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+      [sessionId, session.account_id, session.device_id, session.family_id, tokenHash(refreshToken), refreshExpiresAt],
+    );
+    await q.query("INSERT INTO access_tokens (token_hash, session_id, expires_at) VALUES ($1, $2, $3)", [
+      tokenHash(accessToken),
+      sessionId,
+      accessExpiresAt,
+    ]);
     return {
       accessToken,
       refreshToken,
@@ -180,18 +183,19 @@ export function rotateRefreshToken(db: RelayDb, input: { refreshToken: string; n
  * session must be live, the device must not be `blocked` and the account must
  * not be `disabled`.
  */
-export function verifyAccessToken(db: RelayDb, token: string, now: number): AccessTokenResult {
-  const row = db.connection
-    .prepare(
+export async function verifyAccessToken(db: Queryable, token: string, now: number): Promise<AccessTokenResult> {
+  const row = (
+    await db.query(
       `SELECT a.session_id, a.expires_at AS token_expires_at, s.account_id, s.device_id, s.family_id,
               s.expires_at AS session_expires_at, s.revoked_at, d.relay_state, acct.status AS account_status
        FROM access_tokens a
        JOIN auth_sessions s ON s.id = a.session_id
        JOIN devices d ON d.account_id = s.account_id AND d.device_id = s.device_id
        JOIN accounts acct ON acct.id = s.account_id
-       WHERE a.token_hash = ?`,
+       WHERE a.token_hash = $1`,
+      [tokenHash(token)],
     )
-    .get(tokenHash(token));
+  ).rows[0];
   if (row === undefined) return { ok: false, reason: "invalid" };
   if (Number(row.token_expires_at) <= now) return { ok: false, reason: "invalid" };
   if (row.revoked_at !== null && row.revoked_at !== undefined) return { ok: false, reason: "invalid" };
@@ -215,27 +219,36 @@ export function verifyAccessToken(db: RelayDb, token: string, now: number): Acce
 }
 
 /** One session ends here; the rest of the family keeps working. */
-export function revokeSession(db: RelayDb, sessionId: string, now: number): void {
-  db.connection.prepare("UPDATE auth_sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL").run(now, sessionId);
+export async function revokeSession(db: Queryable, sessionId: string, now: number): Promise<void> {
+  await db.query("UPDATE auth_sessions SET revoked_at = $1 WHERE id = $2 AND revoked_at IS NULL", [now, sessionId]);
 }
 
 /** Refresh replay: every session in the family stops working. */
-export function revokeFamily(db: RelayDb, familyId: string, now: number): void {
-  db.connection
-    .prepare("UPDATE auth_sessions SET revoked_at = ? WHERE family_id = ? AND revoked_at IS NULL")
-    .run(now, familyId);
+export async function revokeFamily(db: Queryable, familyId: string, now: number): Promise<void> {
+  await db.query("UPDATE auth_sessions SET revoked_at = $1 WHERE family_id = $2 AND revoked_at IS NULL", [
+    now,
+    familyId,
+  ]);
 }
 
 /** Logout from one device: every family that device ever opened. */
-export function revokeDeviceSessions(db: RelayDb, input: { accountId: string; deviceId: string; now: number }): void {
-  db.connection
-    .prepare("UPDATE auth_sessions SET revoked_at = ? WHERE account_id = ? AND device_id = ? AND revoked_at IS NULL")
-    .run(input.now, input.accountId, input.deviceId);
+export async function revokeDeviceSessions(
+  db: Queryable,
+  input: { accountId: string; deviceId: string; now: number },
+): Promise<void> {
+  await db.query(
+    "UPDATE auth_sessions SET revoked_at = $1 WHERE account_id = $2 AND device_id = $3 AND revoked_at IS NULL",
+    [input.now, input.accountId, input.deviceId],
+  );
 }
 
 /** Changing the password or a reset code ends every other device's sessions. */
-export function revokeOtherDeviceSessions(db: RelayDb, input: { accountId: string; deviceId: string; now: number }): void {
-  db.connection
-    .prepare("UPDATE auth_sessions SET revoked_at = ? WHERE account_id = ? AND device_id <> ? AND revoked_at IS NULL")
-    .run(input.now, input.accountId, input.deviceId);
+export async function revokeOtherDeviceSessions(
+  db: Queryable,
+  input: { accountId: string; deviceId: string; now: number },
+): Promise<void> {
+  await db.query(
+    "UPDATE auth_sessions SET revoked_at = $1 WHERE account_id = $2 AND device_id <> $3 AND revoked_at IS NULL",
+    [input.now, input.accountId, input.deviceId],
+  );
 }

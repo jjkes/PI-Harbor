@@ -54,9 +54,7 @@ async function secondDevice(
   const device = createTestDevice({ label: "Second Mac" });
   const response = await login(relay, credentials, device);
   if (response.status !== 200) throw new Error(`login failed: ${response.status} ${response.text}`);
-  relay.db.connection
-    .prepare("UPDATE devices SET relay_state = 'active' WHERE device_id = ?")
-    .run(device.deviceId);
+  await relay.db.query("UPDATE devices SET relay_state = 'active' WHERE device_id = $1", [device.deviceId]);
   return { device, tokens: JSON.parse(response.text) as TokenResponse };
 }
 
@@ -323,9 +321,9 @@ describe("GET /v1/link", () => {
       await beta.nextFrame("route.close");
       await new Promise((resolve) => setTimeout(resolve, 100));
 
-      const row = relay.db.connection
-        .prepare("SELECT kind, outcome, route_id FROM audit_events WHERE route_id = ?")
-        .get(id);
+      const row = (
+        await relay.db.query("SELECT kind, outcome, route_id FROM audit_events WHERE route_id = $1", [id])
+      ).rows[0];
       expect(row).toBeDefined();
       expect(String(row?.route_id)).toBe(id);
       alpha.close();

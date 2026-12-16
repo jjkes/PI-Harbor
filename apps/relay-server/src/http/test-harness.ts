@@ -17,6 +17,7 @@ import { encodeBase64Url } from "../base64url.js";
 import type { JcsValue } from "../canonical.js";
 import { loadRelayConfig, type RelayConfig } from "../config.js";
 import type { RelayDb } from "../db/relay-db.js";
+import { createTestSchema, type TestSchema } from "../db/test-support.js";
 import { deviceIdFromSignPub } from "../device-id.js";
 import { type RelayRuntime, startRelay } from "../index.js";
 import { createTrustCache, type TrustCache } from "../ledger/trust-state.js";
@@ -95,9 +96,7 @@ export async function startTestRelay(
     adminSecret?: string;
     adminUsername?: string;
     adminPath?: string;
-    /** The SQLite file behind the database, so the admin overview can size it. */
-    withDbPath?: boolean;
-    /** Extra configuration for this relay (vault quotas, for instance). */
+      /** Extra configuration for this relay (vault quotas, for instance). */
     env?: NodeJS.ProcessEnv;
     /** A collector, so a test can read the log lines the relay wrote (§2.10). */
     log?: RelayLogger;
@@ -107,10 +106,12 @@ export async function startTestRelay(
   // Short on purpose: the admin socket lives inside this directory and a Unix
   // socket path has 104 bytes in total (`sun_path`), scratch directories are deep.
   const dataDir = join(mkdtempSync(join(scratchDir(), "rh-")), `d${testCounter}`);
+  const testSchema: TestSchema = await createTestSchema();
   let clock = Date.parse(TEST_CREATED_AT);
   const env: NodeJS.ProcessEnv = {
     RELAY_PUBLIC_URL: TEST_ORIGIN,
     RELAY_DATA_DIR: dataDir,
+    RELAY_DATABASE_URL: testSchema.databaseUrl,
     RELAY_DEV: "1",
     RELAY_OPEN_SIGNUP: options.openSignup === true ? "1" : "0",
     // A test client talks to an ephemeral port while signing the configured origin.
@@ -122,14 +123,13 @@ export async function startTestRelay(
   };
   const base: RelayConfig = loadRelayConfig(env);
   const config: RelayConfig = { ...base, listen: { host: "127.0.0.1", port: 0 } };
-  const runtime = startRelay(config);
+  const runtime = await startRelay(config);
   const trust = createTrustCache(runtime.db);
   const server = createRelayServer({
     config,
     db: runtime.db,
     trust,
     now: () => clock,
-    ...(options.withDbPath === true ? { dbPath: join(dataDir, "relay.sqlite") } : {}),
     // Silent unless a test injects a collector: hundreds of log lines through the
     // test runner's stdout pipe would block the worker, not just slow it down.
     log: options.log ?? SILENT_LOGGER,
@@ -153,7 +153,8 @@ export async function startTestRelay(
     request: (path, requestOptions) => request(url, path, requestOptions),
     async close() {
       await server.close();
-      runtime.close();
+      await runtime.close();
+      await testSchema.drop();
       rmSync(join(dataDir, ".."), { recursive: true, force: true });
     },
   };

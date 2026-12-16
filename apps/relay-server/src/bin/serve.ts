@@ -24,7 +24,7 @@ async function main(): Promise<void> {
     throw error;
   }
   const log = createRelayLogger(config.logLevel);
-  const runtime = startRelay(config);
+  const runtime = await startRelay(config);
   const http = await startHttp(runtime);
   log.info({
     event: "listening",

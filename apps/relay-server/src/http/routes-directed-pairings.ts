@@ -29,32 +29,35 @@ function capabilities(request: RelayRequest, services: RelayServices): RelayResp
   return { status: 200, body: { directedPairing: true, passwordReset: true } };
 }
 
-function create(request: RelayRequest, services: RelayServices): RelayResponse {
-  const auth = requireDevice(services, request);
+async function create(request: RelayRequest, services: RelayServices): Promise<RelayResponse> {
+  const auth = await requireDevice(services, request);
   const body = validate(DirectedPairingCreateRequestSchema, request.body, "the directed pairing request");
-  return { status: 201, body: services.directedPairings.create(auth, body) };
+  return { status: 201, body: await services.directedPairings.create(auth, body) };
 }
 
-function list(request: RelayRequest, services: RelayServices): RelayResponse {
-  const auth = requireDevice(services, request);
+async function list(request: RelayRequest, services: RelayServices): Promise<RelayResponse> {
+  const auth = await requireDevice(services, request);
   return { status: 200, body: { requests: services.directedPairings.list(auth) } };
 }
 
-function respond(request: RelayRequest, services: RelayServices): RelayResponse {
-  const auth = requireDevice(services, request);
+async function respond(request: RelayRequest, services: RelayServices): Promise<RelayResponse> {
+  const auth = await requireDevice(services, request);
   const body = validate(DirectedPairingRespondRequestSchema, request.body, "the directed pairing response");
-  return { status: 200, body: services.directedPairings.respond(auth, request.params.id ?? "", body.action) };
+  return { status: 200, body: await services.directedPairings.respond(auth, request.params.id ?? "", body.action) };
 }
 
 /** Only a device the chain has admitted may consume a code. */
-function authorize(request: RelayRequest, services: RelayServices): RelayResponse {
-  const auth = requireDevice(services, request, "active");
+async function authorize(request: RelayRequest, services: RelayServices): Promise<RelayResponse> {
+  const auth = await requireDevice(services, request, "active");
   const body = validate(DirectedPairingAuthorizeRequestSchema, request.body, "the directed pairing authorization");
-  return { status: 200, body: services.directedPairings.authorize(auth, request.params.id ?? "", body.code) };
+  return {
+    status: 200,
+    body: await services.directedPairings.authorize(auth, request.params.id ?? "", body.code),
+  };
 }
 
-function result(request: RelayRequest, services: RelayServices): RelayResponse {
-  const auth = requireDevice(services, request, "active");
+async function result(request: RelayRequest, services: RelayServices): Promise<RelayResponse> {
+  const auth = await requireDevice(services, request, "active");
   const body = validate(DirectedPairingResultRequestSchema, request.body, "the directed pairing result");
   return { status: 200, body: services.directedPairings.report(auth, request.params.id ?? "", body.outcome) };
 }

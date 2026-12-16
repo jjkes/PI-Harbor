@@ -114,22 +114,20 @@ function sameIdentity(a: Bound, b: Bound): boolean {
 export function createDirectedPairingMailbox(db: RelayDb, trust: TrustCache, now: () => number) {
   const secret = randomBytes(32);
   const accounts = new Map<string, AccountBox>();
-  const deviceRow = db.connection.prepare(
-    `SELECT device_id, sign_pub, noise_pub, wrap_pub, label, platform, relay_state, signed_out, created_at
-       FROM devices WHERE account_id = ? AND device_id = ?`,
-  );
-  const liveSession = db.connection.prepare(
-    `SELECT d.device_id
+  const DEVICE_SQL = `SELECT device_id, sign_pub, noise_pub, wrap_pub, label, platform, relay_state, signed_out, created_at
+       FROM devices WHERE account_id = $1 AND device_id = $2`;
+  const LIVE_SESSION_SQL = `SELECT d.device_id
        FROM auth_sessions s
        JOIN devices d ON d.account_id = s.account_id AND d.device_id = s.device_id
        JOIN accounts a ON a.id = s.account_id
-      WHERE s.id = ? AND s.account_id = ? AND s.device_id = ?
-        AND s.revoked_at IS NULL AND s.expires_at > ? AND a.status = 'active'
-        AND d.relay_state IN ('pending', 'active') AND d.signed_out = 0`,
-  );
+      WHERE s.id = $1 AND s.account_id = $2 AND s.device_id = $3
+        AND s.revoked_at IS NULL AND s.expires_at > $4 AND a.status = 'active'
+        AND d.relay_state IN ('pending', 'active') AND d.signed_out = 0`;
 
-  function sessionLive(sessionId: string, accountId: string, deviceId: string, at: number): boolean {
-    return sessionId.length > 0 && liveSession.get(sessionId, accountId, deviceId, at) !== undefined;
+  async function sessionLive(sessionId: string, accountId: string, deviceId: string, at: number): Promise<boolean> {
+    if (sessionId.length === 0) return false;
+    const row = (await db.query(LIVE_SESSION_SQL, [sessionId, accountId, deviceId, at])).rows[0];
+    return row !== undefined;
   }
 
   /**
@@ -137,8 +135,8 @@ export function createDirectedPairingMailbox(db: RelayDb, trust: TrustCache, now
    * with — a changed key, a removed or blocked device, a signed-out row — is
    * not a device that may take part in a request.
    */
-  function bind(accountId: string, deviceId: string): Bound | null {
-    const row = deviceRow.get(accountId, deviceId);
+  async function bind(accountId: string, deviceId: string): Promise<Bound | null> {
+    const row = (await db.query(DEVICE_SQL, [accountId, deviceId])).rows[0];
     if (row === undefined) return null;
     const state = String(row.relay_state);
     if (state !== "pending" && state !== "active") return null;
@@ -146,7 +144,7 @@ export function createDirectedPairingMailbox(db: RelayDb, trust: TrustCache, now
     const signPub = String(row.sign_pub);
     const noisePub = String(row.noise_pub);
     const wrapPub = row.wrap_pub === "" ? null : String(row.wrap_pub);
-    const ledger = trust.state(accountId)?.devices.get(deviceId)?.descriptor;
+    const ledger = (await trust.state(accountId))?.devices.get(deviceId)?.descriptor;
     if (ledger !== undefined) {
       if (ledger.signPub !== signPub || ledger.noisePub !== noisePub || ledger.wrapPub !== wrapPub) return null;
       return {
@@ -274,18 +272,18 @@ export function createDirectedPairingMailbox(db: RelayDb, trust: TrustCache, now
   }
 
   return {
-    create(auth: AuthContext, input: { peerDeviceId: string; role: Role }): DirectedResult {
+    async create(auth: AuthContext, input: { peerDeviceId: string; role: Role }): Promise<DirectedResult> {
       const at = now();
       const { accountId, deviceId, sessionId } = auth;
       if (input.peerDeviceId === deviceId) throw badRequest("a device cannot pair with itself");
-      const caller = bind(accountId, deviceId);
-      if (caller === null || !sessionLive(sessionId, accountId, deviceId, at)) {
+      const caller = await bind(accountId, deviceId);
+      if (caller === null || !(await sessionLive(sessionId, accountId, deviceId, at))) {
         throw forbidden("RELAY_FORBIDDEN", "this device cannot start a pairing request");
       }
-      const state = trust.state(accountId);
+      const state = await trust.state(accountId);
       if (state === null) throw conflict("this account has no trust chain yet");
       // One answer for a peer in another account, a removed one and an unknown one.
-      const peer = bind(accountId, input.peerDeviceId);
+      const peer = await bind(accountId, input.peerDeviceId);
       if (peer === null) throw forbidden("RELAY_FORBIDDEN", "the other device is not eligible");
       const host = input.role === "host" ? caller : peer;
       const controller = input.role === "host" ? peer : caller;
@@ -343,7 +341,7 @@ export function createDirectedPairingMailbox(db: RelayDb, trust: TrustCache, now
       return rows;
     },
 
-    respond(auth: AuthContext, id: string, action: "accept" | "decline" | "cancel"): DirectedResult {
+    async respond(auth: AuthContext, id: string, action: "accept" | "decline" | "cancel"): Promise<DirectedResult> {
       const at = now();
       const { accountId, deviceId, sessionId } = auth;
       const box = attempt(accountId, "responds", at);
@@ -352,19 +350,21 @@ export function createDirectedPairingMailbox(db: RelayDb, trust: TrustCache, now
       const role: Role | null =
         deviceId === entry.host.deviceId ? "host" : deviceId === entry.controller.deviceId ? "controller" : null;
       if (role === null) throw unavailable();
-      const caller = bind(accountId, deviceId);
+      const caller = await bind(accountId, deviceId);
       if (
         caller === null ||
         !sameIdentity(caller, role === "host" ? entry.host : entry.controller) ||
-        !sessionLive(sessionId, accountId, deviceId, at) ||
-        trust.state(accountId)?.genesisHash !== entry.genesisHash
+        !(await sessionLive(sessionId, accountId, deviceId, at)) ||
+        (await trust.state(accountId))?.genesisHash !== entry.genesisHash
       ) {
         throw unavailable();
       }
       // Only a request that still waits for an answer or still holds a live
       // code may be answered. A redeemed request is closed to both sides: the
       // Host has already written its own grant, so a later cancel or decline
-      // could only misreport it.
+      // could only misreport it. Re-checked after the awaits: a concurrent
+      // answer may have moved the request while this one was reading the rows.
+      if (expired(entry, at) || TERMINAL.has(entry.phase)) throw unavailable();
       if (entry.phase !== "waiting" && entry.phase !== "ready") throw unavailable();
       const isInitiator = entry.initiator === role;
       if (action === "accept") {
@@ -393,7 +393,7 @@ export function createDirectedPairingMailbox(db: RelayDb, trust: TrustCache, now
      * genesis and the one-time code are checked here, and the code is gone
      * before the answer is written: a second redemption cannot win.
      */
-    authorize(auth: AuthContext, id: string, code: string): { device: DeviceDescriptor } {
+    async authorize(auth: AuthContext, id: string, code: string): Promise<{ device: DeviceDescriptor }> {
       const at = now();
       const { accountId, deviceId, sessionId } = auth;
       const box = attempt(accountId, "redeems", at);
@@ -407,19 +407,22 @@ export function createDirectedPairingMailbox(db: RelayDb, trust: TrustCache, now
       ) {
         throw unavailable();
       }
-      if (trust.state(accountId)?.genesisHash !== entry.genesisHash) throw unavailable();
-      const host = bind(accountId, deviceId);
-      const controller = bind(accountId, entry.controller.deviceId);
+      if ((await trust.state(accountId))?.genesisHash !== entry.genesisHash) throw unavailable();
+      const host = await bind(accountId, deviceId);
+      const controller = await bind(accountId, entry.controller.deviceId);
       if (host === null || !sameIdentity(host, entry.host) || host.hostId === null || host.wrapPub === null) {
         throw unavailable();
       }
       if (controller === null || !sameIdentity(controller, entry.controller)) throw unavailable();
       if (
-        !sessionLive(sessionId, accountId, deviceId, at) ||
-        !sessionLive(entry.controllerSessionId, accountId, entry.controller.deviceId, at)
+        !(await sessionLive(sessionId, accountId, deviceId, at)) ||
+        !(await sessionLive(entry.controllerSessionId, accountId, entry.controller.deviceId, at))
       ) {
         throw unavailable();
       }
+      // Re-check and consume without any await in between: two concurrent
+      // redemptions of the same code can have only one winner.
+      if (expired(entry, at) || entry.phase !== "ready" || entry.code === null) throw unavailable();
       if (!codeMatches(entry, code)) throw unavailable();
       entry.code = null;
       entry.phase = "confirming";

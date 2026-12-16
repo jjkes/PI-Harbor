@@ -39,15 +39,13 @@ function prune(box: AccountMailbox, at: number): void {
 export function createControlCodeMailbox(db: RelayDb, trust: TrustCache, now: () => number) {
   const secret = randomBytes(32);
   const accounts = new Map<string, AccountMailbox>();
-  const liveSession = db.connection.prepare(
-    `SELECT d.sign_pub, d.noise_pub, d.wrap_pub, d.label, d.platform, d.relay_state
-       FROM auth_sessions s
-       JOIN devices d ON d.account_id = s.account_id AND d.device_id = s.device_id
-       JOIN accounts a ON a.id = s.account_id
-      WHERE s.id = ? AND s.account_id = ? AND s.device_id = ?
-        AND s.revoked_at IS NULL AND s.expires_at > ? AND a.status = 'active'
-        AND d.relay_state IN ('pending', 'active') AND d.signed_out = 0`,
-  );
+  const LIVE_SESSION_SQL = `SELECT d.sign_pub, d.noise_pub, d.wrap_pub, d.label, d.platform, d.relay_state
+      FROM auth_sessions s
+      JOIN devices d ON d.account_id = s.account_id AND d.device_id = s.device_id
+      JOIN accounts a ON a.id = s.account_id
+     WHERE s.id = $1 AND s.account_id = $2 AND s.device_id = $3
+       AND s.revoked_at IS NULL AND s.expires_at > $4 AND a.status = 'active'
+       AND d.relay_state IN ('pending', 'active') AND d.signed_out = 0`;
 
   function digest(accountId: string, code: string): string {
     return createHmac("sha256", secret).update(accountId).update("\0").update(code).digest("hex");
@@ -66,27 +64,49 @@ export function createControlCodeMailbox(db: RelayDb, trust: TrustCache, now: ()
     return box;
   }
 
-  function matches(accountId: string, sessionId: string, device: DeviceDescriptor, at: number): boolean {
-    const row = liveSession.get(sessionId, accountId, device.deviceId, at);
-    if (!row || row.sign_pub !== device.signPub || row.noise_pub !== device.noisePub ||
-        row.wrap_pub !== (device.wrapPub ?? "") || row.label !== device.label || row.platform !== device.platform) {
+  async function liveSession(accountId: string, sessionId: string, deviceId: string, at: number) {
+    return (
+      await db.query(LIVE_SESSION_SQL, [sessionId, accountId, deviceId, at])
+    ).rows[0];
+  }
+
+  async function matches(
+    accountId: string,
+    sessionId: string,
+    device: DeviceDescriptor,
+    at: number,
+  ): Promise<boolean> {
+    const row = await liveSession(accountId, sessionId, device.deviceId, at);
+    if (
+      !row ||
+      row.sign_pub !== device.signPub ||
+      row.noise_pub !== device.noisePub ||
+      row.wrap_pub !== (device.wrapPub ?? "") ||
+      row.label !== device.label ||
+      row.platform !== device.platform
+    ) {
       return false;
     }
     if (row.relay_state === "pending") return device.wrapPub !== null || device.hostId === null;
-    const trusted = trust.state(accountId)?.devices.get(device.deviceId)?.descriptor;
+    const trusted = (await trust.state(accountId))?.devices.get(device.deviceId)?.descriptor;
     // Identity is its keys and Host id, not the creation timestamp: the relay
     // row never stored the descriptor's own `createdAt`, so a device admitted
     // through pairing carries the relay's row time in the ledger and would
     // never match its own descriptor again.
-    return trusted !== undefined && trusted.hostId === device.hostId &&
-      trusted.signPub === device.signPub && trusted.noisePub === device.noisePub && trusted.wrapPub === device.wrapPub;
+    return (
+      trusted !== undefined &&
+      trusted.hostId === device.hostId &&
+      trusted.signPub === device.signPub &&
+      trusted.noisePub === device.noisePub &&
+      trusted.wrapPub === device.wrapPub
+    );
   }
 
   return {
-    create(auth: AuthContext, { code, device }: ControlCodeCreateRequest) {
+    async create(auth: AuthContext, { code, device }: ControlCodeCreateRequest) {
       const at = now();
       const { accountId, deviceId, sessionId } = auth;
-      if (device.deviceId !== deviceId || !matches(accountId, sessionId, device, at)) {
+      if (device.deviceId !== deviceId || !(await matches(accountId, sessionId, device, at))) {
         throw badRequest("the descriptor does not match a signed-in device");
       }
       const { codes } = attempt(accountId, "creates", at);
@@ -100,19 +120,26 @@ export function createControlCodeMailbox(db: RelayDb, trust: TrustCache, now: ()
       return { expiresAt: isoTimestamp(expiresAt) };
     },
 
-    redeem(auth: AuthContext, code: string) {
+    async redeem(auth: AuthContext, code: string) {
       const at = now();
       const { accountId, deviceId, sessionId } = auth;
-      const desktop = trust.state(accountId)?.devices.get(deviceId)?.descriptor;
-      if (!desktop || !DESKTOP_PLATFORMS.has(desktop.platform) || desktop.wrapPub === null ||
-          liveSession.get(sessionId, accountId, deviceId, at)?.relay_state !== "active") throw unavailable();
+      const desktop = (await trust.state(accountId))?.devices.get(deviceId)?.descriptor;
+      const caller = await liveSession(accountId, sessionId, deviceId, at);
+      if (
+        !desktop ||
+        !DESKTOP_PLATFORMS.has(desktop.platform) ||
+        desktop.wrapPub === null ||
+        caller?.relay_state !== "active"
+      ) {
+        throw unavailable();
+      }
       const { codes } = attempt(accountId, "redeems", at);
       const key = digest(accountId, code);
       const entry = codes.get(key);
       if (!entry || entry.device.deviceId === deviceId) throw unavailable();
       // No await between lookup and deletion: concurrent redeems have exactly one winner.
       codes.delete(key);
-      if (!matches(accountId, entry.sessionId, entry.device, at)) throw unavailable();
+      if (!(await matches(accountId, entry.sessionId, entry.device, at))) throw unavailable();
       return { device: entry.device };
     },
 

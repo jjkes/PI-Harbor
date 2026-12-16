@@ -15,7 +15,7 @@ import { verifySignature } from "../auth/verify.js";
 import { encodeBase64Url } from "../base64url.js";
 import type { JcsValue } from "../canonical.js";
 import { LIMITS, type RelayConfig } from "../config.js";
-import type { RelayDb } from "../db/relay-db.js";
+import type { Queryable, RelayDb } from "../db/relay-db.js";
 import { deviceSignPubOf } from "../ledger/device-sign-pub.js";
 import type { RelayHandler, RelayRequest, RelayResponse, RelayServices } from "../http/context.js";
 import { requireDevice } from "../http/context.js";
@@ -51,9 +51,9 @@ function etagOf(body: Uint8Array): string {
  * The caller, once the folded chain says this device holds the vault key.
  * Everything under `/v1/vaults` starts here (§2.9).
  */
-function requireVaultAccess(services: RelayServices, request: RelayRequest): AuthContext {
-  const auth = requireDevice(services, request, "active");
-  const state = services.trust.state(auth.accountId);
+async function requireVaultAccess(services: RelayServices, request: RelayRequest): Promise<AuthContext> {
+  const auth = await requireDevice(services, request, "active");
+  const state = await services.trust.state(auth.accountId);
   if (state === null || state.devices.get(auth.deviceId)?.vaultAccess !== true) {
     throw forbidden("RELAY_FORBIDDEN", "this device has no vault access");
   }
@@ -74,13 +74,15 @@ function requireObjectPath(request: RelayRequest): string {
   return path;
 }
 
-function usedBytes(db: RelayDb, accountId: string): number {
-  const objects = db.connection
-    .prepare("SELECT COALESCE(SUM(size), 0) AS total FROM vault_objects WHERE account_id = ?")
-    .get(accountId);
-  const wraps = db.connection
-    .prepare("SELECT COALESCE(SUM(LENGTH(wrapped_json)), 0) AS total FROM vault_keys WHERE account_id = ?")
-    .get(accountId);
+async function usedBytes(db: Queryable, accountId: string): Promise<number> {
+  const objects = (
+    await db.query("SELECT COALESCE(SUM(size), 0) AS total FROM vault_objects WHERE account_id = $1", [accountId])
+  ).rows[0];
+  const wraps = (
+    await db.query("SELECT COALESCE(SUM(LENGTH(wrapped_json)), 0) AS total FROM vault_keys WHERE account_id = $1", [
+      accountId,
+    ])
+  ).rows[0];
   return Number(objects?.total ?? 0) + Number(wraps?.total ?? 0);
 }
 
@@ -101,24 +103,28 @@ function checkWriteRate(services: RelayServices, accountId: string): void {
   services.vaultWrites.set(accountId, kept);
 }
 
-function probe(request: RelayRequest, services: RelayServices): RelayResponse {
-  const auth = requireVaultAccess(services, request);
+async function probe(request: RelayRequest, services: RelayServices): Promise<RelayResponse> {
+  const auth = await requireVaultAccess(services, request);
   const body: VaultProbe = {
     conditionalWrites: true,
     maxObjectBytes: services.config.vaultMaxObjectBytes,
     maxAccountBytes: services.config.vaultMaxAccountBytes,
-    usedBytes: usedBytes(services.db, auth.accountId),
+    usedBytes: await usedBytes(services.db, auth.accountId),
   };
   return { status: 200, body };
 }
 
-function getObject(request: RelayRequest, services: RelayServices): RelayResponse {
-  const auth = requireVaultAccess(services, request);
+async function getObject(request: RelayRequest, services: RelayServices): Promise<RelayResponse> {
+  const auth = await requireVaultAccess(services, request);
   const vaultId = requireVaultId(request);
   const path = requireObjectPath(request);
-  const row = services.db.connection
-    .prepare("SELECT body, etag FROM vault_objects WHERE account_id = ? AND vault_id = ? AND path = ?")
-    .get(auth.accountId, vaultId, path);
+  const row = (
+    await services.db.query("SELECT body, etag FROM vault_objects WHERE account_id = $1 AND vault_id = $2 AND path = $3", [
+      auth.accountId,
+      vaultId,
+      path,
+    ])
+  ).rows[0];
   if (row === undefined) throw notFound("there is no object at that path");
   return {
     status: 200,
@@ -127,8 +133,8 @@ function getObject(request: RelayRequest, services: RelayServices): RelayRespons
   };
 }
 
-function putObject(request: RelayRequest, services: RelayServices): RelayResponse {
-  const auth = requireVaultAccess(services, request);
+async function putObject(request: RelayRequest, services: RelayServices): Promise<RelayResponse> {
+  const auth = await requireVaultAccess(services, request);
   const vaultId = requireVaultId(request);
   const path = requireObjectPath(request);
   const body = request.body;
@@ -147,9 +153,13 @@ function putObject(request: RelayRequest, services: RelayServices): RelayRespons
     throw badRequest("a vault write needs If-None-Match or If-Match");
   }
 
-  const existing = services.db.connection
-    .prepare("SELECT etag, size FROM vault_objects WHERE account_id = ? AND vault_id = ? AND path = ?")
-    .get(auth.accountId, vaultId, path);
+  const existing = (
+    await services.db.query("SELECT etag, size FROM vault_objects WHERE account_id = $1 AND vault_id = $2 AND path = $3", [
+      auth.accountId,
+      vaultId,
+      path,
+    ])
+  ).rows[0];
   const etag = etagOf(body);
   if (ifNoneMatch !== null) {
     if (ifNoneMatch !== "*") throw badRequest('If-None-Match takes only "*"');
@@ -159,7 +169,7 @@ function putObject(request: RelayRequest, services: RelayServices): RelayRespons
   }
 
   const replacing = existing === undefined ? 0 : Number(existing.size);
-  const total = usedBytes(services.db, auth.accountId) - replacing + body.byteLength;
+  const total = (await usedBytes(services.db, auth.accountId)) - replacing + body.byteLength;
   if (total > config.vaultMaxAccountBytes) {
     throw new RelayHttpError({
       status: 507,
@@ -168,14 +178,13 @@ function putObject(request: RelayRequest, services: RelayServices): RelayRespons
     });
   }
   checkWriteRate(services, auth.accountId);
-  services.db.connection
-    .prepare(
-      `INSERT INTO vault_objects (account_id, vault_id, path, etag, size, body, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT (account_id, vault_id, path) DO UPDATE SET
-         etag = excluded.etag, size = excluded.size, body = excluded.body, updated_at = excluded.updated_at`,
-    )
-    .run(auth.accountId, vaultId, path, etag, body.byteLength, body, services.now());
+  await services.db.query(
+    `INSERT INTO vault_objects (account_id, vault_id, path, etag, size, body, updated_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)
+     ON CONFLICT (account_id, vault_id, path) DO UPDATE SET
+       etag = EXCLUDED.etag, size = EXCLUDED.size, body = EXCLUDED.body, updated_at = EXCLUDED.updated_at`,
+    [auth.accountId, vaultId, path, etag, body.byteLength, Buffer.from(body), services.now()],
+  );
   return {
     status: existing === undefined ? 201 : 200,
     body: { etag },
@@ -183,16 +192,17 @@ function putObject(request: RelayRequest, services: RelayServices): RelayRespons
   };
 }
 
-function deleteObject(request: RelayRequest, services: RelayServices): RelayResponse {
-  const auth = requireVaultAccess(services, request);
+async function deleteObject(request: RelayRequest, services: RelayServices): Promise<RelayResponse> {
+  const auth = await requireVaultAccess(services, request);
   const vaultId = requireVaultId(request);
   const path = requireObjectPath(request);
-  const removed = services.db.connection
-    .prepare("DELETE FROM vault_objects WHERE account_id = ? AND vault_id = ? AND path = ?")
-    .run(auth.accountId, vaultId, path);
-  if (Number(removed.changes) > 0) {
+  const removed = await services.db.query(
+    "DELETE FROM vault_objects WHERE account_id = $1 AND vault_id = $2 AND path = $3",
+    [auth.accountId, vaultId, path],
+  );
+  if ((removed.rowCount ?? 0) > 0) {
     // The path is request data; the row records that an object went, not which.
-    recordAudit(services.db.connection, services.now(), {
+    await recordAudit(services.db, services.now(), {
       kind: "vault.delete",
       outcome: "ok",
       accountId: auth.accountId,
@@ -203,19 +213,22 @@ function deleteObject(request: RelayRequest, services: RelayServices): RelayResp
   return { status: 204 };
 }
 
-function getWrap(request: RelayRequest, services: RelayServices): RelayResponse {
-  const auth = requireVaultAccess(services, request);
+async function getWrap(request: RelayRequest, services: RelayServices): Promise<RelayResponse> {
+  const auth = await requireVaultAccess(services, request);
   const vaultId = requireVaultId(request);
   const recipient = requireRecipient(request);
-  const row = services.db.connection
-    .prepare("SELECT wrapped_json FROM vault_keys WHERE account_id = ? AND vault_id = ? AND recipient = ?")
-    .get(auth.accountId, vaultId, recipient);
+  const row = (
+    await services.db.query(
+      "SELECT wrapped_json FROM vault_keys WHERE account_id = $1 AND vault_id = $2 AND recipient = $3",
+      [auth.accountId, vaultId, recipient],
+    )
+  ).rows[0];
   if (row === undefined) throw notFound("there is no wrapped key for that recipient");
   return { status: 200, body: JSON.parse(String(row.wrapped_json)) };
 }
 
-function putWrap(request: RelayRequest, services: RelayServices): RelayResponse {
-  const auth = requireVaultAccess(services, request);
+async function putWrap(request: RelayRequest, services: RelayServices): Promise<RelayResponse> {
+  const auth = await requireVaultAccess(services, request);
   const vaultId = requireVaultId(request);
   const recipient = requireRecipient(request);
   const wrap = validate(WrapObjectSchema, request.body, "the wrapped vault key");
@@ -234,20 +247,19 @@ function putWrap(request: RelayRequest, services: RelayServices): RelayResponse 
     enc: wrap.enc,
     ctHash: wrap.ctHash,
   };
-  const signPub = deviceSignPubOf(services.db, auth.accountId, auth.deviceId);
+  const signPub = await deviceSignPubOf(services.db, auth.accountId, auth.deviceId);
   if (!verifySignature(SIGNING_CONTEXTS.wrap, signPub, jcs(content), wrap.sig)) {
     throw forbidden("VAULT_KEY_UNTRUSTED", "the wrapped key is not signed by this device");
   }
   checkWriteRate(services, auth.accountId);
-  services.db.connection
-    .prepare(
-      `INSERT INTO vault_keys (account_id, vault_id, recipient, wrapper_device_id, wrapped_json, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?)
-       ON CONFLICT (account_id, vault_id, recipient) DO UPDATE SET
-         wrapper_device_id = excluded.wrapper_device_id, wrapped_json = excluded.wrapped_json,
-         updated_at = excluded.updated_at`,
-    )
-    .run(auth.accountId, vaultId, recipient, auth.deviceId, JSON.stringify(wrap), services.now());
+  await services.db.query(
+    `INSERT INTO vault_keys (account_id, vault_id, recipient, wrapper_device_id, wrapped_json, updated_at)
+     VALUES ($1, $2, $3, $4, $5, $6)
+     ON CONFLICT (account_id, vault_id, recipient) DO UPDATE SET
+       wrapper_device_id = EXCLUDED.wrapper_device_id, wrapped_json = EXCLUDED.wrapped_json,
+       updated_at = EXCLUDED.updated_at`,
+    [auth.accountId, vaultId, recipient, auth.deviceId, JSON.stringify(wrap), services.now()],
+  );
   return { status: 204 };
 }
 
@@ -264,10 +276,10 @@ function requireRecipient(request: RelayRequest): string {
  * `DELETE /v1/vaults/{vaultId}` (§2.9). The vault the chain currently points at
  * cannot be dropped: that is a rotation in progress, not garbage.
  */
-function deleteVault(request: RelayRequest, services: RelayServices): RelayResponse {
-  const auth = requireVaultAccess(services, request);
+async function deleteVault(request: RelayRequest, services: RelayServices): Promise<RelayResponse> {
+  const auth = await requireVaultAccess(services, request);
   const vaultId = requireVaultId(request);
-  const state = services.trust.state(auth.accountId);
+  const state = await services.trust.state(auth.accountId);
   if (state?.vault?.vaultId === vaultId) {
     throw new RelayHttpError({
       status: 409,
@@ -275,8 +287,8 @@ function deleteVault(request: RelayRequest, services: RelayServices): RelayRespo
       message: "this vault is the one the chain currently points at",
     });
   }
-  deleteVaultRows(services.db, auth.accountId, vaultId);
-  recordAudit(services.db.connection, services.now(), {
+  await deleteVaultRows(services.db, auth.accountId, vaultId);
+  await recordAudit(services.db, services.now(), {
     kind: "vault.delete",
     outcome: "ok",
     accountId: auth.accountId,
@@ -286,10 +298,10 @@ function deleteVault(request: RelayRequest, services: RelayServices): RelayRespo
   return { status: 204 };
 }
 
-function deleteVaultRows(db: RelayDb, accountId: string, vaultId: string): void {
-  db.tx("immediate", () => {
-    db.connection.prepare("DELETE FROM vault_objects WHERE account_id = ? AND vault_id = ?").run(accountId, vaultId);
-    db.connection.prepare("DELETE FROM vault_keys WHERE account_id = ? AND vault_id = ?").run(accountId, vaultId);
+async function deleteVaultRows(db: RelayDb, accountId: string, vaultId: string): Promise<void> {
+  await db.tx(async (q) => {
+    await q.query("DELETE FROM vault_objects WHERE account_id = $1 AND vault_id = $2", [accountId, vaultId]);
+    await q.query("DELETE FROM vault_keys WHERE account_id = $1 AND vault_id = $2", [accountId, vaultId]);
   });
 }
 
@@ -299,36 +311,38 @@ function deleteVaultRows(db: RelayDb, accountId: string, vaultId: string): void 
  * is deleted, with a `vault.gc` audit row. This is how a half-finished rotation
  * stops costing quota forever.
  */
-export function sweepIsolatedVaults(services: RelayServices, now = services.now()): number {
-  const accounts = services.db.connection.prepare("SELECT id FROM accounts").all();
+export async function sweepIsolatedVaults(services: RelayServices, now = services.now()): Promise<number> {
+  const accounts = (await services.db.query("SELECT id FROM accounts")).rows;
   let removed = 0;
   for (const account of accounts) {
     const accountId = String(account.id);
     const keep = new Set<string>();
-    const rows = services.db.connection
-      .prepare(
-        "SELECT body_json FROM ledger_entries WHERE account_id = ? AND kind = 'vault.set' ORDER BY seq DESC LIMIT 2",
+    const rows = (
+      await services.db.query(
+        "SELECT body_json FROM ledger_entries WHERE account_id = $1 AND kind = 'vault.set' ORDER BY seq DESC LIMIT 2",
+        [accountId],
       )
-      .all(accountId);
+    ).rows;
     for (const row of rows) {
       const body = JSON.parse(String(row.body_json)).body;
       if (typeof body?.vaultId === "string") keep.add(body.vaultId);
     }
-    const candidates = services.db.connection
-      .prepare(
+    const candidates = (
+      await services.db.query(
         `SELECT vault_id, MAX(updated_at) AS last FROM (
-           SELECT vault_id, updated_at FROM vault_objects WHERE account_id = ?
+           SELECT vault_id, updated_at FROM vault_objects WHERE account_id = $1
            UNION ALL
-           SELECT vault_id, updated_at FROM vault_keys WHERE account_id = ?
-         ) GROUP BY vault_id`,
+           SELECT vault_id, updated_at FROM vault_keys WHERE account_id = $2
+         ) AS combined GROUP BY vault_id`,
+        [accountId, accountId],
       )
-      .all(accountId, accountId);
+    ).rows;
     for (const candidate of candidates) {
       const vaultId = String(candidate.vault_id);
       if (keep.has(vaultId)) continue;
       if (Number(candidate.last) > now - GC_IDLE_MS) continue;
-      deleteVaultRows(services.db, accountId, vaultId);
-      recordAudit(services.db.connection, now, { kind: "vault.gc", outcome: "ok", accountId, detail: "vault" });
+      await deleteVaultRows(services.db, accountId, vaultId);
+      await recordAudit(services.db, now, { kind: "vault.gc", outcome: "ok", accountId, detail: "vault" });
       removed += 1;
     }
   }

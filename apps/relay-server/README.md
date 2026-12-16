@@ -9,8 +9,8 @@ and [detailed design §2](../../docs/superpowers/specs/2026-12-01-account-relay-
 
 ## Status
 
-Implemented: configuration validation, the SQLite data layer and migrations, the
-HTTP API (`/v1/auth/*`, `/v1/devices`, `/v1/ledger`, `/v1/pairings`, `/v1/vaults`,
+Implemented: configuration validation, the PostgreSQL data layer and migrations,
+the HTTP API (`/v1/auth/*`, `/v1/devices`, `/v1/ledger`, `/v1/pairings`, `/v1/vaults`,
 `/v1/health`), the device long connection with presence and routes, the pairing
 mailbox, the vault object store with its quota checks and isolated-vault sweep,
 audit events with retention, structured logs, the admin socket and
@@ -25,10 +25,13 @@ workspace:
 
 ```sh
 docker build -f apps/relay-server/Dockerfile -t pi-relay:local .
-# A single container for a local check: RELAY_DEV=1 is what allows the listener
-# to leave the loopback address the image defaults to.
+# A single container for a local check: RELAY_DATABASE_URL points at the
+# PostgreSQL database the relay uses (it is not part of the image), and
+# RELAY_DEV=1 is what allows the listener to leave the loopback address the
+# image defaults to.
 docker run --rm -p 127.0.0.1:8787:8787 \
   -e RELAY_PUBLIC_URL=http://127.0.0.1:8787 \
+  -e RELAY_DATABASE_URL=postgres://relay:secret@host.docker.internal:5432/relay \
   -e RELAY_LISTEN=0.0.0.0:8787 \
   -e RELAY_DEV=1 \
   -v pi-relay-data:/data \
@@ -42,7 +45,7 @@ Behind Caddy, which terminates TLS and forwards the WebSocket upgrade:
 
 ```sh
 cd apps/relay-server/deploy
-cp relay.env.example relay.env   # set RELAY_PUBLIC_URL and RELAY_PUBLIC_HOST
+cp relay.env.example relay.env   # set RELAY_PUBLIC_URL, RELAY_PUBLIC_HOST and RELAY_DATABASE_URL
 docker compose up -d --build
 ```
 
@@ -55,11 +58,11 @@ On a private network (Tailscale, WireGuard) Caddy is optional: run the relay wit
 `RELAY_TRUST_PROXY=1` and a TLS-terminating proxy in front, or `RELAY_DEV=1` and
 plain HTTP inside the tunnel.
 
-The image runs as the `node` user, keeps the database on the `/data` volume, and
-carries a `HEALTHCHECK` that calls `/v1/health` with Node itself (the slim image
-has no curl). On `SIGTERM` the relay stops accepting connections, closes the
-device link, then closes the database.
-
+The image runs as the `node` user, keeps `$RELAY_DATA_DIR` (the admin socket) on
+the `/data` volume, and carries a `HEALTHCHECK` that calls `/v1/health` with Node
+itself (the slim image has no curl). On `SIGTERM` the relay stops accepting
+connections, closes the device link, then closes the database pool. The database
+itself lives in PostgreSQL, outside the image and the volume.
 
 ## Operator CLI
 
@@ -67,19 +70,19 @@ device link, then closes the database.
 command. With the relay running, the command goes over the owner-only Unix
 socket at `$RELAY_DATA_DIR/admin.sock`, so the running process updates its trust
 cache, long connections and routes in the same step. With no relay running, the
-CLI opens `$RELAY_DATA_DIR/relay.sqlite` itself inside `BEGIN EXCLUSIVE`, so it
-must run as the user that owns the data directory.
+CLI opens a connection to `RELAY_DATABASE_URL` itself; the database layer's
+advisory lock serialises that transaction against the relay's own writes.
 
 ```sh
-RELAY_DATA_DIR=/data node apps/relay-server/dist/bin/admin.js --help
+RELAY_DATA_DIR=/data RELAY_DATABASE_URL=postgres://relay:secret@db:5432/relay \
+  node apps/relay-server/dist/bin/admin.js --help
 ```
 
 Commands: `create-account <email>`, `issue-setup-code <email>`,
 `disable-account <email>`, `delete-account <email>`, `reset-trust <email>`,
-`block-device <deviceId>`, `backup`. A freshly issued code is printed to stdout
-exactly once; the database holds only its digest, so an operator must hand it to
-the user immediately. `backup` keeps the newest seven copies under
-`$RELAY_DATA_DIR/backups/`.
+`block-device <deviceId>`. A freshly issued code is printed to stdout exactly
+once; the database holds only its digest, so an operator must hand it to the
+user immediately.
 
 ## Admin pages
 
@@ -103,36 +106,44 @@ with the same user name and password.
 
 The pages cover what the CLI does — create an account and show its one-time
 activation code, manually issue an activation or reset code, disable or delete
-an account, reset the trust chain, block a device, and take an online backup —
-and they notify the running relay exactly as the socket does: the folded trust
-cache is dropped and live long connections close, so an operator action means
-the same thing whichever surface runs it. Every action writes its own
-`audit_events` row, and a code is shown once and never stored in plaintext. Its
-redirect carries only an opaque one-time handoff ID, not the code itself.
-Deleting an account asks the operator to type its address back first; a POST
-from another origin is refused, and repeated bad passwords are throttled by IP.
+an account, reset the trust chain, block a device — and they notify the running
+relay exactly as the socket does: the folded trust cache is dropped and live
+long connections close, so an operator action means the same thing whichever
+surface runs it. Every action writes its own `audit_events` row, and a code is
+shown once and never stored in plaintext. Its redirect carries only an opaque
+one-time handoff token, not the code itself. Deleting an account asks the
+operator to type its address back first; admin POSTs are not restricted by
+`Origin`/`Referer` (a reverse proxy or a mismatched `RELAY_PUBLIC_URL` cannot
+lock the operator out), and repeated bad passwords are throttled by IP.
 
 ## Configuration
 
 Environment variables are validated once at start (`src/config.ts`); the
-variables are listed in detailed design §2.2. `RELAY_PUBLIC_URL` is required.
+variables are listed in detailed design §2.2. `RELAY_PUBLIC_URL` and
+`RELAY_DATABASE_URL` are required.
 
 ## Storage
 
-The database is `$RELAY_DATA_DIR/relay.sqlite`, opened with Node's built-in
-`node:sqlite`. Only `src/db/` imports the driver. Pending migrations run in one
-transaction at start. Before migrating an existing database the relay writes a
-`VACUUM INTO` backup to `$RELAY_DATA_DIR/backups/`. A database written by a
-newer relay is refused.
-
-Node 22 prints an `ExperimentalWarning` for `node:sqlite` at start.
+The database is PostgreSQL (`postgres://` or `postgresql://` in
+`RELAY_DATABASE_URL`), accessed through `pg`. Only `src/db/` imports the driver.
+Pending migrations run in one transaction at start; a database written by a newer
+relay is refused untouched. The relay serialises its own write transactions with
+one PostgreSQL advisory lock, matching the single-writer model the repositories
+assume. Backups are the operator's (`pg_dump` / `pg_basebackup`); the relay no
+longer ships a SQLite backup command.
 
 ## Development
+
+Tests use a real PostgreSQL database. `RELAY_TEST_DATABASE_URL` selects it;
+without it the tests use `postgres://127.0.0.1:5432/relay_test` as the current
+operating-system user. Each test context creates and drops its own schema, so
+parallel test files do not share rows.
 
 ```sh
 pnpm --filter @pi-harbor/relay-server typecheck
 pnpm --filter @pi-harbor/relay-server test
 pnpm --filter @pi-harbor/relay-server build
 RELAY_PUBLIC_URL=https://relay.example.com RELAY_DEV=1 \
+  RELAY_DATABASE_URL=postgres://relay:secret@127.0.0.1:5432/relay \
   node apps/relay-server/dist/bin/serve.js
 ```

@@ -1,4 +1,5 @@
 import { LINK_ROUTE_CREDIT_BYTES, type LinkFrame } from "@pi-harbor/shared/relay";
+import { recordAudit } from "../audit/events.js";
 import { LIMITS } from "../config.js";
 import type { RelayDb } from "../db/relay-db.js";
 import {
@@ -40,7 +41,7 @@ export interface RouteSession {
 /** The rest of the relay the route table asks about: who is online and how the account reports itself. */
 export interface RouteDirectory {
   session(accountId: string, deviceId: string): RouteSession | null;
-  view(accountId: string, deviceId: string): { readonly online: boolean; readonly sharing: boolean };
+  view(accountId: string, deviceId: string): Promise<{ readonly online: boolean; readonly sharing: boolean }>;
 }
 
 /** What a route handler tells the connection that called it. */
@@ -66,17 +67,17 @@ export interface RouteStats {
 }
 
 export interface RouteTable {
-  readonly handleOpen: (session: RouteSession, frame: RouteOpenFrame) => RouteOutcome;
-  readonly handleAccept: (session: RouteSession, frame: RouteAcceptFrame) => RouteOutcome;
-  readonly handleReject: (session: RouteSession, frame: RouteRejectFrame) => RouteOutcome;
-  readonly handleCredit: (session: RouteSession, frame: RouteCreditFrame) => RouteOutcome;
-  readonly handleClose: (session: RouteSession, frame: RouteCloseFrame) => RouteOutcome;
+  readonly handleOpen: (session: RouteSession, frame: RouteOpenFrame) => Promise<RouteOutcome>;
+  readonly handleAccept: (session: RouteSession, frame: RouteAcceptFrame) => Promise<RouteOutcome>;
+  readonly handleReject: (session: RouteSession, frame: RouteRejectFrame) => Promise<RouteOutcome>;
+  readonly handleCredit: (session: RouteSession, frame: RouteCreditFrame) => Promise<RouteOutcome>;
+  readonly handleClose: (session: RouteSession, frame: RouteCloseFrame) => Promise<RouteOutcome>;
   /** One binary frame, already known to be legal in size and header shape. */
-  readonly forwardData: (session: RouteSession, routeId: string, frame: Buffer) => RouteOutcome;
+  readonly forwardData: (session: RouteSession, routeId: string, frame: Buffer) => Promise<RouteOutcome>;
   /** A connection ended: every route of it is closed towards its peer. */
-  readonly closeSession: (session: RouteSession, code: string) => void;
+  readonly closeSession: (session: RouteSession, code: string) => Promise<void>;
   /** Deadlines no incoming frame can trigger: the 15 s answer and the withdrawal idle cap. */
-  readonly sweep: (now: number) => void;
+  readonly sweep: (now: number) => Promise<void>;
   /** The two ends of an `open` or `direct` route, for the assisted-connection frames. */
   readonly ends: (routeId: string) => RouteEnds | null;
   readonly markDirect: (routeId: string, deviceId: string) => RouteOutcome;
@@ -139,21 +140,18 @@ export function createRouteTable(options: RouteTableOptions): RouteTable {
   /** Set by `shutdown()`: from then on a route close is not audited. */
   let shuttingDown = false;
 
-  const selectDevice = db.connection.prepare(
-    "SELECT relay_state, sharing FROM devices WHERE account_id = ? AND device_id = ?",
-  );
-  const insertAudit = db.connection.prepare(
-    `INSERT INTO audit_events (account_id, device_id, kind, peer_device_id, route_id, bytes_up, bytes_down, outcome, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  );
-
-  function factsOf(accountId: string, deviceId: string): DeviceFacts | null {
-    const row = selectDevice.get(accountId, deviceId);
+  async function factsOf(accountId: string, deviceId: string): Promise<DeviceFacts | null> {
+    const row = (
+      await db.query("SELECT relay_state, sharing FROM devices WHERE account_id = $1 AND device_id = $2", [
+        accountId,
+        deviceId,
+      ])
+    ).rows[0];
     if (row === undefined) return null;
     return { relayState: String(row.relay_state), sharing: Number(row.sharing) !== 0 };
   }
 
-  function audit(input: {
+  async function audit(input: {
     accountId: string;
     deviceId: string;
     peerDeviceId: string;
@@ -162,19 +160,18 @@ export function createRouteTable(options: RouteTableOptions): RouteTable {
     bytesDown: number;
     kind: string;
     outcome: string;
-  }): void {
+  }): Promise<void> {
     if (shuttingDown) return;
-    insertAudit.run(
-      input.accountId,
-      input.deviceId,
-      input.kind,
-      input.peerDeviceId,
-      input.routeId,
-      input.bytesUp,
-      input.bytesDown,
-      input.outcome,
-      options.now(),
-    );
+    await recordAudit(db, options.now(), {
+      kind: input.kind,
+      outcome: input.outcome as "ok" | "refused",
+      accountId: input.accountId,
+      deviceId: input.deviceId,
+      peerDeviceId: input.peerDeviceId,
+      routeId: input.routeId,
+      bytesUp: input.bytesUp,
+      bytesDown: input.bytesDown,
+    });
   }
 
   function index(route: RouteEntry): void {
@@ -191,7 +188,7 @@ export function createRouteTable(options: RouteTableOptions): RouteTable {
   }
 
   /** Forget a route and write its one audit row. */
-  function settle(route: RouteEntry, kind: string, outcome: string): void {
+  async function settle(route: RouteEntry, kind: string, outcome: string): Promise<void> {
     routes.delete(route.routeId);
     for (const end of [route.opener, route.target]) {
       const key = deviceKey(route.accountId, end.deviceId);
@@ -199,7 +196,7 @@ export function createRouteTable(options: RouteTableOptions): RouteTable {
       held?.delete(route.routeId);
       if (held !== undefined && held.size === 0) byDevice.delete(key);
     }
-    audit({
+    await audit({
       accountId: route.accountId,
       deviceId: route.opener.deviceId,
       peerDeviceId: route.target.deviceId,
@@ -258,15 +255,15 @@ export function createRouteTable(options: RouteTableOptions): RouteTable {
   }
 
   /** Drain both directions with one code, then forget the route. */
-  function closeBoth(route: RouteEntry, code: string): void {
+  async function closeBoth(route: RouteEntry, code: string): Promise<void> {
     route.opener.send({ type: "route.close", routeId: route.routeId, code });
     route.target.send({ type: "route.close", routeId: route.routeId, code });
-    settle(route, "route.close", code);
+    await settle(route, "route.close", code);
   }
 
-  function rejectOpen(session: RouteSession, routeId: string, to: string, code: string): RouteOutcome {
+  async function rejectOpen(session: RouteSession, routeId: string, to: string, code: string): Promise<RouteOutcome> {
     session.send({ type: "route.reject", routeId, code });
-    audit({
+    await audit({
       accountId: session.accountId,
       deviceId: session.deviceId,
       peerDeviceId: to,
@@ -279,7 +276,7 @@ export function createRouteTable(options: RouteTableOptions): RouteTable {
     return { kind: "ok" };
   }
 
-  function handleOpen(session: RouteSession, frame: RouteOpenFrame): RouteOutcome {
+  async function handleOpen(session: RouteSession, frame: RouteOpenFrame): Promise<RouteOutcome> {
     // 1. The frame must be usable before any rule looks at the account.
     if (!isRouteId(frame.routeId)) return { kind: "fatal", message: "route.open routeId is not 16 bytes" };
     const hs1 = handshakePayload(frame.hs1);
@@ -289,8 +286,8 @@ export function createRouteTable(options: RouteTableOptions): RouteTable {
     }
     const purpose: RoutePurpose = frame.purpose ?? "racp";
     const at = options.now();
-    const opener = factsOf(session.accountId, session.deviceId);
-    const target = factsOf(session.accountId, frame.to);
+    const opener = await factsOf(session.accountId, session.deviceId);
+    const target = await factsOf(session.accountId, frame.to);
     // 2. Both ends trust the account, and the relay has admitted both devices.
     if (opener === null || opener.relayState !== "active" || target === null || target.relayState !== "active") {
       return rejectOpen(session, frame.routeId, frame.to, "PEER_UNTRUSTED");
@@ -300,10 +297,10 @@ export function createRouteTable(options: RouteTableOptions): RouteTable {
     if (targetSession === null) return rejectOpen(session, frame.routeId, frame.to, "PEER_OFFLINE");
     // 4. Both ends report sharing; a withdrawal skips only the opener, which is
     // taking its own consent back (detailed design §2.8).
-    if (purpose !== "withdrawal" && !directory.view(session.accountId, session.deviceId).sharing) {
+    if (purpose !== "withdrawal" && !(await directory.view(session.accountId, session.deviceId)).sharing) {
       return rejectOpen(session, frame.routeId, frame.to, "PEER_NOT_SHARING");
     }
-    if (!directory.view(session.accountId, frame.to).sharing) {
+    if (!(await directory.view(session.accountId, frame.to)).sharing) {
       return rejectOpen(session, frame.routeId, frame.to, "PEER_NOT_SHARING");
     }
     // 5. Both ends under the concurrency cap, the opener under the open rate,
@@ -344,7 +341,7 @@ export function createRouteTable(options: RouteTableOptions): RouteTable {
     return { kind: "ok" };
   }
 
-  function handleAccept(session: RouteSession, frame: RouteAcceptFrame): RouteOutcome {
+  async function handleAccept(session: RouteSession, frame: RouteAcceptFrame): Promise<RouteOutcome> {
     const route = routes.get(frame.routeId);
     if (route === undefined) {
       counters.unknownRoutes += 1;
@@ -361,7 +358,7 @@ export function createRouteTable(options: RouteTableOptions): RouteTable {
     return { kind: "ok" };
   }
 
-  function handleReject(session: RouteSession, frame: RouteRejectFrame): RouteOutcome {
+  async function handleReject(session: RouteSession, frame: RouteRejectFrame): Promise<RouteOutcome> {
     const route = routes.get(frame.routeId);
     if (route === undefined) {
       counters.unknownRoutes += 1;
@@ -372,11 +369,11 @@ export function createRouteTable(options: RouteTableOptions): RouteTable {
     if (role !== "target") return dropFrame();
     if (route.state !== "opening") return dropFrame();
     route.opener.send({ type: "route.reject", routeId: frame.routeId, code: frame.code });
-    settle(route, "route.reject", frame.code);
+    await settle(route, "route.reject", frame.code);
     return { kind: "ok" };
   }
 
-  function handleCredit(session: RouteSession, frame: RouteCreditFrame): RouteOutcome {
+  async function handleCredit(session: RouteSession, frame: RouteCreditFrame): Promise<RouteOutcome> {
     const route = routes.get(frame.routeId);
     if (route === undefined) {
       counters.unknownRoutes += 1;
@@ -388,7 +385,7 @@ export function createRouteTable(options: RouteTableOptions): RouteTable {
     // The end that receives data grants room for the direction towards itself.
     const granted = role === "target" ? route.creditToTarget + frame.bytes : route.creditToOpener + frame.bytes;
     if (granted > LINK_ROUTE_CREDIT_BYTES) {
-      closeBoth(route, "ROUTE_CREDIT_EXCEEDED");
+      await closeBoth(route, "ROUTE_CREDIT_EXCEEDED");
       return { kind: "ok" };
     }
     if (role === "target") route.creditToTarget = granted;
@@ -400,7 +397,7 @@ export function createRouteTable(options: RouteTableOptions): RouteTable {
     return { kind: "ok" };
   }
 
-  function handleClose(session: RouteSession, frame: RouteCloseFrame): RouteOutcome {
+  async function handleClose(session: RouteSession, frame: RouteCloseFrame): Promise<RouteOutcome> {
     const route = routes.get(frame.routeId);
     if (route === undefined) {
       counters.unknownRoutes += 1;
@@ -410,11 +407,11 @@ export function createRouteTable(options: RouteTableOptions): RouteTable {
     if (role === "none") return evict(session);
     const peer = role === "opener" ? route.target : route.opener;
     peer.send({ type: "route.close", routeId: frame.routeId, code: frame.code });
-    settle(route, "route.close", frame.code);
+    await settle(route, "route.close", frame.code);
     return { kind: "ok" };
   }
 
-  function forwardData(session: RouteSession, routeId: string, frame: Buffer): RouteOutcome {
+  async function forwardData(session: RouteSession, routeId: string, frame: Buffer): Promise<RouteOutcome> {
     const route = routes.get(routeId);
     if (route === undefined) {
       counters.unknownRoutes += 1;
@@ -427,7 +424,7 @@ export function createRouteTable(options: RouteTableOptions): RouteTable {
     const bytes = frame.byteLength;
     const budget = role === "opener" ? route.creditToTarget : route.creditToOpener;
     if (bytes > budget) {
-      closeBoth(route, "ROUTE_CREDIT_EXCEEDED");
+      await closeBoth(route, "ROUTE_CREDIT_EXCEEDED");
       return { kind: "ok" };
     }
     if (role === "opener") {
@@ -440,7 +437,7 @@ export function createRouteTable(options: RouteTableOptions): RouteTable {
     if (route.purpose === "withdrawal") {
       route.withdrawalBytes += bytes;
       if (route.withdrawalBytes > LINK_WITHDRAWAL_LIMIT) {
-        closeBoth(route, "ROUTE_CREDIT_EXCEEDED");
+        await closeBoth(route, "ROUTE_CREDIT_EXCEEDED");
         return { kind: "ok" };
       }
     }
@@ -451,25 +448,25 @@ export function createRouteTable(options: RouteTableOptions): RouteTable {
     return { kind: "ok" };
   }
 
-  function closeSession(session: RouteSession, code: string): void {
+  async function closeSession(session: RouteSession, code: string): Promise<void> {
     for (const route of [...routes.values()]) {
       const role = senderRole(route, session);
       if (role === "none") continue;
       const peer = role === "opener" ? route.target : route.opener;
       peer.send({ type: "route.close", routeId: route.routeId, code });
-      settle(route, "route.close", code);
+      await settle(route, "route.close", code);
     }
   }
 
-  function sweep(now: number): void {
+  async function sweep(now: number): Promise<void> {
     for (const route of [...routes.values()]) {
       if (route.state === "opening" && now >= route.answerDeadline) {
         route.opener.send({ type: "route.reject", routeId: route.routeId, code: "PEER_OFFLINE" });
-        settle(route, "route.reject", "PEER_OFFLINE");
+        await settle(route, "route.reject", "PEER_OFFLINE");
         continue;
       }
       if (route.purpose === "withdrawal" && route.state === "open" && now - route.lastDataAt >= LINK_WITHDRAWAL_IDLE_MS) {
-        closeBoth(route, "ROUTE_LIMIT");
+        await closeBoth(route, "ROUTE_LIMIT");
       }
     }
   }

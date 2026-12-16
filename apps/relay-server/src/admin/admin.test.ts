@@ -1,6 +1,4 @@
 import { randomBytes } from "node:crypto";
-import { readdirSync, statSync } from "node:fs";
-import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   createTestDevice,
@@ -18,8 +16,9 @@ import { connect } from "../link/test-link.js";
 /*
  * The self-hosted admin interface. It is the one surface that can disable an
  * account, so the tests care as much about who is refused as about what the
- * pages show: no secret means no surface at all, and a POST from another origin
- * must not act.
+ * pages show: no secret means no surface at all; admin POSTs are not restricted
+ * by Origin/Referer, so a reverse proxy or mismatched public URL cannot lock the
+ * operator out.
  */
 
 const SECRET = "admin-secret-value-1234";
@@ -94,8 +93,8 @@ async function codeOf(
 }
 
 /** One column of one row, so an assertion names the column it reads. */
-function scalar(relay: TestRelay, sql: string, ...args: (string | number)[]): unknown {
-  return relay.db.connection.prepare(sql).get(...args)?.value;
+async function scalar(relay: TestRelay, sql: string, params: readonly unknown[] = []): Promise<unknown> {
+  return (await relay.db.query(sql, params)).rows[0]?.value;
 }
 
 describe("the admin interface", () => {
@@ -111,7 +110,7 @@ describe("the admin interface", () => {
   });
 
   it("shows the login form and refuses the wrong credentials", async () => {
-    const relay = await startTestRelay({ adminSecret: SECRET, withDbPath: true, openSignup: true });
+    const relay = await startTestRelay({ adminSecret: SECRET, openSignup: true });
     try {
       const anonymous = await adminGet(relay, "/admin", {});
       expect(anonymous.status).toBe(401);
@@ -165,47 +164,24 @@ describe("the admin interface", () => {
     }
   });
 
-  it("accepts loopback origin aliases only in development", async () => {
-    const development = await startTestRelay({ adminSecret: SECRET });
+  it("does not restrict admin login by Origin or Referer", async () => {
+    const relay = await startTestRelay({ adminSecret: SECRET, env: { RELAY_DEV: "0" } });
     try {
-      const alias = await development.request(
-        "/admin/login",
-        formWithHeaders({ username: "admin", password: SECRET }, { origin: "http://localhost:8787" }),
-      );
-      expect(alias.status).toBe(303);
-      const wrongPort = await development.request(
-        "/admin/login",
-        formWithHeaders({ username: "admin", password: SECRET }, { origin: "http://localhost:9999" }),
-      );
-      expect(wrongPort.status).toBe(403);
-      const nullOrigin = await development.request(
-        "/admin/login",
-        formWithHeaders({ username: "admin", password: SECRET }, { origin: "null", host: "localhost:8787" }),
-      );
-      expect(nullOrigin.status).toBe(303);
+      for (const headers of [
+        { origin: "https://pi-harbor.jjkets.top" },
+        { origin: "http://localhost:9999" },
+        { origin: "null", host: "localhost:8787" },
+        { referer: "https://another.example/admin/login" },
+        {},
+      ]) {
+        const response = await relay.request(
+          "/admin/login",
+          formWithHeaders({ username: "admin", password: SECRET }, headers),
+        );
+        expect(response.status, JSON.stringify(headers)).toBe(303);
+      }
     } finally {
-      await development.close();
-    }
-
-    const production = await startTestRelay({ adminSecret: SECRET, env: { RELAY_DEV: "0" } });
-    try {
-      const alias = await production.request(
-        "/admin/login",
-        formWithHeaders({ username: "admin", password: SECRET }, { origin: "http://localhost:8787" }),
-      );
-      expect(alias.status).toBe(403);
-      const nullOrigin = await production.request(
-        "/admin/login",
-        formWithHeaders({ username: "admin", password: SECRET }, { origin: "null", host: "localhost:8787" }),
-      );
-      expect(nullOrigin.status).toBe(403);
-      const configured = await production.request(
-        "/admin/login",
-        formWithHeaders({ username: "admin", password: SECRET }, { origin: "http://127.0.0.1:8787" }),
-      );
-      expect(configured.status).toBe(303);
-    } finally {
-      await production.close();
+      await relay.close();
     }
   });
 
@@ -232,7 +208,7 @@ describe("the admin interface", () => {
         "/ops/login",
         formWithHeaders({ username: "operator", password: SECRET }, { origin: "https://evil.example" }),
       );
-      expect(crossSite.status).toBe(403);
+      expect(crossSite.status).toBe(303);
 
       const connected = await relay.request(
         "/ops/login",
@@ -340,9 +316,7 @@ describe("the admin interface", () => {
       const accountId = tokens.account.accountId;
 
       // A fresh account with no password yet, then a code issued by the admin.
-      relay.db.connection
-        .prepare("UPDATE accounts SET password_hash = NULL WHERE id = ?")
-        .run(accountId);
+      await relay.db.query("UPDATE accounts SET password_hash = NULL WHERE id = $1", [accountId]);
       const cookie = await signIn(relay);
       const issued = await relay.request(
         `/admin/accounts/${accountId}/issue-code`,
@@ -375,9 +349,11 @@ describe("the admin interface", () => {
         email: `evil-${randomBytes(4).toString("hex")}@example.com`,
       });
       // The label is free text and reaches the page, so it carries the payload.
-      relay.db.connection
-        .prepare("UPDATE devices SET label = ? WHERE account_id = ? AND device_id = ?")
-        .run(`<script>alert(1)</script>`, tokens.account.accountId, device.deviceId);
+      await relay.db.query("UPDATE devices SET label = $1 WHERE account_id = $2 AND device_id = $3", [
+        `<script>alert(1)</script>`,
+        tokens.account.accountId,
+        device.deviceId,
+      ]);
       const page = await adminGet(relay, `/admin/accounts/${tokens.account.accountId}`);
       expect(page.status).toBe(200);
       expect(page.text).not.toContain("<script>");
@@ -387,7 +363,7 @@ describe("the admin interface", () => {
     }
   });
 
-  it("refuses a state change asked for by another origin", async () => {
+  it("accepts a state change asked for from another origin", async () => {
     const relay = await startTestRelay({ adminSecret: SECRET, openSignup: true });
     try {
       const device = createTestDevice();
@@ -398,12 +374,10 @@ describe("the admin interface", () => {
         `/admin/accounts/${accountId}/disable`,
         form({}, { origin: "https://evil.example" }),
       );
-      expect(crossSite.status).toBe(403);
+      expect(crossSite.status).toBe(303);
 
-      const status = relay.db.connection
-        .prepare("SELECT status FROM accounts WHERE id = ?")
-        .get(accountId);
-      expect(String(status?.status)).toBe("active");
+      const status = (await relay.db.query("SELECT status FROM accounts WHERE id = $1", [accountId])).rows[0];
+      expect(String(status?.status)).toBe("disabled");
     } finally {
       await relay.close();
     }
@@ -426,25 +400,32 @@ describe("the admin interface", () => {
         form({}),
       );
       expect(cleared.status).toBe(303);
-      const remaining = relay.db.connection
-        .prepare("SELECT COUNT(*) AS n FROM devices WHERE account_id = ? AND device_id = ?")
-        .get(accountId, pending.deviceId);
+      const remaining = (
+        await relay.db.query("SELECT COUNT(*) AS n FROM devices WHERE account_id = $1 AND device_id = $2", [
+          accountId,
+          pending.deviceId,
+        ])
+      ).rows[0];
       expect(Number(remaining?.n)).toBe(0);
 
       // The relay turns a device `active` once the chain has its genesis entry;
       // that flow belongs to the ledger tests, so the state is set here.
-      relay.db.connection
-        .prepare("UPDATE devices SET relay_state = 'active' WHERE account_id = ? AND device_id = ?")
-        .run(accountId, ownerDevice.deviceId);
+      await relay.db.query("UPDATE devices SET relay_state = 'active' WHERE account_id = $1 AND device_id = $2", [
+        accountId,
+        ownerDevice.deviceId,
+      ]);
       const ownerDeviceId = ownerDevice.deviceId;
       const refused = await relay.request(
         `/admin/accounts/${accountId}/devices/${ownerDeviceId}/clear`,
         form({}),
       );
       expect(refused.status).toBe(303);
-      const stillThere = relay.db.connection
-        .prepare("SELECT relay_state FROM devices WHERE account_id = ? AND device_id = ?")
-        .get(accountId, ownerDeviceId);
+      const stillThere = (
+        await relay.db.query("SELECT relay_state FROM devices WHERE account_id = $1 AND device_id = $2", [
+          accountId,
+          ownerDeviceId,
+        ])
+      ).rows[0];
       expect(String(stillThere?.relay_state)).toBe("active");
     } finally {
       await relay.close();
@@ -470,13 +451,11 @@ describe("the admin interface", () => {
       expect(forged.text).not.toContain(code);
 
       // A console-made account has no password, and the code is stored hashed.
-      const account = relay.db.connection
-        .prepare("SELECT id, password_hash FROM accounts WHERE email = ?")
-        .get(email);
+      const account = (await relay.db.query("SELECT id, password_hash FROM accounts WHERE email = $1", [email])).rows[0];
       expect(account?.password_hash).toBeNull();
-      const stored = relay.db.connection
-        .prepare("SELECT code_hash FROM setup_codes WHERE account_id = ?")
-        .get(String(account?.id));
+      const stored = (
+        await relay.db.query("SELECT code_hash FROM setup_codes WHERE account_id = $1", [String(account?.id)])
+      ).rows[0];
       expect(String(stored?.code_hash)).not.toContain(code ?? "unreachable");
 
       // Exactly what the operator hands over: the first login with it sets the password.
@@ -498,7 +477,7 @@ describe("the admin interface", () => {
       await openChain(relay, device, tokens);
       const accountId = tokens.account.accountId;
       // Fold the chain once, so the cache holds something the action must drop.
-      expect(relay.trust.state(accountId)).not.toBeNull();
+      expect(await relay.trust.state(accountId)).not.toBeNull();
       const link = await connect(relay, device, tokens);
 
       const reset = await relay.request(`/admin/accounts/${accountId}/reset-trust`, form({}));
@@ -509,11 +488,13 @@ describe("the admin interface", () => {
       // The link ends the way `reset-trust` always ends it, not like a shutdown.
       const closed = await link.waitClosed();
       expect(closed.code).toBe(1001);
-      expect(relay.trust.state(accountId)).toBeNull();
+      expect(await relay.trust.state(accountId)).toBeNull();
       expect(
-        scalar(relay, "SELECT relay_state AS value FROM devices WHERE device_id = ?", device.deviceId),
+        await scalar(relay, "SELECT relay_state AS value FROM devices WHERE device_id = $1", [device.deviceId]),
       ).toBe("pending");
-      expect(scalar(relay, "SELECT COUNT(*) AS value FROM ledger_entries WHERE account_id = ?", accountId)).toBe(0);
+      expect(
+        await scalar(relay, "SELECT COUNT(*) AS value FROM ledger_entries WHERE account_id = $1", [accountId]),
+      ).toBe("0");
     } finally {
       await relay.close();
     }
@@ -538,7 +519,7 @@ describe("the admin interface", () => {
       expect(closed.code).toBe(1008);
       expect(closed.reason).toBe("DEVICE_BLOCKED");
       expect(
-        scalar(relay, "SELECT relay_state AS value FROM devices WHERE device_id = ?", device.deviceId),
+        await scalar(relay, "SELECT relay_state AS value FROM devices WHERE device_id = $1", [device.deviceId]),
       ).toBe("blocked");
       // Blocking revokes the device's sessions, so its access token is dead too.
       const after = await relay.request("/v1/devices", { token: tokens.accessToken });
@@ -555,18 +536,17 @@ describe("the admin interface", () => {
       const { tokens, credentials } = await registerAccount(relay, device);
       await openChain(relay, device, tokens);
       const accountId = tokens.account.accountId;
-      relay.db.connection
-        .prepare(
-          `INSERT INTO vault_objects (account_id, vault_id, path, etag, size, body, updated_at)
-           VALUES (?, 'vault-1', 'a.txt', 'e', 1, x'00', ?)`,
-        )
-        .run(accountId, Date.parse("2026-01-01T00:00:00.000Z"));
+      await relay.db.query(
+        `INSERT INTO vault_objects (account_id, vault_id, path, etag, size, body, updated_at)
+         VALUES ($1, 'vault-1', 'a.txt', 'e', 1, $2, $3)`,
+        [accountId, Buffer.from([0]), Date.parse("2026-01-01T00:00:00.000Z")],
+      );
 
       // The first POST only asks: the address has to be typed back.
       const asked = await relay.request(`/admin/accounts/${accountId}/delete`, form({}));
       expect(asked.status).toBe(200);
       expect(asked.text).toContain(credentials.email);
-      expect(scalar(relay, "SELECT COUNT(*) AS value FROM accounts WHERE id = ?", accountId)).toBe(1);
+      expect(await scalar(relay, "SELECT COUNT(*) AS value FROM accounts WHERE id = $1", [accountId])).toBe("1");
 
       const wrong = await relay.request(
         `/admin/accounts/${accountId}/delete`,
@@ -574,7 +554,7 @@ describe("the admin interface", () => {
       );
       expect(wrong.status).toBe(200);
       expect(wrong.text).toContain("不一致");
-      expect(scalar(relay, "SELECT COUNT(*) AS value FROM accounts WHERE id = ?", accountId)).toBe(1);
+      expect(await scalar(relay, "SELECT COUNT(*) AS value FROM accounts WHERE id = $1", [accountId])).toBe("1");
 
       const deleted = await relay.request(
         `/admin/accounts/${accountId}/delete`,
@@ -582,26 +562,24 @@ describe("the admin interface", () => {
       );
       expect(deleted.status).toBe(303);
       expect(deleted.headers.get("location")).toContain("/admin/accounts?");
-      expect(scalar(relay, "SELECT COUNT(*) AS value FROM accounts WHERE id = ?", accountId)).toBe(0);
-      expect(scalar(relay, "SELECT COUNT(*) AS value FROM devices WHERE account_id = ?", accountId)).toBe(0);
-      expect(scalar(relay, "SELECT COUNT(*) AS value FROM vault_objects WHERE account_id = ?", accountId)).toBe(0);
+      expect(await scalar(relay, "SELECT COUNT(*) AS value FROM accounts WHERE id = $1", [accountId])).toBe("0");
+      expect(await scalar(relay, "SELECT COUNT(*) AS value FROM devices WHERE account_id = $1", [accountId])).toBe("0");
+      expect(await scalar(relay, "SELECT COUNT(*) AS value FROM vault_objects WHERE account_id = $1", [accountId])).toBe(
+        "0",
+      );
       // The deletion is still on the record after the account is gone.
-      expect(scalar(relay, "SELECT COUNT(*) AS value FROM audit_events WHERE kind = 'admin.delete'")).toBe(1);
+      expect(await scalar(relay, "SELECT COUNT(*) AS value FROM audit_events WHERE kind = 'admin.delete'")).toBe("1");
     } finally {
       await relay.close();
     }
   });
 
-  it("writes an online backup where the CLI would", async () => {
+  it("has no SQLite backup action: PostgreSQL backups belong to the operator", async () => {
     const relay = await startTestRelay({ adminSecret: SECRET, openSignup: true });
     try {
       await registerAccount(relay, createTestDevice());
       const backup = await relay.request("/admin/backup", form({}));
-      expect(backup.status).toBe(303);
-      expect(decodeURIComponent(backup.headers.get("location") ?? "")).toContain("已备份到");
-      const copies = readdirSync(join(relay.dataDir, "backups")).filter((name) => name.endsWith(".sqlite"));
-      expect(copies).toHaveLength(1);
-      expect(statSync(join(relay.dataDir, "backups", copies[0] as string)).size).toBeGreaterThan(0);
+      expect(backup.status).toBe(404);
     } finally {
       await relay.close();
     }
@@ -616,7 +594,8 @@ describe("the admin interface", () => {
       const accountId = tokens.account.accountId;
 
       const overview = await adminGet(relay, "/admin");
-      expect(overview.text).toContain('action="/admin/backup"');
+      expect(overview.text).toContain("PostgreSQL");
+      expect(overview.text).not.toContain('action="/admin/backup"');
 
       // The list page carries the form that makes an account; `create-account` has
       // no other way in without a shell on the host.

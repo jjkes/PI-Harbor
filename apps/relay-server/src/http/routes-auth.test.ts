@@ -198,13 +198,14 @@ describe("account endpoints", () => {
     const device = createTestDevice();
     const accountId = encodeBase64Url(randomBytes(16));
     const now = Date.parse("2026-01-01T00:00:00.000Z");
-    const connection = relay.db.connection;
-    connection
-      .prepare("INSERT INTO accounts (id, email, password_hash, status, genesis_device_id, created_at) VALUES (?, ?, NULL, 'active', NULL, ?)")
-      .run(accountId, "inactive@example.com", now);
-    connection
-      .prepare("INSERT INTO setup_codes (code_hash, account_id, purpose, expires_at, used_at) VALUES (?, ?, 'activate', ?, NULL)")
-      .run(hashSetupCode("ACTIVATE-1234"), accountId, now + 86_400_000);
+    await relay.db.query(
+      "INSERT INTO accounts (id, email, password_hash, status, genesis_device_id, created_at) VALUES ($1, $2, NULL, 'active', NULL, $3)",
+      [accountId, "inactive@example.com", now],
+    );
+    await relay.db.query(
+      "INSERT INTO setup_codes (code_hash, account_id, purpose, expires_at, used_at) VALUES ($1, $2, 'activate', $3, NULL)",
+      [hashSetupCode("ACTIVATE-1234"), accountId, now + 86_400_000],
+    );
     const credentials = { email: "inactive@example.com", password: TEST_PASSWORD };
 
     const withoutCode = await login(relay, credentials, device);
@@ -226,7 +227,7 @@ describe("account endpoints", () => {
     const relay = await start();
     const first = createTestDevice();
     const { credentials, tokens } = await registerAccount(relay, first);
-    relay.db.connection.prepare("UPDATE devices SET relay_state = 'active'").run();
+    await relay.db.query("UPDATE devices SET relay_state = 'active'");
     const second = createTestDevice();
     const secondTokens = parse<{ accessToken: string }>(await login(relay, credentials, second));
 

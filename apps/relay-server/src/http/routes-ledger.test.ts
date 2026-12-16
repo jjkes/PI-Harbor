@@ -267,20 +267,29 @@ describe("ledger capacity", () => {
     const { tokens } = await registerAccount(relay, device);
     const opened = await openChain(relay, device, tokens);
     const accountId = tokens.account.accountId;
-    const connection = relay.db.connection;
     // Fill the chain to the cap with rows the fold accepts: each one is a real
     // `device.update` signed by its own device, because the relay now folds what
     // it stores (§2.6 step 6) and a fabricated row would not fold.
-    const insert = connection.prepare(
-      "INSERT INTO ledger_entries (account_id, seq, entry_hash, kind, signer, body_json, relay_appended_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-    );
+    const insert = (values: readonly unknown[]) =>
+      relay.db.query(
+        "INSERT INTO ledger_entries (account_id, seq, entry_hash, kind, signer, body_json, relay_appended_at) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        values,
+      );
     let head = opened.entryHash;
     for (let seq = 1; seq <= 999; seq += 1) {
       const entry = signEntry(device, updateEntry(device, accountId, seq, head, `fill-${seq}`));
       const hash = entryHashOf(entry);
       // Older than an hour, so the append rate (step 5) is not what answers; the
       // capacity rule (step 4) is.
-      insert.run(accountId, seq, hash, entry.kind, entry.signer, JSON.stringify(entry), Date.parse(AT) - 2 * 60 * 60 * 1000);
+      await insert([
+        accountId,
+        seq,
+        hash,
+        entry.kind,
+        entry.signer,
+        JSON.stringify(entry),
+        Date.parse(AT) - 2 * 60 * 60 * 1000,
+      ]);
       head = hash;
     }
     // The rows went in behind the server's back, so its cache still believes the

@@ -7,19 +7,19 @@ export const CONTROL_CODE_ROUTES: readonly RouteDefinition<RelayHandler>[] = [
   {
     method: "POST",
     path: "/v1/control-codes",
-    value(request, services) {
-      const auth = requireDevice(services, request);
+    async value(request, services) {
+      const auth = await requireDevice(services, request);
       const body = validate(ControlCodeCreateRequestSchema, request.body, "the control code request");
-      return { status: 201, body: services.controlCodes.create(auth, body) };
+      return { status: 201, body: await services.controlCodes.create(auth, body) };
     },
   },
   {
     method: "POST",
     path: "/v1/control-codes/redeem",
-    value(request, services) {
-      const auth = requireDevice(services, request, "active");
+    async value(request, services) {
+      const auth = await requireDevice(services, request, "active");
       const body = validate(ControlCodeRedeemRequestSchema, request.body, "the control code redemption");
-      return { status: 200, body: services.controlCodes.redeem(auth, body.code) };
+      return { status: 200, body: await services.controlCodes.redeem(auth, body.code) };
     },
   },
 ];

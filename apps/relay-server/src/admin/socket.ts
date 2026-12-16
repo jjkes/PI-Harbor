@@ -60,7 +60,7 @@ export function createAdminSocket(options: AdminSocketOptions): AdminSocket {
   let server: Server | null = null;
   let closing: Promise<void> | null = null;
 
-  function execute(line: string): AdminReply {
+  async function execute(line: string): Promise<AdminReply> {
     let request: AdminRequest;
     try {
       request = parseRequest(line);
@@ -68,7 +68,7 @@ export function createAdminSocket(options: AdminSocketOptions): AdminSocket {
       return { ok: false, lines: [`无法解析的命令：${messageOf(error)}`] };
     }
     try {
-      return runAdminCommand(options.context, request.command, request.args);
+      return await runAdminCommand(options.context, request.command, request.args);
     } catch (error) {
       // A failed command is reported, never echoed with the values it carried.
       return { ok: false, lines: [`命令执行失败：${messageOf(error)}`] };
@@ -95,7 +95,13 @@ export function createAdminSocket(options: AdminSocketOptions): AdminSocket {
       }
       const end = buffered.indexOf("\n");
       if (end < 0) return;
-      answer(execute(buffered.slice(0, end)));
+      // One command per connection: claim the answer slot before awaiting so a
+      // second line can never run a second command.
+      answered = true;
+      const line = buffered.slice(0, end);
+      void execute(line).then((reply) => {
+        if (!socket.destroyed) socket.end(`${JSON.stringify(reply)}\n`);
+      });
     });
     socket.on("close", () => open.delete(socket));
     socket.on("error", () => socket.destroy());

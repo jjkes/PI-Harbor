@@ -1,27 +1,11 @@
 import { type MigrationResult, migrate } from "./migrations.js";
-import { openConnection, runInTransaction, type SqliteConnection, type TransactionMode } from "./sqlite.js";
+import { createPostgresDb, type RelayDb } from "./postgres.js";
 
-/**
- * The relay's database (detailed design §2.3). The services that own each
- * table add their repository here; like `tx`, a repository exposes
- * synchronous methods over domain types and never the driver.
- */
-export interface RelayDb {
-  tx<T>(mode: TransactionMode, fn: () => T): T;
-  /**
-   * The driver connection, for the modules that own their SQL directly
-   * (detailed design §2.3). A repository narrows this behind synchronous
-   * methods over domain types; outside `db/` only the account and ledger
-   * services use it, together with `tx` for their transaction boundaries.
-   */
-  readonly connection: SqliteConnection;
-  /** Idempotent. */
-  close(): void;
-}
+export type { RelayDb, Queryable, QueryResult } from "./postgres.js";
 
 export interface OpenRelayDbOptions {
-  readonly path: string;
-  readonly backupDir: string;
+  /** `RELAY_DATABASE_URL`: the PostgreSQL database connection. */
+  readonly databaseUrl: string;
 }
 
 export interface OpenedRelayDb {
@@ -29,25 +13,15 @@ export interface OpenedRelayDb {
   readonly migration: MigrationResult;
 }
 
-/** Open the database and apply pending migrations; the connection is closed again when that fails. */
-export function openRelayDb(options: OpenRelayDbOptions): OpenedRelayDb {
-  const conn = openConnection(options.path);
+/** Open the database and apply pending migrations; the pool is closed again when that fails. */
+export async function openRelayDb(options: OpenRelayDbOptions): Promise<OpenedRelayDb> {
+  const db = createPostgresDb({ connectionString: options.databaseUrl });
   let migration: MigrationResult;
   try {
-    migration = migrate(conn, { backupDir: options.backupDir });
+    migration = await migrate(db);
   } catch (error) {
-    conn.close();
+    await db.close().catch(() => undefined);
     throw error;
   }
-  let open = true;
-  const db: RelayDb = {
-    connection: conn,
-    tx: (mode, fn) => runInTransaction(conn, mode, fn),
-    close: () => {
-      if (!open) return;
-      open = false;
-      conn.close();
-    },
-  };
   return { db, migration };
 }

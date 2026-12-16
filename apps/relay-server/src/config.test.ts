@@ -2,11 +2,13 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { loadRelayConfig, RelayConfigError } from "./config.js";
 
-const BASE = { RELAY_PUBLIC_URL: "https://relay.example.com" };
+const DATABASE_URL = "postgres://relay:secret@db.internal:5432/relay";
+const BASE = { RELAY_PUBLIC_URL: "https://relay.example.com", RELAY_DATABASE_URL: DATABASE_URL };
 
+/** Every issue check runs with a valid database URL unless the test overrides it. */
 function issuesOf(env: NodeJS.ProcessEnv): readonly string[] {
   try {
-    loadRelayConfig(env);
+    loadRelayConfig({ RELAY_DATABASE_URL: DATABASE_URL, ...env });
   } catch (error) {
     if (error instanceof RelayConfigError) return error.issues;
     throw error;
@@ -19,6 +21,7 @@ describe("loadRelayConfig", () => {
     expect(loadRelayConfig(BASE)).toEqual({
       publicOrigin: "https://relay.example.com",
       dataDir: resolve("/data"),
+      databaseUrl: DATABASE_URL,
       listen: { host: "127.0.0.1", port: 8787 },
       trustProxy: false,
       openSignup: false,
@@ -66,20 +69,20 @@ describe("loadRelayConfig", () => {
     expect(issuesOf({ RELAY_PUBLIC_URL: "http://relay.example.com" })).toEqual([
       "RELAY_PUBLIC_URL must use https:// unless its host is a loopback address or RELAY_DEV=1",
     ]);
-    expect(loadRelayConfig({ RELAY_PUBLIC_URL: "http://relay.example.com", RELAY_DEV: "1" }).publicOrigin).toBe(
-      "http://relay.example.com",
-    );
+    expect(
+      loadRelayConfig({ ...BASE, RELAY_PUBLIC_URL: "http://relay.example.com", RELAY_DEV: "1" }).publicOrigin,
+    ).toBe("http://relay.example.com");
     for (const url of ["http://localhost:8787", "http://127.0.0.1:8787", "http://[::1]:8787"]) {
-      expect(loadRelayConfig({ RELAY_PUBLIC_URL: url }).publicOrigin).toBe(url);
+      expect(loadRelayConfig({ ...BASE, RELAY_PUBLIC_URL: url }).publicOrigin).toBe(url);
     }
     expect(issuesOf({ RELAY_PUBLIC_URL: "ftp://relay.example.com" })).toEqual(["RELAY_PUBLIC_URL must use https://"]);
   });
 
   it("keeps only the normalized origin of RELAY_PUBLIC_URL", () => {
-    expect(loadRelayConfig({ RELAY_PUBLIC_URL: "https://Relay.Example.COM:443" }).publicOrigin).toBe(
+    expect(loadRelayConfig({ ...BASE, RELAY_PUBLIC_URL: "https://Relay.Example.COM:443" }).publicOrigin).toBe(
       "https://relay.example.com",
     );
-    expect(loadRelayConfig({ RELAY_PUBLIC_URL: "https://relay.example.com:8443/" }).publicOrigin).toBe(
+    expect(loadRelayConfig({ ...BASE, RELAY_PUBLIC_URL: "https://relay.example.com:8443/" }).publicOrigin).toBe(
       "https://relay.example.com:8443",
     );
   });
@@ -157,6 +160,24 @@ describe("loadRelayConfig", () => {
     expect(issuesOf({ ...BASE, RELAY_LOG_LEVEL: "verbose" })).toEqual([
       "RELAY_LOG_LEVEL must be one of fatal, error, warn, info, debug, trace, silent",
     ]);
+  });
+
+  it("requires and validates RELAY_DATABASE_URL without repeating its value", () => {
+    expect(issuesOf({ ...BASE, RELAY_DATABASE_URL: "" })).toEqual(["RELAY_DATABASE_URL is required"]);
+    expect(issuesOf({ ...BASE, RELAY_DATABASE_URL: "mysql://relay:secret@db.internal/relay" })).toEqual([
+      "RELAY_DATABASE_URL must use postgres:// or postgresql://",
+    ]);
+    expect(issuesOf({ ...BASE, RELAY_DATABASE_URL: "not a url" })).toEqual([
+      "RELAY_DATABASE_URL must be an absolute postgres:// or postgresql:// URL",
+    ]);
+    expect(issuesOf({ ...BASE, RELAY_DATABASE_URL: "postgres://db.internal" })).toEqual([
+      "RELAY_DATABASE_URL must name a database",
+    ]);
+    const issues = issuesOf({ ...BASE, RELAY_DATABASE_URL: "mysql://relay:topsecret@db.internal/relay" });
+    expect(issues.join("\\n")).not.toContain("topsecret");
+    expect(loadRelayConfig({ ...BASE, RELAY_DATABASE_URL: "postgresql://relay@localhost/relay" }).databaseUrl).toBe(
+      "postgresql://relay@localhost/relay",
+    );
   });
 
   it("reports every problem at once", () => {

@@ -19,7 +19,7 @@ import { verifySignature } from "../auth/verify.js";
 import { encodeBase64Url } from "../base64url.js";
 import { canonicalJsonBytes, type JcsValue } from "../canonical.js";
 import { LIMITS } from "../config.js";
-import type { RelayDb } from "../db/relay-db.js";
+import type { Queryable } from "../db/relay-db.js";
 import { deviceIdFromSignPub } from "../device-id.js";
 import { deviceSignPubOf as deviceSignPub } from "../ledger/device-sign-pub.js";
 import type { RelayHandler, RelayRequest, RelayResponse, RelayServices } from "./context.js";
@@ -69,21 +69,22 @@ function unsignedOf(entry: LedgerEntry): Record<string, unknown> {
  * not seq 1). `more` says whether another page exists, so a client never has to
  * guess from a short page.
  */
-function readPage(request: RelayRequest, services: RelayServices): RelayResponse {
-  const auth = requireDevice(services, request);
+async function readPage(request: RelayRequest, services: RelayServices): Promise<RelayResponse> {
+  const auth = await requireDevice(services, request);
   const from = firstSeqToReturn(request.query.get("after"));
-  const rows = services.db.connection
-    .prepare(
+  const rows = (
+    await services.db.query(
       `SELECT seq, body_json, relay_appended_at FROM ledger_entries
-       WHERE account_id = ? AND seq >= ? ORDER BY seq LIMIT ?`,
+       WHERE account_id = $1 AND seq >= $2 ORDER BY seq LIMIT $3`,
+      [auth.accountId, from, LEDGER_PAGE_MAX_RECORDS + 1],
     )
-    .all(auth.accountId, from, LEDGER_PAGE_MAX_RECORDS + 1);
+  ).rows;
   const more = rows.length > LEDGER_PAGE_MAX_RECORDS;
-  const records = rows.slice(0, LEDGER_PAGE_MAX_RECORDS).map((row: Record<string, unknown>) => ({
+  const records = rows.slice(0, LEDGER_PAGE_MAX_RECORDS).map((row) => ({
     entry: parseStoredEntry(row.body_json),
     relayAppendedAt: isoTimestamp(Number(row.relay_appended_at)),
   }));
-  return { status: 200, body: { records, head: ledgerHead(services.db, auth.accountId), more } };
+  return { status: 200, body: { records, head: await ledgerHead(services.db, auth.accountId), more } };
 }
 
 /** `after` is inclusive: the first sequence to return. Omitted means "from seq 0". */
@@ -109,24 +110,27 @@ function parseStoredEntry(bodyJson: unknown): LedgerEntry {
 
 /**
  * `POST /v1/ledger` in the order of detailed design §2.6, inside one
- * `BEGIN IMMEDIATE` transaction so two writers cannot both extend the same head.
- * Nothing is written until every rule has passed.
+ * transaction (advisory-locked by the database layer) so two writers cannot
+ * both extend the same head. Nothing is written until every rule has passed.
  */
-function append(request: RelayRequest, services: RelayServices): RelayResponse {
-  const auth = requireDevice(services, request);
+async function append(request: RelayRequest, services: RelayServices): Promise<RelayResponse> {
+  const auth = await requireDevice(services, request);
   const body = validate(LedgerAppendRequestSchema, request.body, "the ledger append request");
-  return services.db.tx("immediate", () => appendWithin(services, auth, body));
+  return services.db.tx(async (q) => appendWithin(services, q, auth, body));
 }
 
-function appendWithin(services: RelayServices, auth: AuthContext, body: LedgerAppendRequest): RelayResponse {
-  const db = services.db;
-  const connection = db.connection;
+async function appendWithin(
+  services: RelayServices,
+  q: Queryable,
+  auth: AuthContext,
+  body: LedgerAppendRequest,
+): Promise<RelayResponse> {
   const now = services.now();
   const entry = body.entry;
   if (entry.account !== auth.accountId) {
     throw badRequest("the entry belongs to a different account");
   }
-  const head = ledgerHead(db, auth.accountId);
+  const head = await ledgerHead(q, auth.accountId);
   // 3. The writer states the head it believes in; a mismatch is its race to retry.
   const expectedHead = head === null ? null : head.headHash;
   if (body.expectedHead !== expectedHead) {
@@ -170,18 +174,18 @@ function appendWithin(services: RelayServices, auth: AuthContext, body: LedgerAp
     throw forbidden("LEDGER_INVALID", "prev must be the current head");
   }
   if (submitsGenesis) {
-    checkGenesis(services, auth, entry, head, deviceSignPub(db, auth.accountId, auth.deviceId));
+    await checkGenesis(services, q, auth, entry, head, await deviceSignPub(q, auth.accountId, auth.deviceId));
   }
   // 3. Capacity, then the per-device append rate (§2.6 steps 4 and 5). The rate
   //    query counts by signer, so recovery-signed entries never count against
   //    the submitting device.
-  enforceCapacity(db, auth.accountId, entry);
-  enforceAppendRate(db, auth.accountId, auth.deviceId, now);
+  await enforceCapacity(q, auth.accountId, entry);
+  await enforceAppendRate(q, auth.accountId, auth.deviceId, now);
   // 4. The signature, from the key the relay holds for the signer. A recovery
   //    key has no device row; the fold below verifies it against the key the
   //    chain says is in force.
   if (!recoverySigned) {
-    const signPub = deviceSignPub(db, auth.accountId, auth.deviceId);
+    const signPub = await deviceSignPub(q, auth.accountId, auth.deviceId);
     if (!verifySignature(SIGNING_CONTEXTS.ledger, signPub, jcs(unsigned), entry.sig)) {
       throw forbidden("LEDGER_INVALID", "the entry signature is not valid");
     }
@@ -189,16 +193,15 @@ function appendWithin(services: RelayServices, auth: AuthContext, body: LedgerAp
   // 5. The fold (§2.6 step 6): the same `applyRecord` the clients run, against
   //    the state this relay derives from what it already stores. Nothing is
   //    written until it passes.
-  const folded = services.trust.next(auth.accountId, entry, now);
+  const folded = await services.trust.next(auth.accountId, entry, now);
   const entryHash = entryHashOf(entry);
-  connection
-    .prepare(
-      `INSERT INTO ledger_entries (account_id, seq, entry_hash, kind, signer, body_json, relay_appended_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .run(auth.accountId, entry.seq, entryHash, entry.kind, entry.signer, JSON.stringify(entry), now);
+  await q.query(
+    `INSERT INTO ledger_entries (account_id, seq, entry_hash, kind, signer, body_json, relay_appended_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+    [auth.accountId, entry.seq, entryHash, entry.kind, entry.signer, JSON.stringify(entry), now],
+  );
   // Only the seq and the entry kind: §2.10's rule for `ledger.append`.
-  recordAudit(connection, now, {
+  await recordAudit(q, now, {
     kind: "ledger.append",
     outcome: "ok",
     accountId: auth.accountId,
@@ -206,7 +209,7 @@ function appendWithin(services: RelayServices, auth: AuthContext, body: LedgerAp
     detail: `seq ${entry.seq}, ${entry.kind}`,
   });
   services.trust.commit(auth.accountId, folded);
-  applyDerivedState(services, auth, entry, now);
+  await applyDerivedState(services, q, auth, entry, now);
   return {
     status: 200,
     body: {
@@ -224,17 +227,16 @@ function appendWithin(services: RelayServices, auth: AuthContext, body: LedgerAp
  * into an empty chain, and describe the device whose key signs it (detailed
  * design §2.5, §3.4).
  */
-function checkGenesis(
+async function checkGenesis(
   services: RelayServices,
+  q: Queryable,
   auth: AuthContext,
   entry: LedgerEntry,
   head: LedgerHead | null,
   signPub: string,
-): void {
+): Promise<void> {
   if (head !== null) throw forbidden("LEDGER_INVALID", "the chain already has a genesis entry");
-  const account = services.db.connection
-    .prepare("SELECT genesis_device_id FROM accounts WHERE id = ?")
-    .get(auth.accountId);
+  const account = (await q.query("SELECT genesis_device_id FROM accounts WHERE id = $1", [auth.accountId])).rows[0];
   const genesisDeviceId = account?.genesis_device_id;
   if (genesisDeviceId === null || genesisDeviceId === undefined) {
     throw forbidden("LEDGER_INVALID", "this account has already opened its chain");
@@ -257,21 +259,24 @@ function checkGenesis(
 }
 
 /** A full ledger still accepts the entries that shrink it (detailed design §2.6 step 4). */
-function enforceCapacity(db: RelayDb, accountId: string, entry: LedgerEntry): void {
-  const row = db.connection.prepare("SELECT COUNT(*) AS total FROM ledger_entries WHERE account_id = ?").get(accountId);
+async function enforceCapacity(q: Queryable, accountId: string, entry: LedgerEntry): Promise<void> {
+  const row = (
+    await q.query("SELECT COUNT(*) AS total FROM ledger_entries WHERE account_id = $1", [accountId])
+  ).rows[0];
   if (Number(row?.total ?? 0) < LIMITS.ledgerEntriesPerAccount) return;
   if (entry.kind === "device.remove" || entry.kind === "vault.set" || entry.signer === "recovery") return;
   throw forbidden("LEDGER_FULL", `this account's ledger already holds ${LIMITS.ledgerEntriesPerAccount} entries`);
 }
 
 /** At most 20 appends an hour from one device (detailed design §2.6 step 5). */
-function enforceAppendRate(db: RelayDb, accountId: string, deviceId: string, now: number): void {
-  const row = db.connection
-    .prepare(
+async function enforceAppendRate(q: Queryable, accountId: string, deviceId: string, now: number): Promise<void> {
+  const row = (
+    await q.query(
       `SELECT COUNT(*) AS total, MIN(relay_appended_at) AS oldest FROM ledger_entries
-       WHERE account_id = ? AND signer = ? AND kind <> 'device.remove' AND relay_appended_at > ?`,
+       WHERE account_id = $1 AND signer = $2 AND kind <> 'device.remove' AND relay_appended_at > $3`,
+      [accountId, deviceId, now - HOUR_MS],
     )
-    .get(accountId, deviceId, now - HOUR_MS);
+  ).rows[0];
   const total = Number(row?.total ?? 0);
   if (total < LIMITS.ledgerAppendsPerDevicePerHour) return;
   const oldest = Number(row?.oldest ?? now);
@@ -286,36 +291,41 @@ function enforceAppendRate(db: RelayDb, accountId: string, deviceId: string, now
  * The device state the relay derives from an entry (detailed design §2.6 step 7).
  * The chain stays the record of truth; these rows are the relay's own view.
  */
-function applyDerivedState(services: RelayServices, auth: AuthContext, entry: LedgerEntry, now: number): void {
-  const db = services.db;
-  const connection = db.connection;
+async function applyDerivedState(
+  _services: RelayServices,
+  q: Queryable,
+  auth: AuthContext,
+  entry: LedgerEntry,
+  now: number,
+): Promise<void> {
   switch (entry.kind) {
     case "genesis": {
-      activateDevice(db, auth.accountId, entry.body.device, now);
-      connection.prepare("UPDATE accounts SET genesis_device_id = NULL WHERE id = ?").run(auth.accountId);
-      connection
-        .prepare("UPDATE setup_codes SET used_at = ? WHERE account_id = ? AND purpose = 'activate' AND used_at IS NULL")
-        .run(now, auth.accountId);
+      await activateDevice(q, auth.accountId, entry.body.device, now);
+      await q.query("UPDATE accounts SET genesis_device_id = NULL WHERE id = $1", [auth.accountId]);
+      await q.query("UPDATE setup_codes SET used_at = $1 WHERE account_id = $2 AND purpose = 'activate' AND used_at IS NULL", [
+        now,
+        auth.accountId,
+      ]);
       return;
     }
     case "device.add": {
-      activateDevice(db, auth.accountId, entry.body.device, now);
+      await activateDevice(q, auth.accountId, entry.body.device, now);
       return;
     }
     case "device.update": {
-      connection
-        .prepare(
-          "UPDATE devices SET label = COALESCE(?, label), platform = COALESCE(?, platform) WHERE account_id = ? AND device_id = ?",
-        )
-        .run(entry.body.label ?? null, entry.body.platform ?? null, auth.accountId, entry.body.deviceId);
+      await q.query(
+        "UPDATE devices SET label = COALESCE($1, label), platform = COALESCE($2, platform) WHERE account_id = $3 AND device_id = $4",
+        [entry.body.label ?? null, entry.body.platform ?? null, auth.accountId, entry.body.deviceId],
+      );
       return;
     }
     case "device.remove": {
-      connection
-        .prepare("UPDATE devices SET relay_state = 'blocked' WHERE account_id = ? AND device_id = ?")
-        .run(auth.accountId, entry.body.deviceId);
-      revokeDeviceSessions(db, { accountId: auth.accountId, deviceId: entry.body.deviceId, now });
-      recordAudit(connection, now, {
+      await q.query("UPDATE devices SET relay_state = 'blocked' WHERE account_id = $1 AND device_id = $2", [
+        auth.accountId,
+        entry.body.deviceId,
+      ]);
+      await revokeDeviceSessions(q, { accountId: auth.accountId, deviceId: entry.body.deviceId, now });
+      await recordAudit(q, now, {
         kind: "device.blocked",
         outcome: "ok",
         accountId: auth.accountId,
@@ -331,18 +341,19 @@ function applyDerivedState(services: RelayServices, auth: AuthContext, entry: Le
 type LedgerEntryDevice = Extract<LedgerEntry, { kind: "genesis" }>["body"]["device"];
 
 /** `genesis` and `device.add` admit a device: the row becomes `active`, created if it is absent. */
-function activateDevice(db: RelayDb, accountId: string, device: LedgerEntryDevice, now: number): void {
-  const existing = db.connection
-    .prepare("SELECT device_id FROM devices WHERE account_id = ? AND device_id = ?")
-    .get(accountId, device.deviceId);
+async function activateDevice(q: Queryable, accountId: string, device: LedgerEntryDevice, now: number): Promise<void> {
+  const existing = (
+    await q.query("SELECT device_id FROM devices WHERE account_id = $1 AND device_id = $2", [
+      accountId,
+      device.deviceId,
+    ])
+  ).rows[0];
   if (existing === undefined) {
-    db.connection
-      .prepare(
-        `INSERT INTO devices (account_id, device_id, sign_pub, noise_pub, wrap_pub, label, platform, client_version,
-                              relay_state, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 'active', ?)`,
-      )
-      .run(
+    await q.query(
+      `INSERT INTO devices (account_id, device_id, sign_pub, noise_pub, wrap_pub, label, platform, client_version,
+                            relay_state, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, NULL, 'active', $8)`,
+      [
         accountId,
         device.deviceId,
         device.signPub,
@@ -351,12 +362,14 @@ function activateDevice(db: RelayDb, accountId: string, device: LedgerEntryDevic
         device.label,
         device.platform,
         now,
-      );
+      ],
+    );
     return;
   }
-  db.connection
-    .prepare("UPDATE devices SET relay_state = 'active' WHERE account_id = ? AND device_id = ?")
-    .run(accountId, device.deviceId);
+  await q.query("UPDATE devices SET relay_state = 'active' WHERE account_id = $1 AND device_id = $2", [
+    accountId,
+    device.deviceId,
+  ]);
 }
 
 /**
@@ -364,42 +377,47 @@ function activateDevice(db: RelayDb, accountId: string, device: LedgerEntryDevic
  * covers `{ account, deviceId, seq, headHash }` (appendix D), and only a higher
  * `seq` replaces what the relay already holds (detailed design §2.6).
  */
-function appendAck(request: RelayRequest, services: RelayServices): RelayResponse {
-  const auth = requireDevice(services, request, "active");
+async function appendAck(request: RelayRequest, services: RelayServices): Promise<RelayResponse> {
+  const auth = await requireDevice(services, request, "active");
   const body = validate(AckRequestSchema, request.body, "the ledger acknowledgement");
   const content = { account: auth.accountId, deviceId: auth.deviceId, seq: body.seq, headHash: body.headHash };
-  const signPub = deviceSignPub(services.db, auth.accountId, auth.deviceId);
+  const signPub = await deviceSignPub(services.db, auth.accountId, auth.deviceId);
   if (!verifySignature(SIGNING_CONTEXTS.ack, signPub, jcs(content), body.sig)) {
     throw forbidden("LEDGER_INVALID", "the acknowledgement signature is not valid");
   }
-  const entry = services.db.connection
-    .prepare("SELECT entry_hash FROM ledger_entries WHERE account_id = ? AND seq = ?")
-    .get(auth.accountId, body.seq);
+  const entry = (
+    await services.db.query("SELECT entry_hash FROM ledger_entries WHERE account_id = $1 AND seq = $2", [
+      auth.accountId,
+      body.seq,
+    ])
+  ).rows[0];
   if (entry === undefined) throw forbidden("LEDGER_INVALID", "there is no entry at that seq");
   if (String(entry.entry_hash) !== body.headHash) {
     throw forbidden("LEDGER_INVALID", "headHash must be the entry hash at that seq");
   }
-  services.db.tx("immediate", () => {
-    services.db.connection
-      .prepare(
-        `INSERT INTO ledger_acks (account_id, device_id, seq, head_hash, sig, received_at)
-         VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT (account_id, device_id) DO UPDATE SET
-           seq = excluded.seq, head_hash = excluded.head_hash, sig = excluded.sig, received_at = excluded.received_at
-         WHERE excluded.seq > ledger_acks.seq`,
-      )
-      .run(auth.accountId, auth.deviceId, body.seq, body.headHash, body.sig, services.now());
+  await services.db.tx(async (q) => {
+    await q.query(
+      `INSERT INTO ledger_acks (account_id, device_id, seq, head_hash, sig, received_at)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT (account_id, device_id) DO UPDATE SET
+         seq = EXCLUDED.seq, head_hash = EXCLUDED.head_hash, sig = EXCLUDED.sig, received_at = EXCLUDED.received_at
+       WHERE EXCLUDED.seq > ledger_acks.seq`,
+      [auth.accountId, auth.deviceId, body.seq, body.headHash, body.sig, services.now()],
+    );
   });
   return { status: 204 };
 }
 
 /** The latest acknowledgement per device, signatures included, for clients to verify (§2.6). */
-function listAcks(request: RelayRequest, services: RelayServices): RelayResponse {
-  const auth = requireDevice(services, request, "active");
-  const rows = services.db.connection
-    .prepare("SELECT account_id, device_id, seq, head_hash, sig FROM ledger_acks WHERE account_id = ? ORDER BY device_id")
-    .all(auth.accountId);
-  const acks: LedgerAck[] = rows.map((row: Record<string, unknown>) => ({
+async function listAcks(request: RelayRequest, services: RelayServices): Promise<RelayResponse> {
+  const auth = await requireDevice(services, request, "active");
+  const rows = (
+    await services.db.query(
+      "SELECT account_id, device_id, seq, head_hash, sig FROM ledger_acks WHERE account_id = $1 ORDER BY device_id",
+      [auth.accountId],
+    )
+  ).rows;
+  const acks: LedgerAck[] = rows.map((row) => ({
     account: String(row.account_id),
     deviceId: String(row.device_id),
     seq: Number(row.seq),

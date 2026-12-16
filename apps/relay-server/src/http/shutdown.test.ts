@@ -1,10 +1,10 @@
 import { once } from "node:events";
-import { existsSync, statSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { type Socket, connect as connectTcp } from "node:net";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { ADMIN_SOCKET_FILE } from "../admin/commands.js";
-import { openRelayDb } from "../db/relay-db.js";
+import { createPostgresDb } from "../db/postgres.js";
 import { createTestDevice, openChain, registerAccount, startTestRelay, type TestRelay } from "../http/test-harness.js";
 import { connect } from "../link/test-link.js";
 
@@ -53,7 +53,7 @@ function readResponse(socket: Socket): Promise<string> {
 }
 
 describe("SIGTERM shutdown", () => {
-  it("closes links with 1001, finishes the request in flight and checkpoints the database (T-RS-18)", async () => {
+  it("closes links with 1001 and finishes the request in flight (T-RS-18)", async () => {
     const relay = await startTestRelay({ openSignup: true });
     relays.push(relay);
     const device = createTestDevice();
@@ -84,16 +84,14 @@ describe("SIGTERM shutdown", () => {
 
     // Nothing is listening any more, and the admin socket file is gone with it.
     expect(existsSync(socketPath)).toBe(false);
-    // The write-ahead log was folded back into the database file...
-    const wal = join(relay.dataDir, "relay.sqlite-wal");
-    expect(existsSync(wal) ? statSync(wal).size : 0).toBe(0);
-    // ...so the file another process opens has every committed row.
-    const reopened = openRelayDb({ path: join(relay.dataDir, "relay.sqlite"), backupDir: join(relay.dataDir, "backups") });
+    // A second connection to the same database still sees every committed row.
+    const reopened = createPostgresDb({ connectionString: relay.runtime.config.databaseUrl });
     try {
-      expect(reopened.db.connection.prepare("SELECT COUNT(*) AS total FROM accounts").get()?.total).toBe(1);
-      expect(reopened.db.connection.prepare("PRAGMA integrity_check").get()?.integrity_check).toBe("ok");
+      const accounts = (await reopened.query("SELECT COUNT(*) AS total FROM accounts")).rows[0];
+      expect(Number(accounts?.total)).toBe(1);
+      expect((await reopened.query("SELECT 1 AS ok")).rows[0]?.ok).toBe(1);
     } finally {
-      reopened.db.close();
+      await reopened.close();
     }
   });
 });

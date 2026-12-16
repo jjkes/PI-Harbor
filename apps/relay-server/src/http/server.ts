@@ -47,8 +47,6 @@ export interface RelayServerOptions {
   readonly db: RelayDb;
   /** Injected clock; tests advance it by hand, production passes `Date.now`. */
   readonly now?: () => number;
-  /** The SQLite file behind `db`, so the admin overview can show its size. */
-  readonly dbPath?: string;
   /**
    * The trust-state cache, injectable so a test (or the admin socket) can hold
    * the same instance and invalidate one account. Defaults to a fresh cache.
@@ -69,12 +67,12 @@ export interface RelayServer {
    * Runs the isolated-vault sweep once and reports how many vaults went. The
    * daily timer calls it; tests call it directly instead of waiting a day.
    */
-  sweepVaults(): number;
+  sweepVaults(): Promise<number>;
   /**
    * Drops audit rows older than `RELAY_AUDIT_RETENTION_DAYS` and reports how many
    * went. The timer calls it on a schedule; tests call it directly (§2.10).
    */
-  sweepAudit(): number;
+  sweepAudit(): Promise<number>;
   /** How many requests are being handled right now; shutdown waits for these. */
   pendingRequests(): number;
   /** Idempotent; waits for in-flight requests to finish. */
@@ -157,7 +155,6 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
     db: options.db,
     now,
     sync: adminSync,
-    ...(options.dbPath === undefined ? {} : { dbPath: options.dbPath }),
   });
   /*
    * The admin socket (detailed design §2.10) runs a command in this process, so
@@ -219,21 +216,21 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
     try {
       services.controlCodes.sweep();
       services.directedPairings.sweep();
-      services.pairings.sweep();
     } catch (error) {
       process.emitWarning(`the pairing mailbox sweep failed: ${String(error)}`);
     }
+    void services.pairings.sweep().catch((error: unknown) => {
+      process.emitWarning(`the pairing mailbox sweep failed: ${String(error)}`);
+    });
   }, PAIRING_SWEEP_INTERVAL_MS);
   /*
    * The isolated-vault sweep (§2.9): a vault the chain does not point at and
    * nobody wrote to for thirty days is deleted, with a `vault.gc` audit row.
    */
   const vaultSweep = setInterval(() => {
-    try {
-      sweepIsolatedVaults(services);
-    } catch (error) {
+    void sweepIsolatedVaults(services).catch((error: unknown) => {
       process.emitWarning(`the vault sweep failed: ${String(error)}`);
-    }
+    });
   }, VAULT_SWEEP_INTERVAL_MS);
   vaultSweep.unref();
   pairingSweep.unref();
@@ -242,11 +239,9 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
    * schedule, so the trail cannot grow without bound.
    */
   const auditSweep = setInterval(() => {
-    try {
-      sweepAuditRetention(options.db.connection, now(), options.config.auditRetentionDays);
-    } catch (error) {
+    void sweepAuditRetention(options.db, now(), options.config.auditRetentionDays).catch((error: unknown) => {
       log.warn({ event: "audit_sweep_failed", error: String(error) });
-    }
+    });
   }, AUDIT_SWEEP_INTERVAL_MS);
   auditSweep.unref();
 
@@ -313,11 +308,11 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
       const host = address.host === "0.0.0.0" || address.host === "::" || address.host === "" ? "127.0.0.1" : address.host;
       return `http://${host.includes(":") ? `[${host}]` : host}:${address.port}`;
     },
-    sweepVaults(): number {
+    sweepVaults(): Promise<number> {
       return sweepIsolatedVaults(services);
     },
-    sweepAudit(): number {
-      return sweepAuditRetention(options.db.connection, now(), options.config.auditRetentionDays);
+    sweepAudit(): Promise<number> {
+      return sweepAuditRetention(options.db, now(), options.config.auditRetentionDays);
     },
     pendingRequests(): number {
       return inFlight;
@@ -379,15 +374,6 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
           server.closeAllConnections();
         }
         await stopped;
-        // Fold the write-ahead log back into the database file, so the caller can
-        // close it — or copy it — without its -wal and -shm companions. A database
-        // that is already unusable must not stop the relay from finishing its
-        // shutdown; the reason is still reported.
-        try {
-          options.db.connection.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-        } catch (error) {
-          process.emitWarning(`the relay could not checkpoint the database: ${String(error)}`);
-        }
       })();
       return closing;
     },

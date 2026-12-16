@@ -40,7 +40,7 @@ describe("audit trail (T-RS-16)", () => {
     });
     expect(put.status).toBe(201);
 
-    const rows = relay.db.connection.prepare("SELECT * FROM audit_events").all();
+    const rows = (await relay.db.query("SELECT * FROM audit_events")).rows;
     const audit = JSON.stringify(rows);
     for (const kind of ["device.pending", "auth.login", "auth.login_failed", "ledger.append"]) {
       expect(audit).toContain(kind);
@@ -99,16 +99,14 @@ describe("audit retention", () => {
     relays.push(relay);
     const at = Date.parse("2026-01-01T00:00:00.000Z");
     const day = 24 * 60 * 60 * 1000;
-    const insert = relay.db.connection.prepare("INSERT INTO audit_events (kind, outcome, created_at) VALUES (?, 'ok', ?)");
-    insert.run("test.old", at - 40 * day);
-    insert.run("test.stale", at - 31 * day);
-    insert.run("test.fresh", at - 29 * day);
+    const insert = (kind: string, createdAt: number) =>
+      relay.db.query("INSERT INTO audit_events (kind, outcome, created_at) VALUES ($1, 'ok', $2)", [kind, createdAt]);
+    await insert("test.old", at - 40 * day);
+    await insert("test.stale", at - 31 * day);
+    await insert("test.fresh", at - 29 * day);
 
-    expect(relay.server.sweepAudit()).toBe(2);
-    const kinds = relay.db.connection
-      .prepare("SELECT kind FROM audit_events ORDER BY kind")
-      .all()
-      .map((row) => String(row.kind));
+    expect(await relay.server.sweepAudit()).toBe(2);
+    const kinds = (await relay.db.query("SELECT kind FROM audit_events ORDER BY kind")).rows.map((row) => String(row.kind));
     expect(kinds).toEqual(["test.fresh"]);
   });
 });

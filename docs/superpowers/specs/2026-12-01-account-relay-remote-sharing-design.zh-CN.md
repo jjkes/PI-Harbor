@@ -124,7 +124,7 @@ ADR 0205 是远程控制的边界决定。本设计改动其中几条，需要�
 | D374 第 6 条（`:151`） | 所有客户端（包括本机）共用 Host 队列 | 照办。本机立即发送改为经 Agent Host 接纳（§9.7），这是开放中继控制的前提 |
 | D375 第 1 条（`:191`） | 第一种远程拓扑：Desktop 作为远程客户端连 pi-host | 扩展。Desktop 也可以作为 Host 被同账号的设备控制，这是安全边界的变化 |
 | D375 第 7 条（`:227`） | 恢复的排队条目暂扣，controller attach 后放行 | 修订。账号设备的 attach、提前、重排不再放行，放行只走显式的 `queue/resume`（§9.9） |
-| 基线冻结决定 12（`docs/spec/00-baseline.md:141`） | SQLite 由 Rust host-core 独占 | 写明这条只管 Desktop 和 pi-host 进程。中继是单独部署的服务端，用自己的 SQLite，与 Desktop 的数据库无关。基线升版本 |
+| 基线冻结决定 12（`docs/spec/00-baseline.md:141`） | SQLite 由 Rust host-core 独占 | 写明这条只管 Desktop 和 pi-host 进程。中继是单独部署的服务端，用自己的 PostgreSQL（ADR 0358），与 Desktop 的数据库无关。基线升版本 |
 
 其他：
 
@@ -227,7 +227,7 @@ Host 只依据后两层授权。中继签发的令牌不能让任何设备获得
 | HTTP | Fastify | 自带 schema 校验与限流插件 |
 | WebSocket | `ws` | 仓库已在用 |
 | 协议契约 | TypeBox，放在 `packages/shared` | 服务端和客户端共用一份 schema |
-| 存储 | SQLite 单文件，加一层仓储接口 | 自托管单实例足够；仓储层留出换 PostgreSQL 的余地。这是中继进程自己的库，与 Desktop 的 host-core 数据库无关；基线冻结决定 12 的适用范围见 §3 |
+| 存储 | 外部 PostgreSQL（`RELAY_DATABASE_URL`），加一层仓储接口 | 运维需要共享数据库，旧 SQLite 数据不迁移（ADR 0358）；写事务用一条 advisory lock 串行化。这是中继进程自己的库，与 Desktop 的 host-core 数据库无关；基线冻结决定 12 的适用范围见 §3 |
 | 口令哈希 | Node 内置 `scrypt`，参数和并发都有上限 | 不引入原生依赖 |
 | 密码学 | Node `crypto` | 中继只需要验签和哈希，不持有任何解密能力 |
 | 部署 | Docker 镜像 + docker compose，附 Caddy 自动 TLS 示例 | 自托管最常见的形态 |
@@ -247,7 +247,7 @@ apps/relay-server/src/
   vault/            # 按 vaultId 分区的密文对象存储
   audit/            # 元数据审计、保留期清理
   admin/            # 管理 CLI 与管理界面
-  db/               # SQLite 连接、迁移、仓储
+  db/               # PostgreSQL 连接池、事务、迁移
 ```
 
 每个模块控制在约 500 行以内。
@@ -339,10 +339,10 @@ audit_events(id, account_id, device_id, kind, peer_device_id, route_id,
 ### 6.6 部署与运维
 
 - `docker compose up` 启动 `pi-relay` 和 Caddy，Caddy 为 `RELAY_PUBLIC_URL` 自动申请证书。
-- 环境变量：`RELAY_PUBLIC_URL`、`RELAY_DATA_DIR`（SQLite 与备份）、`RELAY_LISTEN`（默认 `127.0.0.1:8787`）、`RELAY_TRUST_PROXY`、`RELAY_OPEN_SIGNUP`（默认 `0`）、`RELAY_AUDIT_RETENTION_DAYS`（默认 30）、`RELAY_VAULT_MAX_OBJECT_BYTES`、`RELAY_VAULT_MAX_ACCOUNT_BYTES`、`RELAY_ADMIN_USERNAME`（默认 `admin`）、`RELAY_ADMIN_SECRET`（管理员密码，未设置即不提供管理界面）、`RELAY_ADMIN_PATH`（默认 `/admin`）。
+- 环境变量：`RELAY_PUBLIC_URL`、`RELAY_DATABASE_URL`（PostgreSQL 连接，必填）、`RELAY_DATA_DIR`（`admin.sock` 所在目录）、`RELAY_LISTEN`（默认 `127.0.0.1:8787`）、`RELAY_TRUST_PROXY`、`RELAY_OPEN_SIGNUP`（默认 `0`）、`RELAY_AUDIT_RETENTION_DAYS`（默认 30）、`RELAY_VAULT_MAX_OBJECT_BYTES`、`RELAY_VAULT_MAX_ACCOUNT_BYTES`、`RELAY_ADMIN_USERNAME`（默认 `admin`）、`RELAY_ADMIN_SECRET`（管理员密码，未设置即不提供管理界面）、`RELAY_ADMIN_PATH`（默认 `/admin`）。
 - 默认只监听本机，由反向代理终止 TLS。监听非本机地址又没有配置 TLS 时拒绝启动，除非显式打开开发模式。客户端只接受 `https://` 的中继地址（本机开发除外）。中继也可以只暴露在 Tailscale、WireGuard 这类内网里。
-- 管理 CLI：`create-account <email>`（输出开通码）、`issue-setup-code <email>`（重置口令用）、`disable-account`、`delete-account`、`reset-trust <email>`（§8.8）、`block-device <deviceId>`、`backup`（SQLite 在线备份）。
-- 管理界面：设置 `RELAY_ADMIN_SECRET` 后，同一批管理动作也可以在一个自托管的 HTML 界面上完成（详细设计 §2.10）。管理员在 `/admin/login` 用 `RELAY_ADMIN_USERNAME` 和该密码登录，浏览器获得 8 小时的内存会话 Cookie，可退出登录；既有 HTTP Basic 客户端沿用同一组账密。界面支持建账号并显示一次激活码、手动签发激活码或重置码、停用或启用、结束会话、重置信任链、删除账号、封禁设备、在线备份。界面与 CLI 共用实现，动作同样清信任缓存并关闭长连接；未设置密码时整条路径按 404 处理。
+- 管理 CLI：`create-account <email>`（输出开通码）、`issue-setup-code <email>`（重置口令用）、`disable-account`、`delete-account`、`reset-trust <email>`（§8.8）、`block-device <deviceId>`。数据库备份由运维工具（`pg_dump`）完成。
+- 管理界面：设置 `RELAY_ADMIN_SECRET` 后，同一批管理动作也可以在一个自托管的 HTML 界面上完成（详细设计 §2.10）。管理员在 `/admin/login` 用 `RELAY_ADMIN_USERNAME` 和该密码登录，浏览器获得 8 小时的内存会话 Cookie，可退出登录；既有 HTTP Basic 客户端沿用同一组账密。界面支持建账号并显示一次激活码、手动签发激活码或重置码、停用或启用、结束会话、重置信任链、删除账号、封禁设备。界面与 CLI 共用实现，动作同样清信任缓存并关闭长连接；未设置密码时整条路径按 404 处理。
 - 日志是结构化 JSON，只含元数据。`/v1/health` 供容器探针使用。
 
 ### 6.7 中继能看到什么
@@ -1103,7 +1103,7 @@ apps/relay-server/                  # §6
 
 ### 17.2 集成
 
-- 中继加内存 SQLite 加两个 relay-client：登录、配对、在线状态、路由、信用窗口、断线、回执。
+- 中继加 PostgreSQL（每个测试上下文独立 schema）加两个 relay-client：登录、配对、在线状态、路由、信用窗口、断线、回执。
 - 中继加两个真实 Host（Agent Host、`RacpServer`、假模型）：远程 turn、审批、重连、撤回同意。
 
 ### 17.3 三设备场景（E2E-RELAY-*）
@@ -1159,7 +1159,7 @@ apps/relay-server/                  # §6
 | 轮换时先发布 `vault.set`，再上传包装和内容 | 否决 | 中途崩溃会让保险库卡住（§10.6） |
 | 共享开关拆成“允许被控制”和“使用别人” | 以后可加 | 当前需求是对称共享；拆开能缩小只用、不被用的设备的暴露面 |
 | 项目方托管公共中继 | 否决（§1.4 第 1 条已确认：中继由用户自己运营） | 要推翻 D385、重写隐私政策、承担合规与运营 |
-| PostgreSQL | 以后可换 | 自托管单实例用 SQLite 足够；仓储层留了余地 |
+| SQLite | 原方案，已替换 | 改为外部 PostgreSQL（ADR 0358）；旧数据不迁移 |
 | 多实例中继 | 以后再说 | 需要共享的路由目录与 pub/sub；单实例的路由语义容易测 |
 
 ## 19. 待定问题
@@ -1173,7 +1173,7 @@ apps/relay-server/                  # §6
 | 设备指纹长度 | 12 个字符（§8.1） |
 | 设备名对中继是否可见 | 明文可见；自托管场景可以接受，以后可以加密 |
 | pi-host 是否进 v1 | 不进，P6 |
-| 中继的 SQLite 驱动 | `better-sqlite3` 或 `node:sqlite`，实施时定 |
+| 中继的 PostgreSQL 驱动 | `pg`（连接池 + `Queryable`），写事务共用一条 advisory lock |
 | 远程 turn 上限最高能放宽到哪档 | 允许 `auto`，放宽时警告 |
 | 是否默认开放注册 | 否 |
 | “同步 API 密钥”开关放在哪 | 账号页放开关，配置同步页显示详情；两处是同一个状态 |

@@ -133,7 +133,7 @@ async function authorizedPair(
   onTestFinished(() => relay.close());
   relay.setNow(now());
   const credentials = { email: "reader@example.com", password: TEST_PASSWORD };
-  const { code: setupCode } = createAccount({ db: relay.db, now }, credentials.email);
+  const { code: setupCode } = await createAccount({ db: relay.db, now }, credentials.email);
   if (!setupCode) throw new Error("Expected an activation code");
 
   let bridge: ReturnType<typeof createAgentHostBridge>;

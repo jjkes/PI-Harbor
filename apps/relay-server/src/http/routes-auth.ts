@@ -24,7 +24,7 @@ import {
 import { verifySignature } from "../auth/verify.js";
 import { encodeBase64Url, decodeBase64Url } from "../base64url.js";
 import { LIMITS } from "../config.js";
-import type { RelayDb } from "../db/relay-db.js";
+import type { Queryable } from "../db/relay-db.js";
 import { deviceIdFromSignPub } from "../device-id.js";
 import type { RelayHandler, RelayRequest, RelayResponse, RelayServices } from "./context.js";
 import { isoTimestamp, ledgerHead, requireDevice, wireRelayState } from "./context.js";
@@ -94,9 +94,9 @@ function info(_request: RelayRequest, services: RelayServices): RelayResponse {
   };
 }
 
-function health(_request: RelayRequest, services: RelayServices): RelayResponse {
+async function health(_request: RelayRequest, services: RelayServices): Promise<RelayResponse> {
   try {
-    services.db.connection.prepare("SELECT 1").get();
+    await services.db.query("SELECT 1");
   } catch (error) {
     throw new RelayHttpError({
       status: SUSPENDED,
@@ -122,31 +122,29 @@ async function register(request: RelayRequest, services: RelayServices): Promise
   const key = { account: email, ip: request.clientIp };
   services.limiter.checkLogin(key);
   const descriptor = verifyDeviceProof(services, body.device);
-  if (findAccountByEmail(services.db, email) !== null) {
+  if ((await findAccountByEmail(services.db, email)) !== null) {
     // A generic refusal: registration must not confirm that an email is known.
     throw badRequestOf("this email cannot be registered");
   }
   const passwordHash = await hashPassword(body.password);
   const accountId = newAccountId();
   const now = services.now();
-  services.db.tx("immediate", () => {
-    const connection = services.db.connection;
-    connection
-      .prepare(
-        `INSERT INTO accounts (id, email, password_hash, status, genesis_device_id, created_at)
-         VALUES (?, ?, ?, 'active', ?, ?)`,
-      )
-      .run(accountId, email, passwordHash, descriptor.deviceId, now);
-    insertDevice(connection, accountId, descriptor, now);
-    recordAudit(connection, now, {
+  await services.db.tx(async (q) => {
+    await q.query(
+      `INSERT INTO accounts (id, email, password_hash, status, genesis_device_id, created_at)
+       VALUES ($1, $2, $3, 'active', $4, $5)`,
+      [accountId, email, passwordHash, descriptor.deviceId, now],
+    );
+    await insertDevice(q, accountId, descriptor, now);
+    await recordAudit(q, now, {
       kind: "device.pending",
       outcome: "ok",
       accountId,
       deviceId: descriptor.deviceId,
     });
   });
-  const tokens = issueTokenFamily(services.db, { accountId, deviceId: descriptor.deviceId, now });
-  return { status: 200, body: tokenResponseBody(services.db, accountId, descriptor.deviceId, tokens) };
+  const tokens = await issueTokenFamily(services.db, { accountId, deviceId: descriptor.deviceId, now });
+  return { status: 200, body: await tokenResponseBody(services.db, accountId, descriptor.deviceId, tokens) };
 }
 
 /**
@@ -161,26 +159,26 @@ async function login(request: RelayRequest, services: RelayServices): Promise<Re
   services.limiter.checkLogin(key);
   const descriptor = verifyDeviceProof(services, body.device);
   const now = services.now();
-  const account = findAccountByEmail(services.db, email);
+  const account = await findAccountByEmail(services.db, email);
   if (account === null) {
     // One scrypt evaluation against a fixed dummy hash, so the timing matches.
     await verifyUnknownPassword(body.password);
     services.limiter.recordLoginFailure(key);
     // No account row exists, so the attempt is filed without one (§2.10).
-    recordAudit(services.db.connection, now, { kind: "auth.login_failed", outcome: "refused" });
+    await recordAudit(services.db, now, { kind: "auth.login_failed", outcome: "refused" });
     throw authRequired(CREDENTIALS_INCORRECT);
   }
   if (account.status === "disabled") {
     throw forbidden("RELAY_ACCOUNT_DISABLED", "this account is disabled");
   }
-  const setupCode = body.setupCode === undefined ? null : findSetupCode(services.db, account.id, body.setupCode, now);
+  const setupCode = body.setupCode === undefined ? null : await findSetupCode(services.db, account.id, body.setupCode, now);
   try {
     await applyPassword(services, account, descriptor, body.password, setupCode, now);
   } catch (error) {
     // Only a wrong password is a failed attempt; a missing activation code is not.
     if (error instanceof RelayHttpError && error.code === "RELAY_AUTH_REQUIRED") {
       services.limiter.recordLoginFailure(key);
-      recordAudit(services.db.connection, now, {
+      await recordAudit(services.db, now, {
         kind: "auth.login_failed",
         outcome: "refused",
         accountId: account.id,
@@ -190,14 +188,14 @@ async function login(request: RelayRequest, services: RelayServices): Promise<Re
     throw error;
   }
 
-  const existing = findDevice(services.db, account.id, descriptor.deviceId);
+  const existing = await findDevice(services.db, account.id, descriptor.deviceId);
   if (existing === null) {
-    const totals = countDevices(services.db, account.id);
+    const totals = await countDevices(services.db, account.id);
     if (totals.total >= LIMITS.devicesPerAccount || totals.pending >= LIMITS.pendingDevicesPerAccount) {
       throw forbidden("DEVICE_LIMIT", "this account cannot add another device");
     }
-    insertDevice(services.db.connection, account.id, descriptor, now);
-    recordAudit(services.db.connection, now, {
+    await insertDevice(services.db, account.id, descriptor, now);
+    await recordAudit(services.db, now, {
       kind: "device.pending",
       outcome: "ok",
       accountId: account.id,
@@ -207,29 +205,29 @@ async function login(request: RelayRequest, services: RelayServices): Promise<Re
     throw forbidden("DEVICE_BLOCKED", "this device was removed from the account");
   }
 
-  recordAudit(services.db.connection, now, {
+  await recordAudit(services.db, now, {
     kind: "auth.login",
     outcome: "ok",
     accountId: account.id,
     deviceId: descriptor.deviceId,
   });
   services.limiter.recordLoginSuccess(key);
-  const tokens = issueTokenFamily(services.db, { accountId: account.id, deviceId: descriptor.deviceId, now });
+  const tokens = await issueTokenFamily(services.db, { accountId: account.id, deviceId: descriptor.deviceId, now });
 
-  return { status: 200, body: tokenResponseBody(services.db, account.id, descriptor.deviceId, tokens) };
+  return { status: 200, body: await tokenResponseBody(services.db, account.id, descriptor.deviceId, tokens) };
 }
 
 async function refresh(request: RelayRequest, services: RelayServices): Promise<RelayResponse> {
   limitUnauthenticated(services, request);
   const body = validate(RefreshRequestSchema, request.body, "the refresh request");
-  const rotated = rotateRefreshToken(services.db, { refreshToken: body.refreshToken, now: services.now() });
-  return { status: 200, body: tokenResponseBody(services.db, rotated.accountId, rotated.deviceId, rotated) };
+  const rotated = await rotateRefreshToken(services.db, { refreshToken: body.refreshToken, now: services.now() });
+  return { status: 200, body: await tokenResponseBody(services.db, rotated.accountId, rotated.deviceId, rotated) };
 }
 
-function logout(request: RelayRequest, services: RelayServices): RelayResponse {
-  const auth = requireDevice(services, request);
-  revokeDeviceSessions(services.db, { accountId: auth.accountId, deviceId: auth.deviceId, now: services.now() });
-  recordAudit(services.db.connection, services.now(), {
+async function logout(request: RelayRequest, services: RelayServices): Promise<RelayResponse> {
+  const auth = await requireDevice(services, request);
+  await revokeDeviceSessions(services.db, { accountId: auth.accountId, deviceId: auth.deviceId, now: services.now() });
+  await recordAudit(services.db, services.now(), {
     kind: "auth.logout",
     outcome: "ok",
     accountId: auth.accountId,
@@ -239,9 +237,9 @@ function logout(request: RelayRequest, services: RelayServices): RelayResponse {
 }
 
 async function password(request: RelayRequest, services: RelayServices): Promise<RelayResponse> {
-  const auth = requireDevice(services, request, "active");
+  const auth = await requireDevice(services, request, "active");
   const body = validate(PasswordRequestSchema, request.body, "the password request");
-  const account = findAccountById(services.db, auth.accountId);
+  const account = await findAccountById(services.db, auth.accountId);
   if (account === null) throw authRequired("the access token is not valid");
   if (account.password_hash === null) {
     throw setupCodeRequired("this account has no password yet; an activation code is required");
@@ -249,12 +247,12 @@ async function password(request: RelayRequest, services: RelayServices): Promise
   if (!(await verifyPassword(body.oldPassword, account.password_hash))) {
     throw authRequired("the current password is not correct");
   }
-  const passwordHash = await hashPassword(body.newPassword);
+  await hashPassword(body.newPassword);
   const now = services.now();
-  services.db.tx("immediate", () => {
+  await services.db.tx(async (q) => {
     // A password change ends every other device's sessions (detailed design §2.4).
-    revokeOtherDeviceSessions(services.db, { accountId: account.id, deviceId: auth.deviceId, now });
-    recordAudit(services.db.connection, now, {
+    await revokeOtherDeviceSessions(q, { accountId: account.id, deviceId: auth.deviceId, now });
+    await recordAudit(q, now, {
       kind: "auth.password",
       outcome: "ok",
       accountId: account.id,
@@ -286,13 +284,13 @@ async function resetPassword(request: RelayRequest, services: RelayServices): Pr
   services.limiter.checkLogin(key);
   const descriptor = verifyDeviceProof(services, body.device);
   const now = services.now();
-  const account = findAccountByEmail(services.db, email);
-  const resetCode = account === null ? null : findSetupCode(services.db, account.id, body.resetCode, now);
+  const account = await findAccountByEmail(services.db, email);
+  const resetCode = account === null ? null : await findSetupCode(services.db, account.id, body.resetCode, now);
   if (account === null || account.status === "disabled" || resetCode === null || resetCode.purpose !== "reset") {
     // One scrypt evaluation either way, so the timing matches a real reset.
     await hashPassword(body.newPassword);
     services.limiter.recordLoginFailure(key);
-    recordAudit(services.db.connection, now, {
+    await recordAudit(services.db, now, {
       kind: "auth.reset_failed",
       outcome: "refused",
       ...(account === null ? {} : { accountId: account.id, deviceId: descriptor.deviceId }),
@@ -300,16 +298,16 @@ async function resetPassword(request: RelayRequest, services: RelayServices): Pr
     throw authRequired(RESET_CODE_INVALID);
   }
   const passwordHash = await hashPassword(body.newPassword);
-  services.db.tx("immediate", () => {
-    const connection = services.db.connection;
+  await services.db.tx(async (q) => {
     // The code goes first: a second reset with the same code finds it used.
-    const consumed = connection
-      .prepare("UPDATE setup_codes SET used_at = ? WHERE code_hash = ? AND used_at IS NULL")
-      .run(now, resetCode.codeHash);
-    if (Number(consumed.changes) !== 1) throw authRequired(RESET_CODE_INVALID);
-    connection.prepare("UPDATE accounts SET password_hash = ? WHERE id = ?").run(passwordHash, account.id);
-    revokeOtherDeviceSessions(services.db, { accountId: account.id, deviceId: descriptor.deviceId, now });
-    recordAudit(connection, now, {
+    const consumed = await q.query("UPDATE setup_codes SET used_at = $1 WHERE code_hash = $2 AND used_at IS NULL", [
+      now,
+      resetCode.codeHash,
+    ]);
+    if ((consumed.rowCount ?? 0) !== 1) throw authRequired(RESET_CODE_INVALID);
+    await q.query("UPDATE accounts SET password_hash = $1 WHERE id = $2", [passwordHash, account.id]);
+    await revokeOtherDeviceSessions(q, { accountId: account.id, deviceId: descriptor.deviceId, now });
+    await recordAudit(q, now, {
       kind: "auth.password_reset",
       outcome: "ok",
       accountId: account.id,
@@ -332,14 +330,13 @@ async function applyPassword(
   setupCode: SetupCodeRow | null,
   now: number,
 ): Promise<string | null> {
-  const connection = services.db.connection;
   if (setupCode !== null && setupCode.purpose === "reset") {
     // The reset code replaces the forgotten password; other devices lose access.
     const passwordHash = await hashPassword(password);
-    services.db.tx("immediate", () => {
-      connection.prepare("UPDATE accounts SET password_hash = ? WHERE id = ?").run(passwordHash, account.id);
-      connection.prepare("UPDATE setup_codes SET used_at = ? WHERE code_hash = ?").run(now, setupCode.codeHash);
-      revokeOtherDeviceSessions(services.db, { accountId: account.id, deviceId: descriptor.deviceId, now });
+    await services.db.tx(async (q) => {
+      await q.query("UPDATE accounts SET password_hash = $1 WHERE id = $2", [passwordHash, account.id]);
+      await q.query("UPDATE setup_codes SET used_at = $1 WHERE code_hash = $2", [now, setupCode.codeHash]);
+      await revokeOtherDeviceSessions(q, { accountId: account.id, deviceId: descriptor.deviceId, now });
     });
     return account.genesis_device_id;
   }
@@ -349,18 +346,24 @@ async function applyPassword(
     }
     // The code is marked used only when the genesis entry is written (§2.6).
     const passwordHash = await hashPassword(password);
-    services.db.tx("immediate", () => {
-      connection
-        .prepare("UPDATE accounts SET password_hash = ?, genesis_device_id = ? WHERE id = ?")
-        .run(passwordHash, descriptor.deviceId, account.id);
+    await services.db.tx(async (q) => {
+      await q.query("UPDATE accounts SET password_hash = $1, genesis_device_id = $2 WHERE id = $3", [
+        passwordHash,
+        descriptor.deviceId,
+        account.id,
+      ]);
     });
     return descriptor.deviceId;
   }
   if (!(await verifyPassword(password, account.password_hash))) {
     throw authRequired(CREDENTIALS_INCORRECT);
   }
-  if (setupCode !== null && setupCode.purpose === "activate" && ledgerHead(services.db, account.id) === null) {
-    connection.prepare("UPDATE accounts SET genesis_device_id = ? WHERE id = ?").run(descriptor.deviceId, account.id);
+  if (
+    setupCode !== null &&
+    setupCode.purpose === "activate" &&
+    (await ledgerHead(services.db, account.id)) === null
+  ) {
+    await services.db.query("UPDATE accounts SET genesis_device_id = $1 WHERE id = $2", [descriptor.deviceId, account.id]);
     return descriptor.deviceId;
   }
   return account.genesis_device_id;
@@ -404,10 +407,18 @@ interface SetupCodeRow {
   readonly purpose: SetupCodePurpose;
 }
 
-function findSetupCode(db: RelayDb, accountId: string, code: string, now: number): SetupCodeRow | null {
-  const row = db.connection
-    .prepare("SELECT code_hash, purpose, expires_at, used_at FROM setup_codes WHERE code_hash = ? AND account_id = ?")
-    .get(hashSetupCode(code), accountId);
+async function findSetupCode(
+  db: Queryable,
+  accountId: string,
+  code: string,
+  now: number,
+): Promise<SetupCodeRow | null> {
+  const row = (
+    await db.query("SELECT code_hash, purpose, expires_at, used_at FROM setup_codes WHERE code_hash = $1 AND account_id = $2", [
+      hashSetupCode(code),
+      accountId,
+    ])
+  ).rows[0];
   if (row === undefined) return null;
   if (row.used_at !== null && row.used_at !== undefined) return null;
   if (Number(row.expires_at) <= now) return null;
@@ -416,17 +427,21 @@ function findSetupCode(db: RelayDb, accountId: string, code: string, now: number
   return { codeHash: String(row.code_hash), purpose };
 }
 
-function findAccountByEmail(db: RelayDb, email: string): AccountRow | null {
-  const row = db.connection
-    .prepare("SELECT id, email, password_hash, status, genesis_device_id FROM accounts WHERE email = ?")
-    .get(email);
+async function findAccountByEmail(db: Queryable, email: string): Promise<AccountRow | null> {
+  const row = (
+    await db.query("SELECT id, email, password_hash, status, genesis_device_id FROM accounts WHERE email = $1", [
+      email,
+    ])
+  ).rows[0];
   return row === undefined ? null : toAccountRow(row);
 }
 
-function findAccountById(db: RelayDb, accountId: string): AccountRow | null {
-  const row = db.connection
-    .prepare("SELECT id, email, password_hash, status, genesis_device_id FROM accounts WHERE id = ?")
-    .get(accountId);
+async function findAccountById(db: Queryable, accountId: string): Promise<AccountRow | null> {
+  const row = (
+    await db.query("SELECT id, email, password_hash, status, genesis_device_id FROM accounts WHERE id = $1", [
+      accountId,
+    ])
+  ).rows[0];
   return row === undefined ? null : toAccountRow(row);
 }
 
@@ -445,12 +460,13 @@ function toAccountRow(row: Record<string, unknown>): AccountRow {
   };
 }
 
-function findDevice(db: RelayDb, accountId: string, deviceId: string): DeviceRow | null {
-  const row = db.connection
-    .prepare(
-      "SELECT device_id, sign_pub, noise_pub, wrap_pub, relay_state FROM devices WHERE account_id = ? AND device_id = ?",
+async function findDevice(db: Queryable, accountId: string, deviceId: string): Promise<DeviceRow | null> {
+  const row = (
+    await db.query(
+      "SELECT device_id, sign_pub, noise_pub, wrap_pub, relay_state FROM devices WHERE account_id = $1 AND device_id = $2",
+      [accountId, deviceId],
     )
-    .get(accountId, deviceId);
+  ).rows[0];
   if (row === undefined) return null;
   const state = String(row.relay_state);
   if (state !== "pending" && state !== "active" && state !== "blocked") {
@@ -465,25 +481,24 @@ function findDevice(db: RelayDb, accountId: string, deviceId: string): DeviceRow
   };
 }
 
-function countDevices(db: RelayDb, accountId: string): { total: number; pending: number } {
-  const row = db.connection
-    .prepare(
+async function countDevices(db: Queryable, accountId: string): Promise<{ total: number; pending: number }> {
+  const row = (
+    await db.query(
       `SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN relay_state = 'pending' THEN 1 ELSE 0 END), 0) AS pending
-       FROM devices WHERE account_id = ?`,
+       FROM devices WHERE account_id = $1`,
+      [accountId],
     )
-    .get(accountId);
+  ).rows[0];
   return { total: Number(row?.total ?? 0), pending: Number(row?.pending ?? 0) };
 }
 
 /** A new device row starts `pending`; only the trust chain makes it `active` (detailed design §2.5). */
-function insertDevice(connection: RelayDb["connection"], accountId: string, descriptor: DeviceDescriptor, now: number): void {
-  connection
-    .prepare(
-      `INSERT INTO devices (account_id, device_id, sign_pub, noise_pub, wrap_pub, label, platform, client_version,
-                            relay_state, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 'pending', ?)`,
-    )
-    .run(
+async function insertDevice(db: Queryable, accountId: string, descriptor: DeviceDescriptor, now: number): Promise<void> {
+  await db.query(
+    `INSERT INTO devices (account_id, device_id, sign_pub, noise_pub, wrap_pub, label, platform, client_version,
+                          relay_state, created_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, NULL, 'pending', $8)`,
+    [
       accountId,
       descriptor.deviceId,
       descriptor.signPub,
@@ -493,17 +508,23 @@ function insertDevice(connection: RelayDb["connection"], accountId: string, desc
       descriptor.label,
       descriptor.platform,
       now,
-    );
+    ],
+  );
 }
 
 /** The body every successful login, registration and refresh returns (detailed design §2.5 step 9). */
-export function tokenResponseBody(db: RelayDb, accountId: string, deviceId: string, tokens: IssuedTokens): TokenResponse {
-  const account = findAccountById(db, accountId);
-  const device = findDevice(db, accountId, deviceId);
+export async function tokenResponseBody(
+  db: Queryable,
+  accountId: string,
+  deviceId: string,
+  tokens: IssuedTokens,
+): Promise<TokenResponse> {
+  const account = await findAccountById(db, accountId);
+  const device = await findDevice(db, accountId, deviceId);
   if (account === null || device === null) {
     throw new Error("the relay issued tokens for an account or device row that does not exist");
   }
-  const head = ledgerHead(db, accountId);
+  const head = await ledgerHead(db, accountId);
   return {
     accessToken: tokens.accessToken,
     refreshToken: tokens.refreshToken,

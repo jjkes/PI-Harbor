@@ -53,8 +53,8 @@ export interface OverviewView {
   readonly listen: string;
   readonly uptimeMs: number;
   readonly counts: OverviewCounts;
-  /** `null` when the database file could not be read (an in-memory database, an unreadable directory). */
-  readonly dbFileBytes: number | null;
+  /** Which database the relay uses; PostgreSQL is external to this host. */
+  readonly database: string;
   readonly audit: readonly AuditRowView[];
   readonly flash: Flash | null;
 }
@@ -256,13 +256,8 @@ ${flashOf(view.flash)}
 <div class="info-item"><dt>运行时长</dt><dd>${escapeHtml(formatDuration(view.uptimeMs))}</dd></div>
 <div class="info-item"><dt>监听地址</dt><dd class="mono">${escapeHtml(view.listen)}</dd></div>
 <div class="info-item"><dt>公开地址</dt><dd class="mono">${escapeHtml(view.publicOrigin)}</dd></div>
-<div class="info-item"><dt>数据库文件</dt><dd>${escapeHtml(view.dbFileBytes === null ? "—" : formatBytes(view.dbFileBytes))}</dd></div>
+<div class="info-item"><dt>数据库</dt><dd>${escapeHtml(view.database)}</dd></div>
 </dl>
-</section>
-<section class="panel backup-panel">
-<h2>备份</h2>
-${postForm(`${view.path}/backup`, "立即备份", undefined, "primary")}
-<p class="note">在线备份写到数据目录下的 backups/，只保留最近 7 份；恢复要停服务并替换数据库文件。</p>
 </section>
 </div>
 <section class="panel">

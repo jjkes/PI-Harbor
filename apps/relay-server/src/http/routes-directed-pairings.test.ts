@@ -48,7 +48,7 @@ async function signIn(
 /** A trusted Host with a Host ID, a pending controller and a second pending device. */
 async function account(relay: TestRelay): Promise<Account> {
   const credentials = { email: `directed-${relay.dataDir.length}-${Math.random().toString(36).slice(2)}@example.com`, password: TEST_PASSWORD };
-  const { code: setupCode } = createAccount({ db: relay.db, now }, credentials.email);
+  const { code: setupCode } = await createAccount({ db: relay.db, now }, credentials.email);
   if (!setupCode) throw new Error("expected an activation code");
   const host = createTestDevice({ label: "Work Mac", platform: "desktop", hostId: "host_primary" });
   const hostTokens = await signIn(relay, host, credentials, setupCode);
@@ -283,8 +283,8 @@ it("resets a password only with an unused reset code and never signs in", async 
   relay.setNow(now());
   const { credentials, accountId, host, hostToken, controllerToken } = await account(relay);
   const context = { db: relay.db, now };
-  const resetCode = issueSetupCode(context, accountId, "reset").code;
-  const activationCode = issueSetupCode(context, accountId, "activate").code;
+  const resetCode = (await issueSetupCode(context, accountId, "reset")).code;
+  const activationCode = (await issueSetupCode(context, accountId, "activate")).code;
   if (!resetCode || !activationCode) throw new Error("expected codes");
 
   const fresh = createTestDevice({ label: "New phone", platform: "android", hostId: null });

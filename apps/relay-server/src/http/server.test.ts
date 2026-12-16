@@ -91,12 +91,12 @@ describe("relay HTTP transport", () => {
 
   it("hides an unexpected failure behind RELAY_INTERNAL and the request id", async () => {
     const relay = await start();
-    relay.db.connection.exec("DROP TABLE devices");
+    await relay.db.query("DROP TABLE devices CASCADE");
     const response = await relay.request("/v1/devices", { token: "pra_not-a-real-token" });
     expect(response.status).toBe(500);
     const body = errorOf(response);
     expect(body.code).toBe("RELAY_INTERNAL");
     expect(body.requestId).toBe(response.headers.get("x-request-id"));
-    expect(body.message).not.toMatch(/sqlite|devices|table/i);
+    expect(body.message).not.toMatch(/postgres|devices|table/i);
   });
 });

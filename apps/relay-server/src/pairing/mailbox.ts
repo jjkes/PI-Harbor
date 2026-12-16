@@ -9,8 +9,9 @@
  * creator's discovery, and it answers with `DELETE`.
  */
 import type { LinkFrame, PairingAccept, PairingJoin, PairingState, PairingStatus } from "@pi-harbor/shared/relay";
+import { recordAudit } from "../audit/events.js";
 import type { AuthContext } from "../auth/tokens.js";
-import type { RelayDb } from "../db/relay-db.js";
+import type { Queryable, RelayDb } from "../db/relay-db.js";
 import { isoTimestamp } from "../http/context.js";
 import { badRequest, RelayHttpError, rateLimited } from "../http/errors.js";
 
@@ -37,14 +38,14 @@ export interface PairingMailboxOptions {
 }
 
 export interface PairingMailbox {
-  create(auth: AuthContext, pairingId: string): PairingStatus;
-  join(auth: AuthContext, pairingId: string, join: PairingJoin): PairingStatus;
-  accept(auth: AuthContext, pairingId: string, accept: PairingAccept): PairingStatus;
-  read(auth: AuthContext, pairingId: string): PairingStatus;
+  create(auth: AuthContext, pairingId: string): Promise<PairingStatus>;
+  join(auth: AuthContext, pairingId: string, join: PairingJoin): Promise<PairingStatus>;
+  accept(auth: AuthContext, pairingId: string, accept: PairingAccept): Promise<PairingStatus>;
+  read(auth: AuthContext, pairingId: string): Promise<PairingStatus>;
   /** The creator gives up (or rejects a bad `mac1`); the joiner is told. */
-  close(auth: AuthContext, pairingId: string): PairingStatus;
+  close(auth: AuthContext, pairingId: string): Promise<PairingStatus>;
   /** One sweeper pass: expire, tell both sides, delete day-old rows. Returns expired rows. */
-  sweep(): number;
+  sweep(): Promise<number>;
 }
 
 interface MailboxRow {
@@ -69,57 +70,23 @@ interface DeviceRow {
 
 const SELECT_MAILBOX = `SELECT pairing_id, account_id, creator_device_id, joiner_device_id, state,
        join_json, accept_json, expires_at
-  FROM pairings WHERE pairing_id = ?`;
+  FROM pairings WHERE pairing_id = $1`;
 
 const SELECT_DEVICE = `SELECT label, platform, sign_pub, noise_pub, wrap_pub, relay_state
-  FROM devices WHERE account_id = ? AND device_id = ?`;
+  FROM devices WHERE account_id = $1 AND device_id = $2`;
 
 /** Mailboxes a sweep may expire: still live now, past their deadline. */
 const SELECT_EXPIRED = `SELECT pairing_id, account_id, creator_device_id, joiner_device_id, state
-  FROM pairings WHERE state IN ('created','joined') AND expires_at <= ?`;
+  FROM pairings WHERE state IN ('created','joined') AND expires_at <= $1`;
 
 /**
- * The pairing mailbox over the relay database. Every method is a synchronous
- * transaction body: the HTTP layer decides authentication, this module decides
- * the state machine.
+ * The pairing mailbox over the relay database. Every method is a transaction
+ * body: the HTTP layer decides authentication, this module decides the state
+ * machine.
  */
 export function createPairingMailbox(options: PairingMailboxOptions): PairingMailbox {
   const { db, now, notify } = options;
 
-  const selectMailbox = db.connection.prepare(SELECT_MAILBOX);
-  const selectDevice = db.connection.prepare(SELECT_DEVICE);
-  const selectExpired = db.connection.prepare(SELECT_EXPIRED);
-  const countLive = db.connection.prepare(
-    "SELECT COUNT(*) AS n FROM pairings WHERE account_id = ? AND state IN ('created','joined') AND expires_at > ?",
-  );
-  const insertMailbox = db.connection.prepare(
-    `INSERT INTO pairings (pairing_id, account_id, creator_device_id, state, expires_at, created_at)
-     VALUES (?, ?, ?, 'created', ?, ?)`,
-  );
-  const markJoined = db.connection.prepare(
-    "UPDATE pairings SET state = 'joined', joiner_device_id = ?, join_json = ? WHERE pairing_id = ? AND state = 'created'",
-  );
-  const markAccepted = db.connection.prepare(
-    "UPDATE pairings SET state = 'accepted', accept_json = ? WHERE pairing_id = ? AND state = 'joined'",
-  );
-  const markClosed = db.connection.prepare(
-    "UPDATE pairings SET state = 'closed' WHERE pairing_id = ? AND state IN ('created','joined')",
-  );
-  const markExpired = db.connection.prepare(
-    "UPDATE pairings SET state = 'expired' WHERE pairing_id = ? AND state IN ('created','joined')",
-  );
-  const deleteOld = db.connection.prepare("DELETE FROM pairings WHERE expires_at <= ?");
-  const headExists = db.connection.prepare(
-    "SELECT 1 AS hit FROM ledger_entries WHERE account_id = ? AND entry_hash = ?",
-  );
-  const deviceAdmitted = db.connection.prepare(
-    `SELECT 1 AS hit FROM ledger_entries
-      WHERE account_id = ? AND kind = 'device.add'
-        AND json_extract(body_json, '$.body.device.deviceId') = ?`,
-  );
-  const insertAudit = db.connection.prepare(
-    "INSERT INTO audit_events (account_id, device_id, kind, peer_device_id, outcome, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-  );
   /**
    * A mailbox that is gone, foreign, or past its deadline is one answer: 404
    * `PAIRING_EXPIRED`. The code is what the client turns into its `expired`
@@ -133,10 +100,6 @@ export function createPairingMailbox(options: PairingMailboxOptions): PairingMai
     });
   }
 
-  function audit(row: { accountId: string; deviceId: string; peer: string | null }, kind: string, at: number): void {
-    insertAudit.run(row.accountId, row.deviceId, kind, row.peer, "ok", at);
-  }
-
   function toStatus(row: MailboxRow): PairingStatus {
     return {
       pairingId: row.pairingId,
@@ -147,8 +110,8 @@ export function createPairingMailbox(options: PairingMailboxOptions): PairingMai
     };
   }
 
-  function readRow(pairingId: string): MailboxRow | null {
-    const stored = selectMailbox.get(pairingId) as Record<string, unknown> | undefined;
+  async function readRow(q: Queryable, pairingId: string): Promise<MailboxRow | null> {
+    const stored = (await q.query(SELECT_MAILBOX, [pairingId])).rows[0];
     if (stored === undefined) return null;
     const state = String(stored.state);
     if (!isPairingState(state)) throw new Error(`the relay database holds an unknown mailbox state: ${state}`);
@@ -169,8 +132,13 @@ export function createPairingMailbox(options: PairingMailboxOptions): PairingMai
     };
   }
 
-  function liveRow(auth: AuthContext, pairingId: string, expected: readonly PairingState[]): MailboxRow {
-    const row = readRow(pairingId);
+  async function liveRow(
+    q: Queryable,
+    auth: AuthContext,
+    pairingId: string,
+    expected: readonly PairingState[],
+  ): Promise<MailboxRow> {
+    const row = await readRow(q, pairingId);
     if (row === null || row.accountId !== auth.accountId) throw pairingExpired();
     if (!expected.includes(row.state)) throw pairingExpired();
     if (row.expiresAt <= now()) throw pairingExpired();
@@ -179,38 +147,53 @@ export function createPairingMailbox(options: PairingMailboxOptions): PairingMai
 
   return {
     create(auth, pairingId) {
-      return db.tx("immediate", () => {
+      return db.tx(async (q) => {
         const at = now();
         // An id that already exists is the client reusing a code or racing its
         // own retry: one answer, and the design names it PAIRING_EXPIRED.
-        if (selectMailbox.get(pairingId) !== undefined) {
+        if ((await q.query("SELECT 1 AS hit FROM pairings WHERE pairing_id = $1", [pairingId])).rows[0] !== undefined) {
           throw new RelayHttpError({
             status: 409,
             code: "PAIRING_EXPIRED",
             message: "this pairing id is already in use",
           });
         }
-        const live = Number((countLive.get(auth.accountId, at) as { n: number }).n);
+        const countRow = (
+          await q.query(
+            "SELECT COUNT(*) AS n FROM pairings WHERE account_id = $1 AND state IN ('created','joined') AND expires_at > $2",
+            [auth.accountId, at],
+          )
+        ).rows[0];
+        const live = Number(countRow?.n ?? 0);
         if (live >= MAX_LIVE_MAILBOXES) {
           throw rateLimited("RELAY_RATE_LIMITED", "two pairing mailboxes are already open for this account", LIVE_CAP_RETRY_MS);
         }
         const expiresAt = at + MAILBOX_TTL_MS;
-        insertMailbox.run(pairingId, auth.accountId, auth.deviceId, expiresAt, at);
-        audit({ accountId: auth.accountId, deviceId: auth.deviceId, peer: null }, "pairing.created", at);
-        const created = readRow(pairingId);
+        await q.query(
+          `INSERT INTO pairings (pairing_id, account_id, creator_device_id, state, expires_at, created_at)
+           VALUES ($1, $2, $3, 'created', $4, $5)`,
+          [pairingId, auth.accountId, auth.deviceId, expiresAt, at],
+        );
+        await recordAudit(q, at, {
+          kind: "pairing.created",
+          outcome: "ok",
+          accountId: auth.accountId,
+          deviceId: auth.deviceId,
+        });
+        const created = await readRow(q, pairingId);
         if (created === null) throw new Error("the pairing mailbox vanished inside its own transaction");
         return toStatus(created);
       });
     },
 
     join(auth, pairingId, join) {
-      return db.tx("immediate", () => {
+      return db.tx(async (q) => {
         const at = now();
         // Only a device the ledger has not admitted yet may join; anything else
         // gets the same 404, so a probe cannot learn whether the id exists.
         if (auth.relayState !== "pending") throw pairingExpired();
-        const row = liveRow(auth, pairingId, ["created"]);
-        const device = selectDevice.get(auth.accountId, auth.deviceId) as Record<string, unknown> | undefined;
+        const row = await liveRow(q, auth, pairingId, ["created"]);
+        const device = (await q.query(SELECT_DEVICE, [auth.accountId, auth.deviceId])).rows[0];
         if (device === undefined) throw pairingExpired();
         const stored = toDeviceRow(device);
         if (join.descriptor.deviceId !== auth.deviceId) {
@@ -219,55 +202,87 @@ export function createPairingMailbox(options: PairingMailboxOptions): PairingMai
         if (!descriptorMatches(join.descriptor, stored)) {
           throw badRequest("the descriptor does not match this device");
         }
-        markJoined.run(auth.deviceId, JSON.stringify(join), pairingId);
-        audit({ accountId: auth.accountId, deviceId: auth.deviceId, peer: row.creatorDeviceId }, "pairing.joined", at);
+        await q.query(
+          "UPDATE pairings SET state = 'joined', joiner_device_id = $1, join_json = $2 WHERE pairing_id = $3 AND state = 'created'",
+          [auth.deviceId, JSON.stringify(join), pairingId],
+        );
+        await recordAudit(q, at, {
+          kind: "pairing.joined",
+          outcome: "ok",
+          accountId: auth.accountId,
+          deviceId: auth.deviceId,
+          peerDeviceId: row.creatorDeviceId,
+        });
         notify(auth.accountId, row.creatorDeviceId, {
           type: "pairing.event",
           pairingId,
           event: "joined",
         });
-        const joined = readRow(pairingId);
+        const joined = await readRow(q, pairingId);
         if (joined === null) throw new Error("the pairing mailbox vanished inside its own transaction");
         return toStatus(joined);
       });
     },
 
     accept(auth, pairingId, accept) {
-      return db.tx("immediate", () => {
+      return db.tx(async (q) => {
         const at = now();
-        const row = liveRow(auth, pairingId, ["joined"]);
+        const row = await liveRow(q, auth, pairingId, ["joined"]);
         // Only the creator accepts; the joiner reads the same state with GET.
         if (row.creatorDeviceId !== auth.deviceId) throw pairingExpired();
         if (row.joinerDeviceId === null) throw pairingExpired();
-        if (headExists.get(auth.accountId, accept.headHash) === undefined) {
+        const head = (
+          await q.query("SELECT 1 AS hit FROM ledger_entries WHERE account_id = $1 AND entry_hash = $2", [
+            auth.accountId,
+            accept.headHash,
+          ])
+        ).rows[0];
+        if (head === undefined) {
           throw new RelayHttpError({
             status: 409,
             code: "LEDGER_CONFLICT",
             message: "the head the creator names is not on this account's chain",
           });
         }
-        if (deviceAdmitted.get(auth.accountId, row.joinerDeviceId) === undefined) {
+        const admitted = (
+          await q.query(
+            `SELECT 1 AS hit FROM ledger_entries
+              WHERE account_id = $1 AND kind = 'device.add'
+                AND (body_json::jsonb #>> '{body,device,deviceId}') = $2`,
+            [auth.accountId, row.joinerDeviceId],
+          )
+        ).rows[0];
+        if (admitted === undefined) {
           throw new RelayHttpError({
             status: 409,
             code: "LEDGER_CONFLICT",
             message: "the ledger does not admit the joining device yet",
           });
         }
-        markAccepted.run(JSON.stringify(accept), pairingId);
-        audit({ accountId: auth.accountId, deviceId: auth.deviceId, peer: row.joinerDeviceId }, "pairing.accepted", at);
+        await q.query("UPDATE pairings SET state = 'accepted', accept_json = $1 WHERE pairing_id = $2 AND state = 'joined'", [
+          JSON.stringify(accept),
+          pairingId,
+        ]);
+        await recordAudit(q, at, {
+          kind: "pairing.accepted",
+          outcome: "ok",
+          accountId: auth.accountId,
+          deviceId: auth.deviceId,
+          peerDeviceId: row.joinerDeviceId,
+        });
         notify(auth.accountId, row.joinerDeviceId, {
           type: "pairing.event",
           pairingId,
           event: "accepted",
         });
-        const accepted = readRow(pairingId);
+        const accepted = await readRow(q, pairingId);
         if (accepted === null) throw new Error("the pairing mailbox vanished inside its own transaction");
         return toStatus(accepted);
       });
     },
 
-    read(auth, pairingId) {
-      const row = readRow(pairingId);
+    async read(auth, pairingId) {
+      const row = await readRow(db, pairingId);
       if (row === null || row.accountId !== auth.accountId) throw pairingExpired();
       // Both ends may poll; any third device of the account may not.
       if (row.creatorDeviceId !== auth.deviceId && row.joinerDeviceId !== auth.deviceId) throw pairingExpired();
@@ -275,15 +290,25 @@ export function createPairingMailbox(options: PairingMailboxOptions): PairingMai
     },
 
     close(auth, pairingId) {
-      return db.tx("immediate", () => {
+      return db.tx(async (q) => {
         const at = now();
-        const row = readRow(pairingId);
+        const row = await readRow(q, pairingId);
         if (row === null || row.accountId !== auth.accountId || row.creatorDeviceId !== auth.deviceId) {
           throw pairingExpired();
         }
-        const changed = Number(markClosed.run(pairingId).changes) > 0;
+        const closedResult = await q.query(
+          "UPDATE pairings SET state = 'closed' WHERE pairing_id = $1 AND state IN ('created','joined')",
+          [pairingId],
+        );
+        const changed = (closedResult.rowCount ?? 0) > 0;
         if (changed) {
-          audit({ accountId: auth.accountId, deviceId: auth.deviceId, peer: row.joinerDeviceId }, "pairing.closed", at);
+          await recordAudit(q, at, {
+            kind: "pairing.closed",
+            outcome: "ok",
+            accountId: auth.accountId,
+            deviceId: auth.deviceId,
+            peerDeviceId: row.joinerDeviceId,
+          });
           if (row.joinerDeviceId !== null) {
             notify(auth.accountId, row.joinerDeviceId, {
               type: "pairing.event",
@@ -292,7 +317,7 @@ export function createPairingMailbox(options: PairingMailboxOptions): PairingMai
             });
           }
         }
-        const closed = readRow(pairingId);
+        const closed = await readRow(q, pairingId);
         if (closed === null) throw new Error("the pairing mailbox vanished inside its own transaction");
         // Already finished is not an error: the creator's retry must be safe.
         return toStatus(closed);
@@ -300,12 +325,16 @@ export function createPairingMailbox(options: PairingMailboxOptions): PairingMai
     },
 
     sweep() {
-      return db.tx("immediate", () => {
+      return db.tx(async (q) => {
         const at = now();
         let expired = 0;
-        const stale = selectExpired.all(at) as Array<Record<string, unknown>>;
+        const stale = (await q.query(SELECT_EXPIRED, [at])).rows;
         for (const stored of stale) {
-          if (Number(markExpired.run(String(stored.pairing_id)).changes) === 0) continue;
+          const expiredResult = await q.query(
+            "UPDATE pairings SET state = 'expired' WHERE pairing_id = $1 AND state IN ('created','joined')",
+            [String(stored.pairing_id)],
+          );
+          if ((expiredResult.rowCount ?? 0) === 0) continue;
           expired += 1;
           const accountId = String(stored.account_id);
           const creator = String(stored.creator_device_id);
@@ -313,13 +342,19 @@ export function createPairingMailbox(options: PairingMailboxOptions): PairingMai
             stored.joiner_device_id === null || stored.joiner_device_id === undefined
               ? null
               : String(stored.joiner_device_id);
-          insertAudit.run(accountId, creator, "pairing.expired", joiner, "ok", at);
+          await recordAudit(q, at, {
+            kind: "pairing.expired",
+            outcome: "ok",
+            accountId,
+            deviceId: creator,
+            peerDeviceId: joiner,
+          });
           notify(accountId, creator, { type: "pairing.event", pairingId: String(stored.pairing_id), event: "closed" });
           if (joiner !== null) {
             notify(accountId, joiner, { type: "pairing.event", pairingId: String(stored.pairing_id), event: "closed" });
           }
         }
-        deleteOld.run(at - MAILBOX_RETENTION_MS);
+        await q.query("DELETE FROM pairings WHERE expires_at <= $1", [at - MAILBOX_RETENTION_MS]);
         return expired;
       });
     },
