@@ -8,7 +8,7 @@ import {
   type Theme as NavigationTheme,
 } from "@react-navigation/native";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { StatusBar, useColorScheme, useWindowDimensions, View } from "react-native";
+import { KeyboardAvoidingView, StatusBar, useColorScheme, useWindowDimensions } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { useAccount } from "../features/account/use-account";
 import { useHosts } from "../features/hosts/use-hosts";
@@ -90,7 +90,8 @@ export function App() {
       <SafeAreaView style={{ flex: 1, backgroundColor: p.background }} edges={["top", "left", "right"]}>
         {ready && <NotificationBanners banners={notifications.banners} onOpen={openBanner}
           onDismiss={notifications.dismiss} t={t} theme={theme} />}
-        <View style={{ flex: 1 }}>
+        {/* Edge-to-edge keeps the window full height even with adjustResize. */}
+        <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
           <NavigationContainer ref={navigationRef} theme={navigationTheme}>
             <Tabs.Navigator initialRouteName="sessions" screenOptions={({ route }) => ({
               headerShown: false,
@@ -122,7 +123,7 @@ export function App() {
               </Tabs.Screen>
             </Tabs.Navigator>
           </NavigationContainer>
-        </View>
+        </KeyboardAvoidingView>
         <SignInSheet account={account} t={t} theme={theme} visible={signInOpen} onClose={closeSheets}
           onRecover={openRecovery} />
         <RecoverySheet account={account} t={t} theme={theme} visible={recoveryOpen} onClose={closeSheets}

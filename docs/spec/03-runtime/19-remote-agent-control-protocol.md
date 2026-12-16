@@ -63,6 +63,10 @@ and empty listings. Opening a computer groups sessions by status and shows the
 mode and permission level. The reader separates messages, thinking and tools.
 Show known translated errors or direct the user to the computer, never raw
 remote diagnostics. Only a negotiated controller sees the multiline composer.
+On Android, keep the composer and its action button above the on-screen
+keyboard as its height changes. Keep account sheet fields reachable by
+scrolling. Dismissing the keyboard restores the available space without
+clearing the draft.
 Signing out from Settings or the account gate requires a confirmation naming
 the account when available. Dismissing it leaves the connection unchanged.
 Return to sign-in with confirmation only after successful local sign-out.

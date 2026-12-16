@@ -16483,7 +16483,15 @@ browser milestones are scheduled.
       empty state before any usage. While running with an empty draft verify
       stop occupies the send button slot; with a draft verify send/queue is
       shown instead. Verify pending approvals and questions stay docked above
-      the composer. Change appearance and restart.
+      the composer. With the on-screen keyboard enabled, focus the composer,
+      type a multiline draft and change keyboard height. The input and send
+      button stay above the keyboard. Dismiss it: the draft remains and the
+      bottom tabs return without a gap. Check the same keyboard avoidance
+      in the sign-in and recovery sheets, scrolling to reach lower fields.
+      On an Android 16 emulator in English with `adb` on PATH and the keyboard
+      dismissed, run `python3 scripts/e2e/android-keyboard.py SERIAL composer`
+      in an idle writable conversation and repeat with `sign-in` in the open
+      sign-in sheet. Change appearance and restart.
   30. Test sign-out from Settings and while waiting for authorization. Check the
       account shown in the sheet. Cancel and Android Back must not sign out.
       Confirm once and verify the sign-in screen and signed-out notice, with

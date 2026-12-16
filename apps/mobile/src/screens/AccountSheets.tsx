@@ -1,6 +1,6 @@
 import { EMAIL_MAX_LENGTH, PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from "@pi-harbor/shared/relay";
 import { type ReactNode, useRef, useState } from "react";
-import { ActivityIndicator, Image, Keyboard, Modal, Pressable, ScrollView, StyleSheet, Text, type TextInput, View } from "react-native";
+import { ActivityIndicator, Image, Keyboard, KeyboardAvoidingView, Modal, Pressable, ScrollView, StyleSheet, Text, type TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { displayName } from "../../app.json";
 import brand from "../app/brand.png";
@@ -32,7 +32,7 @@ function Sheet({ theme, t, visible, onClose, children }: SheetProps) {
   if (!visible) return null;
   return (
     <Modal transparent animationType="slide" onRequestClose={onClose}>
-      <View style={styles.overlay}>
+      <KeyboardAvoidingView style={styles.overlay} behavior="padding">
         <Pressable style={StyleSheet.absoluteFill} accessible={false} onPress={onClose} />
         <ScrollView style={[styles.sheet, { backgroundColor: theme.palette.surface }]}
           contentContainerStyle={[styles.content, { paddingBottom: bottom + spacing.lg }]}
@@ -46,7 +46,7 @@ function Sheet({ theme, t, visible, onClose, children }: SheetProps) {
           </View>
           {children}
         </ScrollView>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }

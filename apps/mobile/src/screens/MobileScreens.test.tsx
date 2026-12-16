@@ -32,7 +32,7 @@ vi.mock("react-native", () => ({
   View: "View", Text: "Text", Switch: "Switch", Pressable: "Pressable", TextInput: "TextInput",
   ScrollView: "ScrollView", FlatList: "FlatList", ActivityIndicator: "ActivityIndicator", Modal: "Modal", Image: "Image",
   StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1, absoluteFill: {} },
-  Alert: { alert: native.alert }, Keyboard: { dismiss: vi.fn() }, NativeModules: {},
+  Alert: { alert: native.alert }, Keyboard: { dismiss: vi.fn() }, KeyboardAvoidingView: "KeyboardAvoidingView", NativeModules: {},
   Platform: {}, AppState: { currentState: "active", addEventListener: () => ({ remove: vi.fn() }) },
   PanResponder: { create: () => ({ panHandlers: {} }) },
   Linking: { openURL: vi.fn(async () => {}) },
