@@ -65,6 +65,7 @@ export {
   RelayError,
   type RelayErrorInit,
   type RelayErrorMarker,
+  relayErrorDetail,
   retryAfterMsOf,
   toRelayError,
 } from "./errors.js";

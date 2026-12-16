@@ -144,6 +144,7 @@ export function DevicesScreen({ account, t, theme, onOpenSignIn, onOpenRecovery,
         </Notice>
       )}
       {account.failureKey && <Notice theme={theme} tone="danger">{t(account.failureKey)}</Notice>}
+      {account.failureDetail && <Caption theme={theme}>{account.failureDetail}</Caption>}
 
       <View style={divider}>
         <GroupHeading theme={theme}>{t("mobile.devices.self")}</GroupHeading>

@@ -111,7 +111,7 @@ it("ignores unconfirmed sharing and notifies the same account service after a sa
   }
 });
 
-it("submits once, reports a network failure without raw details and allows a manual retry", async () => {
+it("submits once, reports a network failure with its detail and allows a manual retry", async () => {
   mount.update.mockClear();
   const documents = { get: async () => null, put: vi.fn(), delete: vi.fn() };
   const fetch = vi.fn(async () => { throw new TypeError("private transport diagnostic"); });
@@ -130,7 +130,8 @@ it("submits once, reports a network failure without raw details and allows a man
     await Promise.all([controller.signIn(input), controller.signIn(input)]);
     expect(fetch).toHaveBeenCalledOnce();
     expect(mount.update).toHaveBeenCalledWith("settings.account.errors.unavailable");
-    expect(mount.update).not.toHaveBeenCalledWith(expect.stringContaining("private transport diagnostic"));
+    expect(mount.update).toHaveBeenCalledWith(expect.stringContaining("RELAY_CLIENT_UNREACHABLE"));
+    expect(mount.update).toHaveBeenCalledWith(expect.stringContaining("private transport diagnostic"));
     await controller.signIn(input);
     expect(fetch).toHaveBeenCalledTimes(2);
   } finally {
@@ -159,5 +160,29 @@ it("keeps a bell tap and an A-12 switch from overwriting each other", async () =
   } finally {
     for (const cleanup of mount.cleanup.splice(0)) cleanup();
     start.mockRestore();
+  }
+});
+
+it("shows the relay code, HTTP status and message when a sign-in fails", async () => {
+  mount.update.mockClear();
+  const documents = { get: async () => null, put: vi.fn(), delete: vi.fn() };
+  const fetch = vi.fn(async () => new Response("<html>502 Bad Gateway</html>", {
+    status: 502,
+    headers: { "content-type": "text/html" },
+  }));
+  vi.stubGlobal("fetch", fetch);
+  try {
+    const controller = useAccount({ documents });
+    await vi.waitFor(() =>
+      expect(mount.update).toHaveBeenCalledWith(expect.objectContaining({ service: expect.anything() })),
+    );
+    await controller.signIn({ email: "phone@example.com", password: "test-password" });
+    expect(mount.update).toHaveBeenCalledWith("settings.account.errors.generic");
+    expect(mount.update).toHaveBeenCalledWith(
+      "RELAY_BAD_REQUEST · HTTP 502 · relay answered HTTP 502 without a readable error body",
+    );
+  } finally {
+    for (const cleanup of mount.cleanup.splice(0)) cleanup();
+    vi.unstubAllGlobals();
   }
 });

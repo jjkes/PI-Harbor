@@ -82,7 +82,7 @@ function controller(gate: AccountGate): AccountController {
       signedIn: gate.kind !== "signIn" && gate.kind !== "starting",
       accountState: null, ownFingerprint: null, ownDeviceId: null, deviceLabel: null, devices: [], hosts: [],
     },
-    busy: false, failureKey: null, noticeKey: null, signInEmail: null, storageUsable: true,
+    busy: false, failureKey: null, failureDetail: null, noticeKey: null, signInEmail: null, storageUsable: true,
     capabilities: { directedPairing: true, passwordReset: true },
     settings: defaultSettings,
     controlCode: { kind: "idle" }, leaveCodeSurface: vi.fn(), generateControlCode: vi.fn(),
@@ -122,8 +122,8 @@ it("retries a failed account restore from Sessions without showing the endpoint 
 
 it("keeps the relay off sign-in, catches typos, hides the password and clears stale errors on edit", async () => {
   const account = controller({ kind: "signIn" });
-  const form = (failureKey: string | null) => (
-    <SignInSheet {...base} visible account={{ ...account, failureKey }} onClose={vi.fn()} onRecover={vi.fn()} />
+  const form = (failureKey: string | null, failureDetail: string | null = null) => (
+    <SignInSheet {...base} visible account={{ ...account, failureKey, failureDetail }} onClose={vi.fn()} onRecover={vi.fn()} />
   );
   await show(form(null));
   expect(content()).not.toContain("Example relay");
@@ -143,10 +143,13 @@ it("keeps the relay off sign-in, catches typos, hides the password and clears st
   expect(account.signIn).toHaveBeenCalledWith({ email: "phone@example.com", password: " keep spaces " });
   expect(control(password)?.props.secureTextEntry).toBe(true);
   const error = "settings.account.errors.auth";
-  await act(() => screen.update(form(error)));
+  const detail = "RELAY_AUTH_REQUIRED · HTTP 401 · credentials are incorrect";
+  await act(() => screen.update(form(error, detail)));
   expect(content()).toContain(t(error));
+  expect(content()).toContain(detail);
   await type(password, "new password");
   expect(content()).not.toContain(t(error));
+  expect(content()).not.toContain(detail);
 });
 
 it.each(["ready", "waitingForDesktop"] as const)("confirms sign-out for the current account from %s", async kind => {
@@ -242,7 +245,7 @@ it("distinguishes disabled sharing from a missing computer and offers settings",
   expect(content()).not.toContain(t("mobile.sharingOff"));
 });
 
-it("waits for sharing consent and reports a failed preference save without exposing native errors", async () => {
+it("waits for sharing consent and shows the detail of a failed preference save", async () => {
   const account = controller({ kind: "ready" });
   vi.mocked(account.setSharing).mockRejectedValueOnce(new Error("private native error"));
   await show(<SettingsScreen {...settingsBase} account={account} />);
@@ -253,7 +256,7 @@ it("waits for sharing consent and reports a failed preference save without expos
   expect(account.setSharing).toHaveBeenCalledWith(true);
   expect(toggle()?.props.value).toBe(false);
   expect(content()).toContain(t("settings.account.errors.generic"));
-  expect(content()).not.toContain("private native error");
+  expect(content()).toContain("Error: private native error");
   await press(t("settings.themeDark"));
   expect(account.setTheme).toHaveBeenCalledWith("dark");
 });
@@ -281,7 +284,7 @@ it("pins a UI language from Settings and reports a failed save", async () => {
   await press("简体中文");
   expect(account.setLanguage).toHaveBeenCalledWith("zh-CN");
   expect(content()).toContain(t("settings.account.errors.generic"));
-  expect(content()).not.toContain("private native error");
+  expect(content()).toContain("Error: private native error");
 });
 
 function notificationsController(

@@ -88,7 +88,7 @@ function controller(overrides: Partial<AccountController> = {}): AccountControll
     },
     createHostLink: () => null,
     settings: defaultSettings,
-    busy: false, failureKey: null, noticeKey: null, signInEmail: null, storageUsable: true,
+    busy: false, failureKey: null, failureDetail: null, noticeKey: null, signInEmail: null, storageUsable: true,
     capabilities: { directedPairing: true, passwordReset: true },
     controlCode: { kind: "idle" },
     directed: { requests: [], code: null, busy: false, failureKey: null, stale: false, loaded: true, granted: null },

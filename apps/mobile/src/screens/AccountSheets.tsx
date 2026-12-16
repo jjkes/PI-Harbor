@@ -115,6 +115,7 @@ function SignInForm({ account, t, theme, onRecover }: ScreenProps & {
           label={t(revealed ? "settings.account.hidePassword" : "settings.account.showPassword")}
           onPress={() => setRevealed(value => !value)} />} />
       {!edited && account.failureKey && <Notice theme={theme} tone="danger">{t(account.failureKey)}</Notice>}
+      {!edited && account.failureDetail && <Caption theme={theme}>{account.failureDetail}</Caption>}
       <Button theme={theme} icon={ArrowRight} loading={account.busy} onPress={submit}
         label={t(account.busy ? "settings.account.signIn.submitting" : "mobile.account.signInAction")} />
       <Button theme={theme} variant="secondary" onPress={onRecover} disabled={account.busy}
@@ -199,6 +200,7 @@ function ResetForm({ account, t, theme, onReset }: ScreenProps & {
         returnKeyType="go" onSubmitEditing={submit} error={submitted ? confirmError : undefined}
         onChangeText={setConfirm} />
       {account.failureKey && <Notice theme={theme} tone="danger">{t(account.failureKey)}</Notice>}
+      {account.failureDetail && <Caption theme={theme}>{account.failureDetail}</Caption>}
       <Button theme={theme} icon={ArrowRight} loading={account.busy} disabled={!supported} onPress={submit}
         label={t(account.busy ? "mobile.recovery.submitting" : "mobile.recovery.submit")} />
       <Button theme={theme} variant="secondary" onPress={onReset} disabled={account.busy}
@@ -262,6 +264,7 @@ export function SessionsRequirement({ account, t, theme, onOpenSignIn, onOpenDev
         <Button theme={theme} icon={ArrowRight} onPress={onOpenDevices} label={t("mobile.devices.chooseComputer")} />
       )}
       {account.failureKey && <Notice theme={theme} tone="danger">{t(account.failureKey)}</Notice>}
+      {account.failureDetail && <Caption theme={theme}>{account.failureDetail}</Caption>}
     </View>
   );
 }

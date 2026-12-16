@@ -91,6 +91,43 @@ export class AccountStateError extends Error {
   }
 }
 
+/** The longest diagnostic detail the UI shows; longer server text is clipped. */
+const MAX_ERROR_DETAIL_CHARS = 240;
+
+/**
+ * One diagnostic line for the "details" line shown under the localized copy.
+ *
+ * A relay origin is reduced to `<url>` so the build-time relay address never
+ * reaches the UI, and whitespace is collapsed so a multi-line diagnostic cannot
+ * break the layout. Tokens and secrets are never part of a RelayError.
+ */
+export function relayErrorDetail(error: unknown): string | null {
+  const clip = (value: string): string => {
+    const line = value.replace(/\s+/g, " ").replace(/https?:\/\/\S+/gi, "<url>").trim();
+    return line.length > MAX_ERROR_DETAIL_CHARS ? `${line.slice(0, MAX_ERROR_DETAIL_CHARS - 3)}...` : line;
+  };
+  if (error instanceof RelayError) {
+    const parts: string[] = [error.code];
+    if (error.httpStatus !== undefined) parts.push(`HTTP ${error.httpStatus}`);
+    if (error.reason !== undefined) parts.push(error.reason);
+    if (error.message.length > 0) parts.push(error.message);
+    const cause: unknown = error.cause;
+    if (cause instanceof Error && cause.message.length > 0) {
+      parts.push(`cause: ${cause.name}: ${cause.message}`);
+    } else if (typeof cause === "string" && cause.length > 0) {
+      parts.push(`cause: ${cause}`);
+    }
+    if (error.requestId !== undefined) parts.push(`request ${error.requestId}`);
+    const line = clip(parts.join(" · "));
+    return line.length > 0 ? line : null;
+  }
+  if (error instanceof AccountStateError) return clip(error.message);
+  if (error instanceof Error) return clip(`${error.name}: ${error.message}`);
+  if (error === null || error === undefined) return null;
+  const line = clip(String(error));
+  return line.length > 0 ? line : null;
+}
+
 /**
  * `Retry-After` in delta-seconds (RFC 9110 §10.2.3). The HTTP-date form is not
  * produced by the relay, so an unparsable value is reported as absent.

@@ -1,4 +1,5 @@
 import { type AppLanguageSetting, listedLocales, localeInfo } from "@pi-harbor/i18n";
+import { relayErrorDetail } from "@pi-harbor/relay-client/account";
 import { useState } from "react";
 import { Alert, Pressable, StyleSheet, Switch, Text, View } from "react-native";
 import { version } from "../../app.json";
@@ -39,6 +40,7 @@ export function SettingsScreen({
   const p = theme.palette;
   const [saving, setSaving] = useState<Preference | null>(null);
   const [failed, setFailed] = useState<Preference | null>(null);
+  const [failedDetail, setFailedDetail] = useState<string | null>(null);
   const disabled = account.busy || saving !== null;
   const divider = [styles.section, { borderColor: p.border }];
   // §7.2: shipped locales keep their native names; `auto` follows the phone.
@@ -51,11 +53,13 @@ export function SettingsScreen({
     if (disabled) return;
     setSaving(key);
     setFailed(null);
+    setFailedDetail(null);
     try {
       await action();
-    } catch {
-      // The native error can contain storage details. Keep the last saved value.
+    } catch (error) {
+      // Keep the last saved value and show why the save did not complete.
       setFailed(key);
+      setFailedDetail(relayErrorDetail(error));
     } finally {
       setSaving(null);
     }
@@ -148,7 +152,9 @@ export function SettingsScreen({
 
       {/* §3: a preference that could not be sealed says so instead of pretending it was saved. */}
       {(failed !== null || !account.storageUsable) && <Notice theme={theme}>{t("mobile.settings.notSaved")}</Notice>}
+      {failed !== null && failedDetail && <Caption theme={theme}>{failedDetail}</Caption>}
       {account.failureKey && <Notice theme={theme} tone="danger">{t(account.failureKey)}</Notice>}
+      {account.failureDetail && <Caption theme={theme}>{account.failureDetail}</Caption>}
 
       <View style={divider}>
         <ReadOnlyRow theme={theme} label={t("mobile.settings.appVersion")} value={version} />

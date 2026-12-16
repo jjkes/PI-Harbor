@@ -1,5 +1,5 @@
 import { accountErrorKey, type AppLanguageSetting } from "@pi-harbor/i18n";
-import { type AccountSnapshot, type DefaultAccountService, isRelayError, RELAY_CLIENT_ERROR_CODES } from "@pi-harbor/relay-client/account";
+import { type AccountSnapshot, type DefaultAccountService, isRelayError, RELAY_CLIENT_ERROR_CODES, relayErrorDetail } from "@pi-harbor/relay-client/account";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppState, Platform } from "react-native";
 
@@ -69,6 +69,8 @@ export type AccountController = {
   readonly busy: boolean;
   /** Copy key for the last failed action, cleared by the next one. */
   readonly failureKey: string | null;
+  /** Diagnostic line for the last failure (code, HTTP status, message); never a secret. */
+  readonly failureDetail: string | null;
   /** Available only after a transient failure while restoring the account. */
   readonly retryStartup?: () => void;
   /** A one-shot explanation shown on the sign-in screen. */
@@ -142,6 +144,7 @@ export function useAccount(options: UseAccountOptions = {}): AccountController {
   const [failure, setFailure] = useState<StartupFailure | null>(null);
   const [busy, setBusy] = useState(false);
   const [failureKey, setFailureKey] = useState<string | null>(null);
+  const [failureDetail, setFailureDetail] = useState<string | null>(null);
   const [noticeKey, setNoticeKey] = useState<string | null>(null);
   const pending = useRef(false);
 
@@ -209,6 +212,7 @@ export function useAccount(options: UseAccountOptions = {}): AccountController {
     pending.current = false;
     setBusy(false);
     setFailureKey(null);
+    setFailureDetail(null);
     setNoticeKey(null);
 
     async function boot(slots = documents): Promise<void> {
@@ -285,10 +289,12 @@ export function useAccount(options: UseAccountOptions = {}): AccountController {
         if (isRelayError(error) && (error.code === RELAY_CLIENT_ERROR_CODES.timeout ||
           error.code === RELAY_CLIENT_ERROR_CODES.unreachable)) {
           setFailure("network_unavailable");
+          setFailureDetail(relayErrorDetail(error));
           return;
         }
         setFailure("document_rejected");
         setFailureKey(errorKeyOf(error));
+        setFailureDetail(relayErrorDetail(error));
         return;
       }
       if (disposed) return;
@@ -401,10 +407,14 @@ export function useAccount(options: UseAccountOptions = {}): AccountController {
       setNoticeKey(null);
       setBusy(true);
       setFailureKey(null);
+      setFailureDetail(null);
       try {
         await action();
       } catch (error) {
-        if (service === serviceRef.current) setFailureKey(errorKeyOf(error));
+        if (service === serviceRef.current) {
+          setFailureKey(errorKeyOf(error));
+          setFailureDetail(relayErrorDetail(error));
+        }
         // §4: the recovery sheet has to tell a verified reset from a failed
         // one, so that caller gets the error back; the notice stays recorded.
         if (rethrow) throw error;
@@ -561,6 +571,7 @@ export function useAccount(options: UseAccountOptions = {}): AccountController {
     settings,
     busy,
     failureKey,
+    failureDetail,
     ...(failure === "network_unavailable" ? { retryStartup: () => setBootAttempt(bootAttempt + 1) } : {}),
     noticeKey,
     signInEmail,
