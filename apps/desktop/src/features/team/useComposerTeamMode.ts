@@ -5,6 +5,7 @@ import {
   resolveKeybinding,
   type ShortcutPlatform,
 } from "@pi-harbor/shared";
+import { api } from "../../lib/api";
 import { useAppStore } from "../../stores/app-store";
 import {
   teamAvailability,
@@ -77,6 +78,18 @@ export function useComposerTeamMode(): ComposerTeamMode {
       current = false;
     };
   }, [teamSessionId, source, showToast]);
+
+  // A phone relay toggle stores the Host state directly; refresh this open
+  // conversation so the composer switch and roster do not stay stale.
+  useEffect(() => {
+    if (!teamSessionId) return;
+    return api.onSessionsChanged((event) => {
+      if (event.reason !== "relay.session.team") return;
+      void teamService
+        .reload({ id: teamSessionId, ...(source ? { source } : {}) })
+        .catch(() => undefined);
+    });
+  }, [teamSessionId, source]);
 
   const toggle = useCallback(() => {
     const onError = (error: unknown) => {

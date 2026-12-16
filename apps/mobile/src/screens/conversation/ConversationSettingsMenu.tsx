@@ -3,18 +3,24 @@ import { ActivityIndicator, Modal, PanResponder, Pressable, ScrollView, StyleShe
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import type { Translate } from "../../app/i18n";
-import { ArrowLeft, Check, ChevronRight, type LucideIcon, ShieldCheck, Sparkles, X } from "../../app/icons";
+import {
+  ArrowLeft, Bot, Check, ChevronRight, ListTree, type LucideIcon, ShieldCheck, Sparkles, X,
+} from "../../app/icons";
 import { radii, spacing, type Theme, typography } from "../../app/theme";
 import { Button, Caption, IconButton, Notice } from "../../app/ui";
+import type { AgentGraph } from "../../features/conversation/agent-graph";
 import type { ConversationControls } from "../../features/conversation/controls";
 import {
   type ConversationModel, currentModelOption, type ModelOption, modelDisplayName, modelPillLabel,
   thinkingLevelForSwitch, thinkingLevelLabelKey, thinkingMenuLevels,
 } from "../../features/conversation/models";
 import {
-  type ConversationPermission, PERMISSION_LABEL_KEYS,
+  type ConversationPermission, PERMISSION_LABEL_KEYS, PERMISSION_MODE_ORDER,
 } from "../../features/conversation/permissions";
+import type { ConversationTeam } from "../../features/conversation/team";
 import type { ModelSelectionInput } from "../../features/hosts/host-link";
+import { AgentGraphPanel } from "./AgentGraphPanel";
+import { TeamPanel } from "./TeamPanel";
 
 function groupsOf(options: readonly ModelOption[]): { id: string; name: string; models: ModelOption[] }[] {
   const groups: { id: string; name: string; models: ModelOption[] }[] = [];
@@ -59,15 +65,18 @@ function SelectRow({
   );
 }
 
-type MenuPanel = "menu" | "model";
+type MenuPanel = "menu" | "model" | "team" | "graph";
 
 function ConversationSettingsPanel({
-  onClose, model, permission, controls, t, theme,
+  onClose, model, permission, controls, team, graph, title, t, theme,
 }: {
   readonly onClose: () => void;
   readonly model: ConversationModel;
   readonly permission: ConversationPermission;
   readonly controls: ConversationControls;
+  readonly team: ConversationTeam | null;
+  readonly graph: AgentGraph;
+  readonly title: string;
   readonly t: Translate;
   readonly theme: Theme;
 }) {
@@ -85,7 +94,7 @@ function ConversationSettingsPanel({
       gesture.dx > 30 && Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.5,
     onPanResponderRelease: (_, gesture) => {
       if (gesture.dx < 48) return;
-      if (panelRef.current === "model") setPanel("menu");
+      if (panelRef.current !== "menu") setPanel("menu");
       else onCloseRef.current();
     },
   })).current;
@@ -97,7 +106,7 @@ function ConversationSettingsPanel({
   const modelBlocked = !model.configurable || model.pending || controls.busy;
   const thinkingBlocked = modelBlocked;
   const permissionBlocked = !permission.configurable || permission.pending;
-  const permissionCaption = permission.configurable && permission.ceiling
+  const permissionCaption = permission.ceiling
     ? t("mobile.chat.permissionCeiling", { mode: t(PERMISSION_LABEL_KEYS[permission.ceiling]) })
     : undefined;
   const currentLabel = modelPillLabel(model);
@@ -112,9 +121,17 @@ function ConversationSettingsPanel({
   const shownGroup = groups.find((group) => group.id === shownProviderId) ?? null;
 
   function dismiss(): void {
-    if (panelRef.current === "model") setPanel("menu");
+    if (panelRef.current !== "menu") setPanel("menu");
     else onClose();
   }
+
+  const panelTitle = panel === "model"
+    ? t("chat.model")
+    : panel === "team"
+      ? t("mobile.chat.teamMode")
+      : panel === "graph"
+        ? t("mobile.chat.agentGraph")
+        : t("mobile.chat.settingsTitle");
 
   async function pickModel(option: ModelOption): Promise<void> {
     if (modelBlocked) return;
@@ -142,22 +159,65 @@ function ConversationSettingsPanel({
     <Modal visible transparent animationType="fade" onRequestClose={dismiss}>
       <View style={styles.backdrop}>
         <Pressable style={styles.fill}
-          accessibilityLabel={panel === "model" ? t("mobile.sessions.back") : t("common.close")}
+          accessibilityLabel={panel !== "menu" ? t("mobile.sessions.back") : t("common.close")}
           onPress={dismiss} />
         <View style={[styles.panel, { backgroundColor: p.surface, borderColor: p.border }]} {...panResponder.panHandlers}>
           <View style={[styles.header, { borderColor: p.border, paddingTop: insets.top + spacing.xs }]}>
-            {panel === "model" ? (
+            {panel !== "menu" ? (
               <IconButton theme={theme} icon={ArrowLeft} label={t("mobile.sessions.back")}
                 onPress={() => setPanel("menu")} />
             ) : null}
             <Text accessibilityRole="header" style={[typography.subtitle, { color: p.textPrimary, flex: 1 }]}>
-              {panel === "model" ? t("chat.model") : t("mobile.chat.settingsTitle")}
+              {panelTitle}
             </Text>
             <IconButton theme={theme} icon={X} label={t("common.close")} onPress={onClose} />
           </View>
           {panel === "menu" ? (
             <ScrollView style={{ flexGrow: 0 }} contentContainerStyle={[styles.body, { paddingBottom: insets.bottom + spacing.xl }]}
               keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+              <View style={styles.section}>
+                <SectionTitle theme={theme}>{t("mobile.chat.agentSection")}</SectionTitle>
+                <Pressable accessibilityRole="button" accessibilityLabel={t("mobile.chat.agentGraph")}
+                  onPress={() => setPanel("graph")}
+                  style={({ pressed }) => [styles.row, { backgroundColor: pressed ? p.surfaceRaised : "transparent" }]}>
+                  <ListTree size={16} color={p.textMuted} strokeWidth={1.8} />
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text numberOfLines={1} style={[typography.body, { color: p.textPrimary }]}>
+                      {t("mobile.chat.agentGraph")}
+                    </Text>
+                    <Text numberOfLines={1} style={[typography.caption, { color: p.textMuted }]}>
+                      {graph.total > 0
+                        ? t("mobile.chat.agentGraphSummary", { total: graph.total, running: graph.running })
+                        : t("mobile.chat.agentGraphEmptyShort")}
+                    </Text>
+                  </View>
+                  <ChevronRight size={16} color={p.textMuted} />
+                </Pressable>
+                {team !== null ? (
+                  <Pressable accessibilityRole="button" accessibilityLabel={t("mobile.chat.teamMode")}
+                    onPress={() => setPanel("team")}
+                    style={({ pressed }) => [styles.row, { backgroundColor: pressed ? p.surfaceRaised : "transparent" }]}>
+                    <Bot size={16} color={p.textMuted} strokeWidth={1.8} />
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text numberOfLines={1} style={[typography.body, { color: p.textPrimary }]}>
+                        {t("mobile.chat.teamMode")}
+                      </Text>
+                      <Text numberOfLines={1} style={[typography.caption, { color: p.textMuted }]}>
+                        {team.loading
+                          ? t("common.loading")
+                          : team.failed
+                            ? t("mobile.chat.teamLoadFailed")
+                            : team.enabled
+                              ? t("mobile.chat.teamOnWithCount", { count: team.members.length })
+                              : t("mobile.chat.teamOffWithCount", { count: team.members.length })}
+                      </Text>
+                    </View>
+                    {team.pending ? <ActivityIndicator size="small" color={p.textMuted} /> : null}
+                    <ChevronRight size={16} color={p.textMuted} />
+                  </Pressable>
+                ) : null}
+              </View>
+
               <View style={styles.section}>
                 <SectionTitle theme={theme}>{t("chat.model")}</SectionTitle>
                 {model.configurable ? (
@@ -184,17 +244,31 @@ function ConversationSettingsPanel({
 
               <View style={styles.section}>
                 <SectionTitle theme={theme}>{t("chat.permissionMode")}</SectionTitle>
-                {permission.allowedModes.map((mode) => (
-                  <SelectRow key={mode} theme={theme} icon={ShieldCheck}
-                    label={t(PERMISSION_LABEL_KEYS[mode])} selected={permission.current === mode}
-                    disabled={permissionBlocked}
-                    onPress={() => { void permission.select(mode); }} />
-                ))}
+                {PERMISSION_MODE_ORDER.map((mode) => {
+                  const allowed = permission.allowedModes.includes(mode);
+                  return (
+                    <SelectRow key={mode} theme={theme} icon={ShieldCheck}
+                      label={t(PERMISSION_LABEL_KEYS[mode])} selected={permission.current === mode}
+                      disabled={permissionBlocked || !allowed}
+                      onPress={() => { void permission.select(mode); }} />
+                  );
+                })}
                 {permissionCaption ? <Caption theme={theme}>{permissionCaption}</Caption> : null}
                 {permission.failed ? (
                   <Notice theme={theme} tone="danger">{t("mobile.chat.permissionChangeFailed")}</Notice>
                 ) : null}
               </View>
+            </ScrollView>
+          ) : panel === "team" && team !== null ? (
+            <ScrollView style={{ flexGrow: 0 }} contentContainerStyle={[styles.body, { paddingBottom: insets.bottom + spacing.xl }]}
+              keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+              <TeamPanel team={team} theme={theme} t={t} />
+            </ScrollView>
+          ) : panel === "graph" ? (
+            <ScrollView style={{ flexGrow: 0 }} contentContainerStyle={[styles.body, { paddingBottom: insets.bottom + spacing.xl }]}
+              keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+              <AgentGraphPanel graph={graph} teamEnabled={team?.enabled === true} sessionTitle={title}
+                theme={theme} t={t} />
             </ScrollView>
           ) : (
             <ScrollView style={{ flexGrow: 0 }} contentContainerStyle={[styles.body, { paddingBottom: insets.bottom + spacing.xl }]}
@@ -314,19 +388,22 @@ function ConversationSettingsPanel({
  * model's thinking ladder follows; dismissing the panel folds back to the menu.
  */
 export function ConversationSettingsMenu({
-  visible, onClose, model, permission, controls, t, theme,
+  visible, onClose, model, permission, controls, team, graph, title, t, theme,
 }: {
   readonly visible: boolean;
   readonly onClose: () => void;
   readonly model: ConversationModel;
   readonly permission: ConversationPermission;
   readonly controls: ConversationControls;
+  readonly team: ConversationTeam | null;
+  readonly graph: AgentGraph;
+  readonly title: string;
   readonly t: Translate;
   readonly theme: Theme;
 }) {
   if (!visible) return null;
   return <ConversationSettingsPanel onClose={onClose} model={model} permission={permission}
-    controls={controls} t={t} theme={theme} />;
+    controls={controls} team={team} graph={graph} title={title} t={t} theme={theme} />;
 }
 
 const styles = StyleSheet.create({

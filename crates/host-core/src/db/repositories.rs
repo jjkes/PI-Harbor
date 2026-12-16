@@ -236,6 +236,7 @@ impl Database {
             }
             32 => {}
             33 => {}
+            34 => {}
             legacy @ 1..=6 => {
                 let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
                 drop(conn);
@@ -326,6 +327,10 @@ impl Database {
         }
         if migrated_version == 33 {
             super::turn_origin_migration::migrate(&conn, path)?;
+            migrated_version = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        }
+        if migrated_version == 34 {
+            super::session_archive_migration::migrate(&conn, path)?;
         }
         // Ownership decides what boot maintenance may settle: a second
         // host-core over the same directory must not close live work that the

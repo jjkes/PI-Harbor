@@ -201,6 +201,106 @@ it("does not offer queue, stop or resume without their own negotiated capabiliti
   await f.registry.dispose();
 });
 
+it("negotiates relayManage and exposes project, workspace and session management", async () => {
+  const f = relay("host");
+  const workspace = {
+    id: "w1", name: "feature", relativePath: ".pi/worktree/feature", branch: "feature/x",
+    status: "active", createdAt: "2026-12-01T00:00:00.000Z", updatedAt: "2026-12-01T00:00:00.000Z",
+  };
+  f.results["connection/initialize"] = {
+    server: { hostId: "host" },
+    principal: { roles: ["controller"] },
+    capabilities: { relayText: true, relayManage: true },
+  };
+  f.results["project/list"] = { projects: [{ id: "p1", label: "Alpha", archived: false }] };
+  f.results["projectWorkspace/list"] = { workspaces: [workspace] };
+  f.results["projectWorkspace/probe"] = { available: true, remotes: ["origin"], defaultRemote: "origin" };
+  f.results["projectWorkspace/branches"] = {
+    remote: "origin", remotes: ["origin"], branches: ["main", "feature/x"], defaultBranch: "main",
+    lastUsedBranch: null, fetched: false, lastFetchedAt: null, warning: null,
+  };
+  f.results["projectWorkspace/create"] = { workspace: { ...workspace, id: "w2", name: "new-work" } };
+  f.results["session/create"] = { session: { id: "new-session", title: "" } };
+  f.results["session/archive"] = { session: { id: "s", title: "Existing session" } };
+
+  await f.registry.sync([target]);
+  await f.registry.refresh();
+  const link = f.registry.link(target.deviceId);
+  const management = link?.management;
+  expect(management).not.toBeNull();
+  expect(f.calls[0]?.params).toMatchObject({ capabilities: { relayManage: true } });
+  expect(f.registry.view()[0]?.projects).toEqual([
+    { project: { id: "p1", label: "Alpha", archived: false }, workspaces: [workspace] },
+  ]);
+  expect(f.calls.find((call) => call.method === "projectWorkspace/list")?.params).toEqual({ projectId: "p1" });
+
+  await management?.createSession({ projectId: "p1", workspaceId: "w1", mode: "plan", permissionMode: "accept-edits" });
+  expect(f.calls.find((call) => call.method === "session/create")?.params).toEqual({
+    projectId: "p1", workspaceId: "w1", mode: "plan", permissionMode: "accept-edits",
+  });
+  await management?.archiveSession("s");
+  expect(f.calls.find((call) => call.method === "session/archive")?.params).toEqual({ sessionId: "s" });
+  await expect(management?.probeProjectWorkspace("p1")).resolves.toEqual({
+    available: true, remotes: ["origin"], defaultRemote: "origin",
+  });
+  await expect(management?.listProjectWorkspaceBranches("p1", { remote: "origin", refresh: true }))
+    .resolves.toMatchObject({ remote: "origin", branches: ["main", "feature/x"] });
+  expect(f.calls.find((call) => call.method === "projectWorkspace/branches")?.params).toEqual({
+    projectId: "p1", remote: "origin", refresh: true,
+  });
+  await expect(management?.createProjectWorkspace({
+    projectId: "p1", name: "new-work", sourceBranch: "main", createBranch: true, newBranch: "feature/new",
+  })).resolves.toMatchObject({ id: "w2", name: "new-work" });
+  expect(f.calls.find((call) => call.method === "projectWorkspace/create")?.params).toEqual({
+    projectId: "p1", name: "new-work", sourceBranch: "main", createBranch: true, newBranch: "feature/new",
+  });
+});
+
+it("does not expose management when the Host did not negotiate relayManage", async () => {
+  const f = await connected();
+  expect(f.link.capabilities?.relayManage).toBeUndefined();
+  expect(f.link.management).toBeNull();
+  await f.registry.dispose();
+});
+
+it("exposes Team read/toggle only when relayTeam rides on relayManage and validates the Host reply", async () => {
+  const team = { sessionId: "s", enabled: false, revision: 2, members: [{ agent: "explorer" }] };
+  const f = relay("host");
+  f.results["connection/initialize"] = {
+    server: { hostId: "host" }, principal: { roles: ["controller"] },
+    capabilities: { relayText: true, relayManage: true, relayTeam: true },
+  };
+  f.results["project/list"] = { projects: [] };
+  f.results["session/team"] = { team };
+  f.results["session/configureTeam"] = { team: { ...team, enabled: true, revision: 3 } };
+  await f.registry.sync([target]);
+  await f.registry.refresh();
+  const grant = f.registry.link(target.deviceId)?.controls;
+  expect(grant?.relayTeam).toBe(true);
+  await expect(grant?.getTeam?.("s")).resolves.toEqual(team);
+  await expect(grant?.configureTeam?.("s", { expectedRevision: 2, enabled: true }))
+    .resolves.toEqual({ ...team, enabled: true, revision: 3 });
+  expect(f.calls.find((call) => call.method === "session/team")?.params).toEqual({ sessionId: "s" });
+  expect(f.calls.find((call) => call.method === "session/configureTeam")?.params).toEqual({
+    sessionId: "s", expectedRevision: 2, enabled: true,
+  });
+  f.results["session/team"] = { team: { ...team, sessionId: "other" } };
+  await expect(grant?.getTeam?.("s")).rejects.toThrow("Invalid team configuration");
+  f.results["session/team"] = { team: { ...team, members: [{ agent: "" }] } };
+  await expect(grant?.getTeam?.("s")).rejects.toThrow("Invalid team configuration");
+  await f.registry.dispose();
+
+  const withoutManage = await connected({
+    server: { hostId: "host" }, principal: { roles: ["controller"] },
+    capabilities: { relayText: true, relayTeam: true },
+  });
+  const leavePlain = await withoutManage.open();
+  expect(withoutManage.link.controls?.relayTeam).toBe(false);
+  expect(withoutManage.link.controls?.getTeam).toBeUndefined();
+  leavePlain();
+  await withoutManage.registry.dispose();
+});
+
 it("does not retarget a stale Stop action when the next queued turn starts", async () => {
   const f = await connected();
   f.results["session/attach"] = { snapshot: { session: { id: "s", status: "running", activeTurnId: "a" },

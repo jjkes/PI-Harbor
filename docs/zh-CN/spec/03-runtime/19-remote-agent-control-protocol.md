@@ -84,17 +84,46 @@ Host 回调确认该操作对已验证 scope、当前授权、共享状态和 re
 [ADR 0357](../../../adr/0357-account-relay-decisions.md) 增加了两个独立的决定能力。一个
 `RacpClient` 必须同时 opt-in `relayControl: true` 与 `relayDecisions: true` 才能具备决定
 访问。只有协商成功的 controller 且通过单独的肯定性 Host 检查（`localApprovalOnly: false`），
-才能获得 `approver` 以及所请求的 `relayApprovals` 和/或 `relayInputs`。默认情况下决定
-保留在本地。仅有 `approver`，或仅拥有通用的 `approvals`、`inputRequests` 或
-`serverRequests` 能力，都不授权这些操作。
+才能获得 `approver` 以及所请求的 `relayApprovals` 和/或 `relayInputs`。
+[ADR remote-session-approvals](../../../adr/remote-session-approvals.md) 将 `localApprovalOnly`
+默认设为 `false`；显式配置为仅本地审批的策略仍会拒绝 `approver`。仅有 `approver`，或仅拥有
+通用的 `approvals`、`inputRequests` 或 `serverRequests` 能力，都不授权这些操作。
+
+依据 [ADR remote-session-model-selection](../../../adr/remote-session-model-selection.md)，controller 可读取仅用于展示的模型目录并修改空闲会话的模型。双方都需 opt-in 可选的 `relayModels` 能力（客户端随 relay control 声明；Host 仅在实现模型目录与配置端口时公布）。模型元数据绝不包含凭据、端点、请求头或 secret 标记；修改模型绝不携带 mode 或权限变更。
+
+依据 [ADR remote-session-permission-selection](../../../adr/remote-session-permission-selection.md)，controller 可在不超过 Host 上限的前提下修改会话权限模式。双方都需 opt-in 可选的 `relayPermissionMode` 能力（客户端随 relay control 声明；Host 仅在实现该窄端口时公布）。Host 对高于 `policy.remoteMaxPermissionMode` 的模式返回 `FORBIDDEN`。工具审批响应绝不携带 `permissionMode`；plan/goal 审批仅可携带待处理 `allowedPermissionModes` 中且不超过上限的模式。
 
 | Operation | Account-relay requirements |
 |---|---|
 | `turn/start` | 仅需 `relayText`、`sessionId`、非空的 `idempotencyKey` 和非空的 `input.text`，可选 `input.messageId`。不允许 `sessionMessageId` 或附件。默认 `reject_if_busy`；`admission: "queue"` 还需 `turnQueue`。 |
 | `turn/stop` | 需要 `relayStop` 和与当前活动回合精确匹配的 `{ sessionId, turnId }`。绝不把过期的 stop 重定向到其后继回合。 |
 | `queue/resume` | 需要 `relayText` 和 `queueResume`，携带 `{ sessionId }`。只释放重启挂起（§5.2）。 |
-| `approval/respond` | 需要 `approver`、`relayApprovals`，且恰好为 `{ sessionId, turnId, approvalId, decision, context: { requestId } }`。 |
+| `approval/respond` | 需要 `approver`、`relayApprovals` 与 `{ sessionId, turnId, approvalId, decision, context: { requestId } }`；仅 plan/goal 的 `approve` 可额外携带从待处理 `allowedPermissionModes` 中选择且在上限内的 `permissionMode`。 |
 | `input/respond` | 需要 `approver`、`relayInputs`，且恰好为 `{ sessionId, turnId, inputId, answers, context: { requestId } }`。 |
+| `model/list` | 需要 `relayModels` 与 `{}`。只返回有界、仅展示用的 provider/model 元数据：provider id 与名称、model id 与别名、推理标记、默认思考等级、启用思考阶梯与有效 `contextWindow`。绝不返回凭据、端点、请求头或 secret 标记。 |
+| `session/configureModel` | 需要 `relayModels`、可见本地会话与空闲会话；恰好为 `{ sessionId, providerId, modelId, thinkingLevel? }`。按 Host 目录校验模型与思考等级；拒绝额外字段如 `mode` 或 `permissionMode`。 |
+| `session/configurePermission` | 需要 `relayPermissionMode` 与可见本地会话；恰好为 `{ sessionId, permissionMode }`，且不超过 `policy.remoteMaxPermissionMode`。运行中允许切换，但当前回合保持准入时固定的上限，新模式只影响后续准入。拒绝额外字段如 `mode`、`providerId` 或 `modelId`；Host 再次校验上限，超限返回 `FORBIDDEN`。 |
+依据 [ADR relay-session-management](../../../adr/relay-session-management.md)，controller 可列出项目与项目工作区、创建项目工作区或项目下会话，并归档本地会话。双方都需 opt-in 可选的 `relayManage` 能力（客户端随 relay control 声明；Host 仅在操作同时提供会话归档与项目工作区时公布）。账号设备需要当前可信控制同意，且 Host 在每次管理 mutation 时重新检查。
+
+| Operation | Account-relay requirements |
+|---|---|
+| `project/list` | 需要 `relayManage` 与 `{}`。只返回仅展示用的本地 `ProjectSummary`；账号中继不开放项目注册与浏览。 |
+| `projectWorkspace/list` | 需要 `relayManage`，且恰好为 `{ projectId }`。返回安全的工作区视图（`id`、`name`、`relativePath`、`branch`、`status`、可选 `setupStatus`、时间戳）；绝不包含项目绝对路径。 |
+| `projectWorkspace/probe` | 需要 `relayManage`，且恰好为 `{ projectId }`。返回 `{ available: true, remotes, defaultRemote }` 或 `{ available: false, errorCode }`；绝不返回 Host 原始消息或路径。 |
+| `projectWorkspace/branches` | 需要 `relayManage` 与 `{ projectId, remote?, refresh? }`。只返回 remote、remotes、branches、默认/上次分支、抓取元数据与可选 `warning.errorCode`。 |
+| `projectWorkspace/create` | 需要 `relayManage` 与 `{ projectId, name, sourceBranch, remote?, createBranch?, newBranch? }`。Host 解析项目路径、确认其为本地项目并运行 git；`createBranch: true` 需要 `newBranch`；回复为安全的工作区视图。 |
+| `session/create` | 需要 `relayManage`，且恰好为 `{ projectId, workspaceId?, mode?, permissionMode? }`。拒绝 `title`、`providerId`、`modelId`、`thinkingLevel`、`isolated` 等额外字段。Host 校验项目是本地项目；给出工作区时校验其属于该项目且处于 active（否则 `CONFLICT` `WORKSPACE_NOT_READY`）。`permissionMode` 默认 `ask`，并按 `policy.remoteMaxPermissionMode` 校验（超限 `FORBIDDEN`）。允许发布 `session.created`。 |
+| `session/archive` | 需要 `relayManage`，且会话可见、为本地会话且尚未归档。拒绝 `native-pi:`/`remote:` id（`FORBIDDEN`）以及存在活动/排队回合的忙碌会话（`CONFLICT`）；这些情况都不会自动重试。重复归档幂等；成功发布 `session.archived`。 |
+
+依据 [ADR relay-team-mode](../../../adr/relay-team-mode.md)，controller 可读取会话的 Team
+名单并切换 Team 模式。Host 仅在同时实现这两个操作时公布可选能力 `relayTeam`；账号设备只有在
+同时协商 `relayManage`（客户端 opt-in 与当前可信控制同意）时才会获得 `relayTeam`。Team 操作
+绝不通过中继编辑名单，也绝不修改权限模式、模型选择或远程上限。
+
+| Operation | Account-relay requirements |
+|---|---|
+| `session/team` | 需要 `relayTeam`，且恰好为 `{ sessionId }`。要求会话可见、为本地会话且尚未归档（否则 `FORBIDDEN`）。返回 `{ team }`，仅含 `sessionId`、`enabled`、可选 `reviewGate`/`qaGate`、有界 `members`（`agent`、可选 `enabled`、模型 pin、工具、思考等级）与 `revision`；绝不返回定义、提示词、路径或 Host 原始字段。 |
+| `session/configureTeam` | 需要 `relayTeam`，且恰好为 `{ sessionId, expectedRevision, enabled }`。要求会话可见、为本地会话且尚未归档。只在乐观并发控制下切换模式；过期 revision 返回 `CONFLICT` 并携带 `details.code: "TEAM_REVISION_STALE"`。对尚未配置过的会话首次开启时，Host 可写入已启用的用户/内置子 Agent 定义；关闭时保留名单。Desktop Host 会在下一次 `Task` 前把已保存变化推送到运行中的 runtime；权限模式与模型保持不变。 |
 
 使用来自会话快照或会话事件的待处理条目，绝不使用服务端发起的请求。要求 ID 非空，
 且存在未过期、与会话、回合和条目 ID 匹配的待处理条目。在解决时重新检查同意状态和该
@@ -102,13 +131,15 @@ Host 回调确认该操作对已验证 scope、当前授权、共享状态和 re
 提交，而不是该条目。
 
 对于工具，只接受所提供的 `allow-once` 或 `deny`。拒绝 `allow-session` 以及所有调用方
-提供的 `permissionMode` 字段。对于 Plan 和 Goal，只接受针对匹配的待处理 Host 提案的
-`reject`。对 `approve` 返回 `FORBIDDEN`：权限选择必须留在本地。对于提问，按顺序
-逐个问题校验单个答案：`null` 表示跳过，或符合选项和选择上限的非空列表。
+提供的 `permissionMode` 字段。对于 Plan 和 Goal，接受不带模式的 `reject`，或仅当显式
+`permissionMode` 存在于待处理请求的 `allowedPermissionModes` 且位于
+`policy.remoteMaxPermissionMode` 之内时接受 `approve`（超过上限返回 `FORBIDDEN`，缺失或
+未提供返回 `INVALID_ARGUMENT`）。绝不推断权限模式。对于提问，按顺序逐个问题校验单个答案：
+`null` 表示跳过，或符合选项和选择上限的非空列表。
 
-以 `FORBIDDEN` 拒绝 Host 范围订阅以及其它所有写入，包括创建会话、配置、steering、
-中断、队列编辑和未协商的决定方法。客户端 MUST NOT 自动重试或重放 mutation，即使带
-幂等 key 也不行。新的用户操作前先刷新状态。
+以 `FORBIDDEN` 拒绝 Host 范围订阅以及该协商允许列表之外的其它所有写入，包括配置、
+steering、中断、队列编辑、项目注册/浏览和未协商的决定方法。客户端 MUST NOT 自动重试或重放
+mutation，即使带幂等 key 也不行。新的用户操作前先刷新状态。
 
 链路中断只会推迟投递，并不等于撤回。在原 ledger 与目标设备范围内，经过认证的 `bye`
 只取消发送者尚未被认领的工作。禁用 Host 共享会取消该范围内已知 controller 的此类
@@ -281,12 +312,22 @@ type Session = {
   title: string
   projectId?: string
   workspaceLabel?: string
+  /** 绑定到项目工作区时的绑定 id。 */
+  workspaceId?: string
+  /** 所绑定工作区的展示名称。 */
+  workspaceName?: string
+  /** Host 权威归档标记；归档会话不出现在 session/list 中。 */
+  archived?: boolean
   mode: "agent" | "plan" | "goal"
   status: "idle" | "running" | "waiting_permission" | "aborted" | "error"
   planningState: "inactive" | "planning" | "awaiting_approval"
   permissionMode: "ask" | "accept-edits" | "auto"
   activeTurnId?: string
   queuedTurnIds: string[]
+  /** Host 会话模型选择；旧 Host 省略。 */
+  providerId?: string
+  modelId?: string
+  thinkingLevel?: string
   revision: number
   createdAt: string
   updatedAt: string
@@ -296,7 +337,9 @@ type Session = {
 `status` 和 `planningState` 镜像本地会话状态机（`10-session-state-machine.md` §0–§1）：
 `planningState` 是 Plan/Goal 投影，`awaiting_approval` 表示存在待处理的契约审批，即使
 没有回合在运行。除非主体拥有显式的路径披露 scope，绝对工作区路径 MUST NOT 被包含。
-`workspaceLabel` 仅用于展示。
+`workspaceLabel` 仅用于展示；`workspaceId`/`workspaceName` 在不暴露路径的情况下标识并展示
+项目工作区绑定。`archived: true` 表示会话已在 Host 上归档（Host 持久化 schema v35 引入），
+`session/list` 与账号可见性校验都会将其排除。
 
 ### 5.2 Turn
 
@@ -583,10 +626,33 @@ type ProjectSummary = {
   label: string
   archived: boolean
 }
+
+type ProjectWorkspace = {
+  id: string
+  name: string
+  relativePath: string
+  branch: string
+  status: "creating" | "active" | "missing"
+  setupStatus?: "none" | "running" | "ok" | "failed"
+  createdAt: string
+  updatedAt: string
+}
+
+type ProjectWorkspaceBranches = {
+  remote: string
+  remotes: string[]
+  branches: string[]
+  defaultBranch: string | null
+  lastUsedBranch: string | null
+  fetched: boolean
+  lastFetchedAt: number | null
+  warning: { errorCode: string; message?: string } | null
+}
 ```
 
 `HostSummary` 只存在于 Gateway 之后，因为只有那里一个主体才会有多个 Host。除非主体
-拥有路径披露 scope，`ProjectSummary` 绝不包含绝对路径。
+拥有路径披露 scope，`ProjectSummary` 与 `ProjectWorkspace` 绝不包含绝对路径；账号中继
+回复会剥离 Host 路径与 Host 原始消息。
 
 ## 6. 操作目录
 
@@ -621,7 +687,7 @@ type ProjectSummary = {
 | `attachment/complete` | controller | 校验已上传附件的 hash 和大小 |
 | `tools/advertise` | owner | 为会话公布在客户端执行的工具；替换该连接此前的集合；断开即清除 |
 | `session/revoke` | owner | 撤销客户端或会话成员资格 |
-| `session/archive` | owner | 归档空闲会话 |
+| `session/archive` | controller | 归档空闲本地会话（账号中继需要 `relayManage`；远端 Host profile） |
 
 服务端 MUST 以 `METHOD_NOT_FOUND` 拒绝未知操作。客户端 MUST 使用能力发现，而不是
 假定可选操作存在。
@@ -637,6 +703,15 @@ Host 机器上，以会话根为工作目录，并通过 `terminal.output` 流�
 | Operation | Role | Behavior |
 |---|---|---|
 | `session/configure` | controller | 空闲时修改模式、provider/模型、思考等级或权限模式；规则同 `pi-desktop/session/configure` |
+| `model/list` | controller | 返回仅展示用的已配置模型目录供 controller 选择；由 `relayModels` 公布；不含凭据、端点或请求头 |
+| `session/configureModel` | controller | 只修改空闲会话的 provider、model 和/或 thinking level，按 Host 目录校验；由 `relayModels` 公布；绝不修改模式或权限模式 |
+| `session/configurePermission` | controller | 只修改 Host 上限内的权限模式（运行中允许为后续准入切换，当前回合固定上限不变）；由 `relayPermissionMode` 公布；绝不修改模式、模型或思考等级 |
+| `session/team` | controller | 读取可见本地会话的 Host 权威 Team 名单与模式；由 `relayTeam`（账号中继上是 `relayManage` 子集）公布；只返回安全名单字段 |
+| `session/configureTeam` | controller | 在 `expectedRevision` 下只切换 Team 模式；由 `relayTeam` 公布；过期 revision 返回 `CONFLICT`；绝不编辑名单、权限模式或模型 |
+| `projectWorkspace/list` | controller | 列出项目的项目工作区；账号中继需要 `relayManage`；只返回安全字段 |
+| `projectWorkspace/probe` | controller | 探测本地项目能否承载项目工作区；账号中继需要 `relayManage`；拒绝时只返回错误码 |
+| `projectWorkspace/branches` | controller | 返回本地项目的 remote 与源分支，可选抓取；账号中继需要 `relayManage` |
+| `projectWorkspace/create` | controller | 在 Host 上创建命名 git worktree；账号中继需要 `relayManage`；客户端只发送 id/名称 |
 | `session/fork` | controller | 将空闲会话（可选经由消息 id）fork 为新的空闲会话 |
 | `session/rename` | controller | 重命名会话 |
 | `session/deriveTitle` | controller | 对仍未命名的会话应用 Host 确定性的首条提示标题；返回 `{ updated }`，绝不覆盖重命名 |
@@ -969,7 +1044,10 @@ Host 施加远程权限上限：远程主体发起的回合运行在 `Session.pe
 
 `host/list` 返回 `HostSummary[]`，且只存在于 Gateway 之后；直连 Host 会返回
 `METHOD_NOT_FOUND`。`project/list` 返回主体可在其下创建会话的项目的 `ProjectSummary[]`，
-因此 `session/create` 永远不需要路径。
+因此 `session/create` 永远不需要路径。账号中继只列出本地项目且需要 `relayManage`，不开放
+项目注册与浏览。项目工作区管理使用 `projectWorkspace/*`（远端 Host profile）并同样需要
+`relayManage`，所有路径解析和 git 操作都在 Host 上完成。会话 Team 配置使用 `session/team` 与
+`session/configureTeam`，需要与 `relayManage` 一同协商的更窄子集 `relayTeam`。
 
 ## 8. 事件回放与背压
 

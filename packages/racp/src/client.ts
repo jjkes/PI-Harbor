@@ -50,6 +50,8 @@ export type RacpClientOptions = {
   relayControl?: boolean;
   /** Offer answers to pending account requests, separately from turn controls. */
   relayDecisions?: boolean;
+  /** Opt into controller management (session create/archive, project workspaces); requires relayControl. */
+  relayManage?: boolean;
   transport: ClientTransportFactory;
   client: { name: string; version: string };
   /** Answer a server-initiated request (`approval/request`, `input/request`, `tool/execute`). */
@@ -206,7 +208,12 @@ export class RacpClient {
       capabilities: {
         eventReplay: true, approvals: true, inputRequests: true, turnQueue: true, queueResume: true,
         hostEvents: true, history: true, terminal: true,
-        ...(this.options.relayControl === true ? { relayText: true, relayStop: true, relayModels: true, relayPermissionMode: true } : {}),
+        ...(this.options.relayControl === true
+          ? {
+              relayText: true, relayStop: true, relayModels: true, relayPermissionMode: true,
+              ...(this.options.relayManage === true ? { relayManage: true } : {}),
+            }
+          : {}),
         ...(this.options.relayDecisions === true ? { relayApprovals: true, relayInputs: true } : {}),
       },
     };

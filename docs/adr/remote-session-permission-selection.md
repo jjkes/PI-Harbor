@@ -36,9 +36,10 @@ also expose mode, model and thinking changes through one broad operation.
    pinned at admission, so the new session mode applies to later admissions or
    the next turn and can never widen the active turn retrospectively. Model and
    thinking changes stay idle-only. The operation never changes the session
-   mode, model or thinking level. Tool approvals keep their local decision path:
-   `approval/respond` still rejects caller-selected `permissionMode`, and
-   plan/goal approvals stay local.
+  mode, model or thinking level. Tool approvals keep their local decision path:
+  `approval/respond` still rejects caller-selected `permissionMode` for tools.
+  Plan/goal approval requires an explicit offered mode within the Host ceiling
+  under [remote-session-approvals](remote-session-approvals.md).
 4. **Reuse existing usage evidence for the context readout.** `model/list`
    gains the effective `contextWindow` in tokens (still display-safe, bounded).
    The phone computes context occupancy from the newest assistant message
@@ -53,9 +54,9 @@ also expose mode, model and thinking changes through one broad operation.
   permission choices are limited to the Host ceiling and remain usable while a
   turn runs. Context usage is a circular progress ring beside the composer with
   a breakdown sheet.
-- An older Host or viewer remains read-only: the permission menu shows the
-  current mode without choices; model/thinking/context controls degrade as
-  before.
+- An older Host or viewer remains read-only: the permission menu shows all
+  three modes with those above the Host ceiling disabled; model/thinking/context
+  controls degrade as before.
 - The trust boundary is unchanged: the Host re-checks consent and ceiling on
   every write, and a phone can never select a mode above the Host policy.
 - Persisted session permission modes continue to use the existing host-core

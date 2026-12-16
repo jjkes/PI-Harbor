@@ -26,6 +26,11 @@ Each ADR includes:
 | 0355 | [Bind relay admissions to a Host and claim queued input before delivery](0355-scoped-queue-delivery-claims.md) | Accepted for implementation (amends ADR 0213 / 0265) |
 | 0356 | [Negotiate relay turn controls and keep queue review local](0356-relay-turn-controls-and-local-queue-review.md) | Accepted for implementation (amends ADR 0354 / 0355) |
 | 0357 | [Require separate consent for account-relay decisions](0357-account-relay-decisions.md) | Accepted for implementation (amends ADR 0356) |
+| remote-session-approvals | [Approve tool and contract requests from Android](remote-session-approvals.md) | Accepted (amends ADR 0357; defaults `localApprovalOnly` to false) |
+| remote-session-model-selection | [Display-safe model catalog and idle model selection over RACP](remote-session-model-selection.md) | Accepted (adds negotiated `relayModels`) |
+| remote-session-permission-selection | [Narrow permission selection over RACP](remote-session-permission-selection.md) | Accepted (adds negotiated `relayPermissionMode`) |
+| relay-session-management | [Project workspaces, session creation and Host-authoritative archival over account relay](relay-session-management.md) | Accepted (adds negotiated `relayManage`, SQLite schema v35) |
+| relay-team-mode | [Team mode and subagent call graph over RACP](relay-team-mode.md) | Accepted (adds negotiated `relayTeam` under `relayManage`, `session/team` / `session/configureTeam`) |
 | plugin-projects-list | [Read-only durable project enumeration for plugins](plugin-projects-list.md) | Accepted |
 | append-only-review-state | [Append-only review state](append-only-review-state.md) | Implemented candidate |
 | lossless-tool-image-storage | [Lossless tool-image storage and bounded history mutations](lossless-tool-image-storage.md) | Implemented candidate |

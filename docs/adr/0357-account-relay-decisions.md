@@ -1,6 +1,8 @@
 # ADR 0357: Require separate consent for account-relay decisions
 
-- Status: Accepted for implementation
+- Status: Accepted for implementation; amended by
+  [remote-session-approvals](remote-session-approvals.md) (default
+  `localApprovalOnly: false`, plan/goal approval with an explicit mode)
 - Amends: [ADR 0356](0356-relay-turn-controls-and-local-queue-review.md)
 
 ## Context
@@ -12,18 +14,21 @@ request while a controller is reviewing it.
 
 ## Decision
 
-Keep `localApprovalOnly: true` by default. Only a controller with a current
-Host grant, explicit decision opt-in and a separate affirmative Host policy
-check may negotiate `relayApprovals` or `relayInputs` and gain `approver`.
-Do not enable generic server requests. The controller reads pending items
-from session state and explicitly responds to one item. Recheck authority,
-session, turn, request and expiry at resolution. Never replay a response.
+Keep `localApprovalOnly` as an explicit per-account restriction, defaulting to
+`false` so an authorized controller can negotiate `approver` (see
+[remote-session-approvals](remote-session-approvals.md)). Only a controller
+with a current Host grant, explicit decision opt-in and a separate affirmative
+Host policy check may negotiate `relayApprovals` or `relayInputs` and gain
+`approver`. Do not enable generic server requests. The controller reads
+pending items from session state and explicitly responds to one item. Recheck
+authority, session, turn, request and expiry at resolution. Never replay a
+response.
 
-Allow only `allow-once` and `deny` for tools. The controller cannot choose a
-permission mode. A plan or goal permits only `reject` against a matching
-pending Host proposal. Approval requires local permission selection.
-Android requires fresh system device confirmation before every submission.
-If confirmation fails or the target changes, send nothing.
+Allow only `allow-once` and `deny` for tools; tool responses never carry a
+permission mode. A plan or goal permits `reject`, or `approve` only with an
+explicit `permissionMode` offered by the pending request and within the Host
+ceiling. Android requires fresh system device confirmation before every
+submission. If confirmation fails or the target changes, send nothing.
 
 ## Consequences
 

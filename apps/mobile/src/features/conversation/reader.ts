@@ -5,6 +5,7 @@ import { type ConversationControls, conversationControls } from "./controls";
 import { type ConversationModel, conversationModels } from "./models";
 import { type ConversationPermission, conversationPermission } from "./permissions";
 import { type ConversationPrompts, conversationPrompts } from "./prompts";
+import { type ConversationTeam, conversationTeam } from "./team";
 import { applyAgentEvent, seedFromItems, type Transcript } from "./transcript";
 
 /** The registry owns the connection. Legacy viewers have no control grant. */
@@ -17,7 +18,8 @@ export type ConversationView =
       readonly prompts: ConversationPrompts;
       readonly controls: ConversationControls | null;
       readonly model: ConversationModel;
-      readonly permission: ConversationPermission };
+      readonly permission: ConversationPermission;
+      readonly team: ConversationTeam | null };
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
@@ -131,6 +133,7 @@ export function watchConversation(
     const prompts = conversationPrompts(snapshot, grant, current, flush);
     const models = conversationModels(snapshot, grant, current, flush);
     const permission = conversationPermission(snapshot, grant, host.policy ?? null, current, flush);
+    const team = conversationTeam(snapshot, grant, current, flush);
     disposePrompts = prompts.dispose;
 
     async function acknowledge() {
@@ -153,7 +156,7 @@ export function watchConversation(
       timer = undefined;
       if (!stopped && subscription) publish({
         status: "ready", title: snapshot.session.title, transcript, controls: controls?.view() ?? null,
-        prompts: prompts.view(), model: models.view(), permission: permission.view(),
+        prompts: prompts.view(), model: models.view(), permission: permission.view(), team: team.view(),
       });
     }
 
@@ -185,6 +188,7 @@ export function watchConversation(
     if (host.state !== "connected") return fail("offline");
     void acknowledge();
     void models.view().load();
+    void team.load();
     flush();
   }
 

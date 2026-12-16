@@ -138,7 +138,7 @@ export function decorateSessions(
   return sessions.map((session) => ({
     ...session,
     pinned: sessionIsPinned(session.id, meta),
-    archived: sessionIsArchived(session.id, meta),
+    archived: session.archived === true || sessionIsArchived(session.id, meta),
   }));
 }
 

@@ -1,7 +1,7 @@
 import { StyleSheet, Text, View } from "react-native";
 
 import type { Translate } from "../../app/i18n";
-import { FileText, ImageIcon } from "../../app/icons";
+import { Bot, FileText, ImageIcon } from "../../app/icons";
 import { radii, spacing, type Theme, typography } from "../../app/theme";
 import { Caption, Notice } from "../../app/ui";
 import type { BodyEntry } from "../../features/conversation/rows";
@@ -71,7 +71,7 @@ export function ChatMessageRow({ entry, theme, t, hostLabel }: {
     );
   }
   const model = entry.modelId ? entry.modelId : null;
-  return (
+  const reply = (
     <View style={styles.reply}>
       {entry.origin !== null ? (
         <Caption theme={theme}>{hostLabel ? `${hostLabel} · ` : ""}{t("chat.turnOrigin", { device: entry.origin.label })}</Caption>
@@ -86,6 +86,18 @@ export function ChatMessageRow({ entry, theme, t, hostLabel }: {
       ) : null}
     </View>
   );
+  if (entry.agentName === null) return reply;
+  return (
+    <View style={[styles.agentReply, { borderColor: p.border }]}>
+      <View style={styles.agentLabel}>
+        <Bot size={13} color={p.textSecondary} strokeWidth={1.8} />
+        <Text style={[typography.caption, { color: p.textSecondary, fontWeight: "600" }]} numberOfLines={1}>
+          {entry.agentName}
+        </Text>
+      </View>
+      {reply}
+    </View>
+  );
 }
 
 const styles = StyleSheet.create({
@@ -95,6 +107,8 @@ const styles = StyleSheet.create({
     borderRadius: radii.lg, borderBottomRightRadius: spacing.xs,
   },
   reply: { gap: spacing.sm },
+  agentReply: { borderLeftWidth: 2, paddingLeft: spacing.md, gap: spacing.xs },
+  agentLabel: { flexDirection: "row", alignItems: "center", gap: spacing.xs },
   attachments: { flexDirection: "row", flexWrap: "wrap", gap: spacing.sm, alignItems: "flex-start" },
   attachmentsEnd: { justifyContent: "flex-end" },
   chip: {

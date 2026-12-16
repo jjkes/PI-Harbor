@@ -177,22 +177,26 @@ redisplay it.
   requests and writes outside this allowlist. Never automatically replay
   a mutation. SSH is unchanged.
 - Desktop stores `ceiling` (default `ask`) and `localApprovalOnly` (default
-  `true`) locally per trusted account, ledger genesis and local device. Only
-  publish validated, atomically saved changes for the current identity.
-  A missing file uses defaults; an unreadable or invalid file blocks access.
-  RACP and Agent Host share the live ceiling. Changing `localApprovalOnly`
-  closes account connections and requires fresh negotiation. Neither
-  setting alone enables sharing or grants controller or approver rights.
-- Under [ADR 0357](../../adr/0357-account-relay-decisions.md), only an
-  authorized controller with explicit decision opt-in and a separate live
-  Host check permitting decisions (`localApprovalOnly: false`) may gain
-  `approver`. Require `relayApprovals` for approvals and `relayInputs` for
-  answers. Missing, failed or stale checks MUST deny access. Bind each
-  response to a still-pending, unexpired request in the exact visible local
-  session and turn. Reject duplicates, wrong targets and unoffered actions.
-  Allow only `allow-once` or `deny` for tools, never `allow-session` or a
-  caller-selected `permissionMode`. For a plan or goal, permit only `reject`
-  against a matching pending Host proposal. Approval stays local.
+  `false`, see [ADR remote-session-approvals](../../adr/remote-session-approvals.md))
+  locally per trusted account, ledger genesis and local device. Only publish
+  validated, atomically saved changes for the current identity. A missing file
+  uses defaults; an unreadable or invalid file blocks access. RACP and Agent
+  Host share the live ceiling. Changing `localApprovalOnly` closes account
+  connections and requires fresh negotiation. Neither setting alone enables
+  sharing or grants controller or approver rights.
+- Under [ADR 0357](../../adr/0357-account-relay-decisions.md) and
+  [ADR remote-session-approvals](../../adr/remote-session-approvals.md), only
+  an authorized controller with explicit decision opt-in and a live Host check
+  permitting decisions (`localApprovalOnly: false`) may gain `approver`.
+  Require `relayApprovals` for approvals and `relayInputs` for answers.
+  Missing, failed or stale checks MUST deny access. Bind each response to a
+  still-pending, unexpired request in the exact visible local session and turn.
+  Reject duplicates, wrong targets and unoffered actions. Allow only
+  `allow-once` or `deny` for tools, never `allow-session`, and tool responses
+  never carry a `permissionMode`. For a plan or goal, permit `reject`, or
+  `approve` only with an explicit `permissionMode` present in the pending
+  request's `allowedPermissionModes` and not above `remoteMaxPermissionMode`;
+  reject missing or unoffered modes and never infer a mode from a remote reply.
 - Under [ADR remote-session-model-selection](../../adr/remote-session-model-selection.md),
   `model/list` and `session/configureModel` require the negotiated `relayModels`
   capability, current trusted control consent and (for writes) a visible local
@@ -210,8 +214,42 @@ redisplay it.
   `remoteMaxPermissionMode` with `FORBIDDEN` and never accept extra fields such
   as `mode`, `providerId` or `modelId`. The change updates only the durable
   session mode; a running turn keeps the ceiling pinned at admission, so the
-  new mode applies to later admissions or the next turn, and tool approvals
-  remain local.
+  new mode applies to later admissions or the next turn; tool approvals stay
+  local-only without a mode, and contract approvals require an explicit mode
+  under [ADR remote-session-approvals](../../adr/remote-session-approvals.md).
+- Under [ADR relay-session-management](../../adr/relay-session-management.md),
+  `project/list`, `projectWorkspace/*`, `session/create` and `session/archive`
+  require the negotiated `relayManage` capability and current trusted control
+  consent; each operation rechecks consent and the role check. Accept only the
+  closed account-relay schemas: project id, workspace id, name and branch names
+  — never a filesystem path, provider/model choice, title, isolated flag or
+  arbitrary field. The Host resolves project paths, verifies the workspace
+  belongs to that local project and is active before creating a session
+  (`CONFLICT` `WORKSPACE_NOT_READY` otherwise), and runs git itself for
+  workspace creation. `session/create` defaults to `ask` and enforces
+  `remoteMaxPermissionMode`; workspace creation requires `newBranch` when
+  `createBranch` is true. `session/archive` accepts only visible, non-archived
+  local sessions and refuses busy sessions with an active/queued turn
+  (`CONFLICT`); `native-pi:`/`remote:` ids are refused (`FORBIDDEN`), and repeat
+  archive is idempotent. Host paths and raw Host/Git messages MUST NOT cross
+  RACP; only a stable `details.code` may identify a failure. Archived sessions
+  are excluded from `session/list`, attach and every account visibility check.
+  RACP and Desktop refresh on `session.archived`, so one device archives and
+  every client hides the session.
+- Under [ADR relay-team-mode](../../adr/relay-team-mode.md), `session/team` and
+  `session/configureTeam` require the negotiated `relayTeam` capability, which
+  is offered only with `relayManage` and current trusted control consent for
+  account devices. Every call rechecks consent and requires a visible local,
+  non-archived session; `native-pi:`/`remote:` ids are refused. Accept only
+  `{ sessionId }` for reads and exactly `{ sessionId, expectedRevision, enabled }`
+  for switches. The reply carries only the bounded Team roster and revision
+  (`sessionId`, `enabled`, optional gates, member agent/model/tools/thinking
+  metadata, `revision`); definitions, prompts, filesystem paths and raw Host
+  messages MUST NOT cross RACP, and only a stable `details.code` may identify
+  a failure. A switch changes only Team mode (optimistic revision, stale
+  returns `CONFLICT`), never permission mode, model selection or the ceiling;
+  Desktop re-applies the stored roster to a live runtime for the next `Task`.
+  Roster editing stays Desktop-only.
 - Android MUST obtain system device confirmation for each submission,
   including denials and answers. A UI confirmation alone is insufficient.
   Cancellation, failure, unavailability or a change in connection, target
@@ -459,6 +497,8 @@ than raw SSH stderr, tokens, password/private-key paths or forwarded URLs.
 | Subscribe to session or host events | yes | yes | yes | yes |
 | Read session history | yes | yes | yes | yes |
 | Create/attach as viewer | yes | yes | yes | yes |
+| Create a session in a project/workspace (account relay requires `relayManage`) | no | yes | no | yes |
+| List project workspaces; probe/branches/create a project workspace (account relay requires `relayManage`) | no | yes | no | yes |
 | Start or queue a turn | no | yes | optional | yes |
 | Resume a held queue (when advertised) | no | yes | no | yes |
 | Stop, interrupt, or cancel a session turn | no | yes | optional | yes |
@@ -468,7 +508,8 @@ than raw SSH stderr, tokens, password/private-key paths or forwarded URLs.
 | Answer an input request | no | yes | optional | yes |
 | Upload an attachment | no | yes | optional | yes |
 | Revoke membership | no | no | no | yes |
-| Archive a session | no | no | no | yes |
+| Archive a local session (account relay requires `relayManage`) | no | yes | no | yes |
+| Read session Team roster and switch Team mode (account relay requires `relayTeam` under `relayManage`) | no | yes | no | yes |
 | Open or use a session terminal | no | policy | policy | yes |
 | Advertise relayed tools | no | no | no | yes |
 
@@ -526,10 +567,14 @@ Host MUST reject an explicit `permissionMode` above `remoteMaxPermissionMode`
 with `FORBIDDEN` rather than silently lowering it. If omitted, `session/create`
 uses the lower of the Host default and the ceiling; `session/configure` leaves
 the durable mode unchanged. The SSH exemption above still applies. Account
-relay principals cannot call `session/create` or `session/configure`; they may
-use only the narrow `session/configurePermission` operation, still bounded by
-the same ceiling and requiring `relayPermissionMode` plus current control
-consent.
+relay principals cannot call `session/configure`. They may call `session/create`
+only with negotiated `relayManage`, the closed schema and current control
+consent, still bounded by the same ceiling; permission changes remain on the
+narrow `session/configurePermission` operation requiring `relayPermissionMode`
+plus current control consent. Team mode is switched only through
+`session/configureTeam`, which requires the narrower `relayTeam` subset of
+`relayManage` plus current control consent and cannot change permissions, mode
+or model selection.
 
 `allow-session` is offered to a remote approver only when Host policy allows
 remote session grants; otherwise the request's `allowedDecisions` omit it. A

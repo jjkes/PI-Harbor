@@ -222,6 +222,16 @@
       "workspaceLabel": {
         "type": "string"
       },
+      "workspaceId": {
+        "type": "string",
+        "minLength": 1
+      },
+      "workspaceName": {
+        "type": "string"
+      },
+      "archived": {
+        "type": "boolean"
+      },
       "mode": {
         "anyOf": [
           {
@@ -432,6 +442,220 @@
         "type": "string",
         "minLength": 1,
         "maxLength": 16
+      }
+    },
+    "additionalProperties": false
+  },
+  "SessionTeam": {
+    "type": "object",
+    "required": [
+      "sessionId",
+      "enabled",
+      "members",
+      "revision"
+    ],
+    "properties": {
+      "sessionId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 256
+      },
+      "enabled": {
+        "type": "boolean"
+      },
+      "reviewGate": {
+        "type": "boolean"
+      },
+      "qaGate": {
+        "type": "boolean"
+      },
+      "members": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "agent"
+          ],
+          "properties": {
+            "agent": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 40
+            },
+            "enabled": {
+              "type": "boolean"
+            },
+            "model": {
+              "type": "object",
+              "required": [
+                "providerId",
+                "modelId"
+              ],
+              "properties": {
+                "providerId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "modelId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                }
+              },
+              "additionalProperties": false
+            },
+            "tools": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "maxItems": 64
+            },
+            "thinkingLevel": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 16
+            }
+          },
+          "additionalProperties": false
+        },
+        "maxItems": 200
+      },
+      "revision": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "additionalProperties": false
+  },
+  "SessionTeamParams": {
+    "type": "object",
+    "required": [
+      "sessionId"
+    ],
+    "properties": {
+      "sessionId": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "additionalProperties": false
+  },
+  "SessionTeamResult": {
+    "type": "object",
+    "required": [
+      "team"
+    ],
+    "properties": {
+      "team": {
+        "type": "object",
+        "required": [
+          "sessionId",
+          "enabled",
+          "members",
+          "revision"
+        ],
+        "properties": {
+          "sessionId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "reviewGate": {
+            "type": "boolean"
+          },
+          "qaGate": {
+            "type": "boolean"
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "agent"
+              ],
+              "properties": {
+                "agent": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 40
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "model": {
+                  "type": "object",
+                  "required": [
+                    "providerId",
+                    "modelId"
+                  ],
+                  "properties": {
+                    "providerId": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
+                    "modelId": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "tools": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "maxItems": 64
+                },
+                "thinkingLevel": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 16
+                }
+              },
+              "additionalProperties": false
+            },
+            "maxItems": 200
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "additionalProperties": false
+  },
+  "SessionConfigureTeamParams": {
+    "type": "object",
+    "required": [
+      "sessionId",
+      "expectedRevision",
+      "enabled"
+    ],
+    "properties": {
+      "sessionId": {
+        "type": "string",
+        "minLength": 1
+      },
+      "expectedRevision": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "enabled": {
+        "type": "boolean"
       }
     },
     "additionalProperties": false
@@ -880,6 +1104,16 @@
           },
           "workspaceLabel": {
             "type": "string"
+          },
+          "workspaceId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "workspaceName": {
+            "type": "string"
+          },
+          "archived": {
+            "type": "boolean"
           },
           "mode": {
             "anyOf": [
@@ -2498,6 +2732,363 @@
       }
     }
   },
+  "ProjectWorkspace": {
+    "type": "object",
+    "required": [
+      "id",
+      "name",
+      "relativePath",
+      "branch",
+      "status",
+      "createdAt",
+      "updatedAt"
+    ],
+    "properties": {
+      "id": {
+        "type": "string",
+        "minLength": 1
+      },
+      "name": {
+        "type": "string"
+      },
+      "relativePath": {
+        "type": "string"
+      },
+      "branch": {
+        "type": "string"
+      },
+      "status": {
+        "anyOf": [
+          {
+            "type": "string",
+            "const": "creating"
+          },
+          {
+            "type": "string",
+            "const": "active"
+          },
+          {
+            "type": "string",
+            "const": "missing"
+          }
+        ]
+      },
+      "setupStatus": {
+        "anyOf": [
+          {
+            "type": "string",
+            "const": "none"
+          },
+          {
+            "type": "string",
+            "const": "running"
+          },
+          {
+            "type": "string",
+            "const": "ok"
+          },
+          {
+            "type": "string",
+            "const": "failed"
+          }
+        ]
+      },
+      "createdAt": {
+        "type": "string"
+      },
+      "updatedAt": {
+        "type": "string"
+      }
+    },
+    "additionalProperties": false
+  },
+  "ProjectWorkspaceProbe": {
+    "anyOf": [
+      {
+        "type": "object",
+        "required": [
+          "available",
+          "remotes",
+          "defaultRemote"
+        ],
+        "properties": {
+          "available": {
+            "type": "boolean",
+            "const": true
+          },
+          "remotes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "defaultRemote": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "required": [
+          "available",
+          "errorCode"
+        ],
+        "properties": {
+          "available": {
+            "type": "boolean",
+            "const": false
+          },
+          "errorCode": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
+    ]
+  },
+  "ProjectWorkspaceBranches": {
+    "type": "object",
+    "required": [
+      "remote",
+      "remotes",
+      "branches",
+      "defaultBranch",
+      "lastUsedBranch",
+      "fetched",
+      "lastFetchedAt",
+      "warning"
+    ],
+    "properties": {
+      "remote": {
+        "type": "string"
+      },
+      "remotes": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "branches": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "defaultBranch": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "lastUsedBranch": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "fetched": {
+        "type": "boolean"
+      },
+      "lastFetchedAt": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "warning": {
+        "anyOf": [
+          {
+            "type": "object",
+            "required": [
+              "errorCode"
+            ],
+            "properties": {
+              "errorCode": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "additionalProperties": false
+  },
+  "ProjectWorkspaceProjectParams": {
+    "type": "object",
+    "required": [
+      "projectId"
+    ],
+    "properties": {
+      "projectId": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "additionalProperties": false
+  },
+  "ProjectWorkspaceBranchesParams": {
+    "type": "object",
+    "required": [
+      "projectId"
+    ],
+    "properties": {
+      "projectId": {
+        "type": "string",
+        "minLength": 1
+      },
+      "remote": {
+        "type": "string",
+        "minLength": 1
+      },
+      "refresh": {
+        "type": "boolean"
+      }
+    },
+    "additionalProperties": false
+  },
+  "ProjectWorkspaceCreateParams": {
+    "type": "object",
+    "required": [
+      "projectId",
+      "name",
+      "sourceBranch"
+    ],
+    "properties": {
+      "projectId": {
+        "type": "string",
+        "minLength": 1
+      },
+      "name": {
+        "type": "string",
+        "minLength": 1
+      },
+      "remote": {
+        "type": "string",
+        "minLength": 1
+      },
+      "sourceBranch": {
+        "type": "string",
+        "minLength": 1
+      },
+      "createBranch": {
+        "type": "boolean"
+      },
+      "newBranch": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "additionalProperties": false
+  },
+  "ProjectWorkspaceCreateResult": {
+    "type": "object",
+    "required": [
+      "workspace"
+    ],
+    "properties": {
+      "workspace": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "relativePath",
+          "branch",
+          "status",
+          "createdAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "name": {
+            "type": "string"
+          },
+          "relativePath": {
+            "type": "string"
+          },
+          "branch": {
+            "type": "string"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "creating"
+              },
+              {
+                "type": "string",
+                "const": "active"
+              },
+              {
+                "type": "string",
+                "const": "missing"
+              }
+            ]
+          },
+          "setupStatus": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "none"
+              },
+              {
+                "type": "string",
+                "const": "running"
+              },
+              {
+                "type": "string",
+                "const": "ok"
+              },
+              {
+                "type": "string",
+                "const": "failed"
+              }
+            ]
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "additionalProperties": false
+  },
   "InitializeParams": {
     "type": "object",
     "required": [
@@ -2594,6 +3185,9 @@
             "type": "boolean"
           },
           "relayPermissionMode": {
+            "type": "boolean"
+          },
+          "relayManage": {
             "type": "boolean"
           }
         }
@@ -2768,6 +3362,12 @@
             "type": "boolean"
           },
           "relayPermissionMode": {
+            "type": "boolean"
+          },
+          "relayManage": {
+            "type": "boolean"
+          },
+          "relayTeam": {
             "type": "boolean"
           },
           "bindings": {

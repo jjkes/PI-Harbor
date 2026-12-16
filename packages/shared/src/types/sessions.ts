@@ -93,6 +93,8 @@ export type SessionSummary = {
    * root from this binding; the id is never a path.
    */
   workspaceId?: string;
+  /** Host-authoritative archive flag; archived sessions are hidden by default. */
+  archived?: boolean;
   updatedAt: string;
   createdAt: string;
 };

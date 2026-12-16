@@ -223,6 +223,12 @@ export const RacpSessionSchema = Type.Object({
   title: Type.String(),
   projectId: Type.Optional(Type.String()),
   workspaceLabel: Type.Optional(Type.String()),
+  /** Project workspace binding, when the session runs in one. */
+  workspaceId: Type.Optional(Type.String({ minLength: 1 })),
+  /** Display name of the bound workspace. */
+  workspaceName: Type.Optional(Type.String()),
+  /** Host-authoritative archive flag; archived sessions are hidden from lists. */
+  archived: Type.Optional(Type.Boolean()),
   mode: RacpSessionModeSchema,
   status: RacpSessionStatusSchema,
   planningState: RacpPlanningStateSchema,
@@ -281,6 +287,49 @@ export const RacpSessionConfigurePermissionParamsSchema = Type.Object({
   permissionMode: RacpPermissionModeSchema,
 }, { additionalProperties: false });
 export type RacpSessionConfigurePermissionParams = Static<typeof RacpSessionConfigurePermissionParamsSchema>;
+
+/** One member of a session's Team roster; credentials never reach the roster. */
+export const RacpSessionTeamMemberSchema = Type.Object({
+  agent: Type.String({ minLength: 1, maxLength: 40 }),
+  enabled: Type.Optional(Type.Boolean()),
+  model: Type.Optional(Type.Object({
+    providerId: Type.String({ minLength: 1, maxLength: 128 }),
+    modelId: Type.String({ minLength: 1, maxLength: 256 }),
+  }, { additionalProperties: false })),
+  tools: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 64 }), { maxItems: 64 })),
+  thinkingLevel: Type.Optional(Type.String({ minLength: 1, maxLength: 16 })),
+}, { additionalProperties: false });
+export type RacpSessionTeamMember = Static<typeof RacpSessionTeamMemberSchema>;
+
+/** Host-owned Team roster and mode for one session (ADR 0338). */
+export const RacpSessionTeamSchema = Type.Object({
+  sessionId: Type.String({ minLength: 1, maxLength: 256 }),
+  enabled: Type.Boolean(),
+  reviewGate: Type.Optional(Type.Boolean()),
+  qaGate: Type.Optional(Type.Boolean()),
+  members: Type.Array(RacpSessionTeamMemberSchema, { maxItems: 200 }),
+  revision: Type.Integer({ minimum: 0 }),
+}, { additionalProperties: false });
+export type RacpSessionTeam = Static<typeof RacpSessionTeamSchema>;
+
+export const RacpSessionTeamParamsSchema = Type.Object({
+  sessionId: Type.String({ minLength: 1 }),
+}, { additionalProperties: false });
+export type RacpSessionTeamParams = Static<typeof RacpSessionTeamParamsSchema>;
+
+export const RacpSessionTeamResultSchema = Type.Object({
+  team: RacpSessionTeamSchema,
+}, { additionalProperties: false });
+export type RacpSessionTeamResult = Static<typeof RacpSessionTeamResultSchema>;
+
+/** Team-mode switch only; roster editing stays on the Desktop session surface. */
+export const RacpSessionConfigureTeamParamsSchema = Type.Object({
+  sessionId: Type.String({ minLength: 1 }),
+  expectedRevision: Type.Integer({ minimum: 0 }),
+  enabled: Type.Boolean(),
+}, { additionalProperties: false });
+export type RacpSessionConfigureTeamParams = Static<typeof RacpSessionConfigureTeamParamsSchema>;
+
 export const RacpRemoteErrorSchema = Type.Object({
   code: Type.String({ minLength: 1 }),
   message: Type.String(),
@@ -580,6 +629,87 @@ export const RacpProjectSummarySchema = Type.Object({
 });
 export type RacpProjectSummary = Static<typeof RacpProjectSummarySchema>;
 
+/** One project workspace (named git worktree) as exposed to a remote controller. */
+export const RacpProjectWorkspaceSchema = Type.Object({
+  id: Type.String({ minLength: 1 }),
+  name: Type.String(),
+  relativePath: Type.String(),
+  branch: Type.String(),
+  status: Type.Union([Type.Literal("creating"), Type.Literal("active"), Type.Literal("missing")]),
+  setupStatus: Type.Optional(Type.Union([
+    Type.Literal("none"),
+    Type.Literal("running"),
+    Type.Literal("ok"),
+    Type.Literal("failed"),
+  ])),
+  createdAt: Type.String(),
+  updatedAt: Type.String(),
+}, { additionalProperties: false });
+export type RacpProjectWorkspace = Static<typeof RacpProjectWorkspaceSchema>;
+
+export const RacpProjectWorkspaceListResultSchema = Type.Object({
+  workspaces: Type.Array(RacpProjectWorkspaceSchema),
+}, { additionalProperties: false });
+
+export const RacpProjectWorkspaceProbeSchema = Type.Union([
+  Type.Object({
+    available: Type.Literal(true),
+    remotes: Type.Array(Type.String()),
+    defaultRemote: Type.Union([Type.String(), Type.Null()]),
+  }, { additionalProperties: false }),
+  Type.Object({
+    available: Type.Literal(false),
+    errorCode: Type.String(),
+    message: Type.Optional(Type.String()),
+  }, { additionalProperties: false }),
+]);
+export type RacpProjectWorkspaceProbe = Static<typeof RacpProjectWorkspaceProbeSchema>;
+
+export const RacpProjectWorkspaceBranchesSchema = Type.Object({
+  remote: Type.String(),
+  remotes: Type.Array(Type.String()),
+  branches: Type.Array(Type.String()),
+  defaultBranch: Type.Union([Type.String(), Type.Null()]),
+  lastUsedBranch: Type.Union([Type.String(), Type.Null()]),
+  fetched: Type.Boolean(),
+  lastFetchedAt: Type.Union([Type.Integer(), Type.Null()]),
+  warning: Type.Union([
+    Type.Object({
+      errorCode: Type.String(),
+      message: Type.Optional(Type.String()),
+    }, { additionalProperties: false }),
+    Type.Null(),
+  ]),
+}, { additionalProperties: false });
+export type RacpProjectWorkspaceBranches = Static<typeof RacpProjectWorkspaceBranchesSchema>;
+
+export const RacpProjectWorkspaceProjectParamsSchema = Type.Object({
+  projectId: Type.String({ minLength: 1 }),
+}, { additionalProperties: false });
+export type RacpProjectWorkspaceProjectParams = Static<typeof RacpProjectWorkspaceProjectParamsSchema>;
+
+export const RacpProjectWorkspaceBranchesParamsSchema = Type.Object({
+  projectId: Type.String({ minLength: 1 }),
+  remote: Type.Optional(Type.String({ minLength: 1 })),
+  refresh: Type.Optional(Type.Boolean()),
+}, { additionalProperties: false });
+export type RacpProjectWorkspaceBranchesParams = Static<typeof RacpProjectWorkspaceBranchesParamsSchema>;
+
+export const RacpProjectWorkspaceCreateParamsSchema = Type.Object({
+  projectId: Type.String({ minLength: 1 }),
+  name: Type.String({ minLength: 1 }),
+  remote: Type.Optional(Type.String({ minLength: 1 })),
+  sourceBranch: Type.String({ minLength: 1 }),
+  createBranch: Type.Optional(Type.Boolean()),
+  newBranch: Type.Optional(Type.String({ minLength: 1 })),
+}, { additionalProperties: false });
+export type RacpProjectWorkspaceCreateParams = Static<typeof RacpProjectWorkspaceCreateParamsSchema>;
+
+export const RacpProjectWorkspaceCreateResultSchema = Type.Object({
+  workspace: RacpProjectWorkspaceSchema,
+}, { additionalProperties: false });
+export type RacpProjectWorkspaceCreateResult = Static<typeof RacpProjectWorkspaceCreateResultSchema>;
+
 export const RacpSessionSnapshotSchema = Type.Object({
   session: RacpSessionSchema,
   activeTurn: Type.Optional(RacpTurnSchema),
@@ -647,6 +777,8 @@ export const RacpClientCapabilitiesSchema = Type.Object({
   relayModels: Type.Optional(Type.Boolean()),
   /** Account controller may change an idle session's permission mode within the Host ceiling. */
   relayPermissionMode: Type.Optional(Type.Boolean()),
+  /** Account controller may create/archive sessions and manage project workspaces. */
+  relayManage: Type.Optional(Type.Boolean()),
 });
 
 export const RacpServerCapabilitiesSchema = Type.Object({
@@ -677,6 +809,10 @@ export const RacpServerCapabilitiesSchema = Type.Object({
   relayModels: Type.Optional(Type.Boolean()),
   /** Host offers narrow idle permission-mode selection within the remote ceiling. */
   relayPermissionMode: Type.Optional(Type.Boolean()),
+  /** Host offers negotiated session creation, archiving and project workspace management. */
+  relayManage: Type.Optional(Type.Boolean()),
+  /** Host offers Team-mode read/toggle; negotiated with `relayManage` on account relay. */
+  relayTeam: Type.Optional(Type.Boolean()),
   bindings: Type.Array(Type.Union([Type.Literal("RACP-WS"), Type.Literal("RACP-HTTP"), Type.Literal("RACP-GRPC")])),
 });
 export type RacpServerCapabilities = Static<typeof RacpServerCapabilitiesSchema>;
@@ -807,12 +943,21 @@ export const RACP_OPERATIONS = {
   "attachment/complete": { role: "controller", profile: "v1", mutation: true },
   "tools/advertise": { role: "owner", profile: "v1", mutation: true },
   "session/revoke": { role: "owner", profile: "v1", mutation: true },
-  "session/archive": { role: "owner", profile: "v1", mutation: true },
+  "session/archive": { role: "controller", profile: "v1", mutation: true },
+  /** Project workspace management for an authorized controller. */
+  "projectWorkspace/list": { role: "controller", profile: "remote-host", mutation: false },
+  "projectWorkspace/probe": { role: "controller", profile: "remote-host", mutation: false },
+  "projectWorkspace/branches": { role: "controller", profile: "remote-host", mutation: false },
+  "projectWorkspace/create": { role: "controller", profile: "remote-host", mutation: true },
   "session/configure": { role: "controller", profile: "remote-host", mutation: true },
   /** Narrow idle model/thinking change; never carries permission or mode changes. */
   "session/configureModel": { role: "controller", profile: "remote-host", mutation: true },
   /** Narrow idle permission-mode change within the Host ceiling; never changes mode or model. */
   "session/configurePermission": { role: "controller", profile: "remote-host", mutation: true },
+  /** Read the Host-owned Team roster and mode for one session. */
+  "session/team": { role: "controller", profile: "remote-host", mutation: false },
+  /** Switch Team mode on/off under optimistic revision; never edits the roster. */
+  "session/configureTeam": { role: "controller", profile: "remote-host", mutation: true },
   /** Display-safe model catalog for a controller picker; no credentials or endpoints. */
   "model/list": { role: "controller", profile: "remote-host", mutation: false },
   "session/fork": { role: "controller", profile: "remote-host", mutation: true },
@@ -1165,6 +1310,10 @@ export const RACP_SCHEMAS = {
   Session: RacpSessionSchema,
   ModelListResult: RacpModelListResultSchema,
   SessionConfigureModelParams: RacpSessionConfigureModelParamsSchema,
+  SessionTeam: RacpSessionTeamSchema,
+  SessionTeamParams: RacpSessionTeamParamsSchema,
+  SessionTeamResult: RacpSessionTeamResultSchema,
+  SessionConfigureTeamParams: RacpSessionConfigureTeamParamsSchema,
   Turn: RacpTurnSchema,
   Cursor: RacpCursorSchema,
   EventEnvelope: RacpEventEnvelopeSchema,
@@ -1184,6 +1333,13 @@ export const RACP_SCHEMAS = {
   Attachment: RacpAttachmentSchema,
   HostSummary: RacpHostSummarySchema,
   ProjectSummary: RacpProjectSummarySchema,
+  ProjectWorkspace: RacpProjectWorkspaceSchema,
+  ProjectWorkspaceProbe: RacpProjectWorkspaceProbeSchema,
+  ProjectWorkspaceBranches: RacpProjectWorkspaceBranchesSchema,
+  ProjectWorkspaceProjectParams: RacpProjectWorkspaceProjectParamsSchema,
+  ProjectWorkspaceBranchesParams: RacpProjectWorkspaceBranchesParamsSchema,
+  ProjectWorkspaceCreateParams: RacpProjectWorkspaceCreateParamsSchema,
+  ProjectWorkspaceCreateResult: RacpProjectWorkspaceCreateResultSchema,
   InitializeParams: RacpInitializeParamsSchema,
   InitializeResult: RacpInitializeResultSchema,
   RemoteError: RacpRemoteErrorSchema,

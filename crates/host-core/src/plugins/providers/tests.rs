@@ -104,10 +104,11 @@ fn a_new_database_carries_the_owner_column_at_the_current_schema_version() {
     // v27 per-session Team rosters, v28 project workspaces, v29 the lossless
     // image storage marker, v30 the session Fast mode switch, v31 the
     // session progress reports, v32 the per-turn permission ceiling, and
-    // v33 the queue relay scope and delivery claim, and v34 the turn origin.
+    // v33 the queue relay scope and delivery claim, v34 the turn origin, and
+    // v35 the Host-authoritative session archive flag.
     // A fresh database is stamped with the newest version, so the column
     // set is the current one.
-    assert_eq!(SCHEMA_VERSION, 34);
+    assert_eq!(SCHEMA_VERSION, 35);
     let version: i64 = db
         .conn()
         .query_row("PRAGMA user_version", [], |row| row.get(0))

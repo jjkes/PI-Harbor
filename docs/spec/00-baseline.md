@@ -136,13 +136,28 @@
 > legacy peers read-only and allows negotiated text, exact active-turn stop
 > and explicit queue resume under the live Host policy, without SSH exemption.
 > [ADR 0357](../adr/0357-account-relay-decisions.md) keeps approvals and
-> answers local by default (`localApprovalOnly: true`). Remote responses
-> require separate negotiation, current Host consent and an exact pending
-> request. Android must obtain system device confirmation before each response.
+> answers behind separate negotiation, current Host consent and an exact
+> pending request; [ADR remote-session-approvals](../adr/remote-session-approvals.md)
+> defaults `localApprovalOnly` to `false`, so an authorized controller can
+> approve tools (`allow-once`/`deny`) and plans/goals (only with an explicit
+> offered permission mode within the Host ceiling). Android must obtain system
+> device confirmation before each response.
 > [ADR 0355](../adr/0355-scoped-queue-delivery-claims.md) keeps relay scope and
 > delivery claims private (SQLite v32 to v33, Host protocol v11). Local review
 > can dismiss an unresolved or legacy entry without replay or release of a
 > restart hold. Resume cannot bypass authorization or clear a claim.
+> [ADR relay-session-management](../adr/relay-session-management.md) adds the
+> optional negotiated `relayManage` capability for display-safe project and
+> project-workspace management, closed-schema session creation and
+> Host-authoritative session archival (schema v35, `sessions.archived`). Host
+> paths and raw Host messages stay on the Host; archived sessions are hidden
+> across clients.
+> [ADR relay-team-mode](../adr/relay-team-mode.md) adds the optional
+> `relayTeam` subset of `relayManage` for reading a session's safe Team roster
+> and switching Team mode (`session/team`, `session/configureTeam`) without
+> editing the roster, permissions, model or ceiling; the Android left-swipe
+> menu surfaces Team mode and a root-and-branch subagent call graph derived
+> from the existing inline delegation transcript.
 
 ## Frozen Decisions
 

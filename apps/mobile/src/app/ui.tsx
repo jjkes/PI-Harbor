@@ -70,9 +70,10 @@ export type FieldProps = Pick<TextInputProps, "value" | "onChangeText" | "editab
   icon?: LucideIcon;
   trailing?: ReactNode;
   error?: string;
+  onBlur?: () => void;
 };
 
-export function Field({ theme, label, error, inputRef, icon: Icon, trailing, editable = true, ...input }: FieldProps) {
+export function Field({ theme, label, error, inputRef, icon: Icon, trailing, editable = true, onBlur, ...input }: FieldProps) {
   const [focused, setFocused] = useState(false);
   const p = theme.palette;
   const borderColor = error ? p.danger : focused ? p.accent : p.border;
@@ -83,7 +84,7 @@ export function Field({ theme, label, error, inputRef, icon: Icon, trailing, edi
         {Icon && <Icon size={20} color={focused || error ? borderColor : p.textMuted} />}
         <TextInput {...input} ref={inputRef} autoCapitalize="none" autoCorrect={false} editable={editable}
           accessibilityLabel={label} accessibilityHint={error} placeholderTextColor={p.textMuted}
-          onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
+          onFocus={() => setFocused(true)} onBlur={() => { setFocused(false); onBlur?.(); }}
           style={[styles.input, typography.body, { color: editable ? p.textPrimary : p.textMuted }]} />
         {trailing}
       </View>

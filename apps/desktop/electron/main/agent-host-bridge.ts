@@ -20,6 +20,7 @@ import {
   toSessionSummary,
   type HostSessionRecord,
 } from "@pi-harbor/host-runtime";
+import { createRelayManagement } from "./account/relay-management.ts";
 import type {
   AgentEventEnvelope,
   AgentPromptRequest,
@@ -95,6 +96,10 @@ export type AgentHostBridgeOptions = {
   resolveOrigin?: (subject: string) => RacpTurnOrigin | undefined;
   /** Renderer fan-out for queue changes (`agent/event/queueChanged`). */
   onQueueChange?: (event: AgentQueueChangedEvent) => void;
+  /** Renderer refresh hint after a relay controller creates, archives or changes Team. */
+  onRelaySessionChange?: (change: { readonly kind: "created" | "archived" | "team"; readonly sessionId: string }) => void;
+  /** Push a stored Team change into a live runtime before its next Task. */
+  pushDelegationLaunch?: (sessionId: string) => Promise<void>;
   log: (level: "info" | "warn", message: string, data?: Record<string, unknown>) => void;
 };
 
@@ -449,8 +454,17 @@ export function createAgentHostBridge(options: AgentHostBridgeOptions) {
     return updated;
   }
 
+  const relayManagement = createRelayManagement({
+    getHost: options.getHost,
+    agentHost,
+    ...(options.isSessionBusy ? { isSessionBusy: options.isSessionBusy } : {}),
+    ...(options.pushDelegationLaunch ? { pushDelegationLaunch: options.pushDelegationLaunch } : {}),
+    ...(options.onRelaySessionChange ? { onSessionChange: options.onRelaySessionChange } : {}),
+  });
+
   return {
     agentHost,
+    relayManagement,
     authorizeRelayControl(subject: string): boolean {
       return Boolean(options.relayScopeForPrincipal?.(subject));
     },

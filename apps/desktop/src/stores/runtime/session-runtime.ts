@@ -511,7 +511,7 @@ export function createSessionRuntime({ get, set }: StoreAccess): SessionRuntime 
           const bTime = Number.isFinite(bUpdated) ? bUpdated : 0;
           return bTime - aTime || b.id.localeCompare(a.id);
         })
-        .find((session) => !sessionIsArchived(session.id, sessionMeta)),
+        .find((session) => !sessionIsArchived(session.id, sessionMeta) && session.archived !== true),
     liveMessageCountForSession: (id, state) => peekTranscript(id, state)?.length ?? 0,
     cacheSessionTranscript,
     loadSessionDetail,

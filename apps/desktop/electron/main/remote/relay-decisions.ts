@@ -28,7 +28,8 @@ function current<T extends RacpApprovalRequest | RacpInputRequest>(rows: T[], sn
 function approvalCard(row: RacpApprovalRequest): RelayPendingApproval[] {
   const { id, turnId, expiresAt, kind, summary, title, question, toolName, risk } = row;
   if (!["tool", "plan", "goal"].includes(kind) || typeof summary !== "string" || !Array.isArray(row.allowedDecisions)) return [];
-  // Plan and goal acceptance requires a Host-local permission mode. Only rejection can travel over relay.
+  // Desktop's relay decision surface currently exposes only rejection for plans and goals;
+  // the RACP relay path accepts approve with an explicit offered permissionMode (ADR remote-session-approvals).
   const safe: RelayApprovalDecision[] = kind === "tool" ? ["allow-once", "deny"] : ["reject"];
   return [{
     id, turnId, expiresAt, kind, summary, allowedDecisions: safe.filter(decision => row.allowedDecisions.includes(decision)),

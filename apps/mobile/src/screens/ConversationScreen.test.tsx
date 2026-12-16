@@ -95,14 +95,14 @@ afterEach(async () => {
 async function open(
   capabilities: object = full,
   granted = roles,
-  options: { session?: Record<string, unknown>; replies?: Record<string, unknown> } = {},
+  options: { session?: Record<string, unknown>; replies?: Record<string, unknown>; items?: unknown[] } = {},
 ) {
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
   const replies: Record<string, unknown> = {
     "connection/initialize": { server: { hostId: "host" }, capabilities, principal: { roles: granted } },
     "session/attach": { snapshot: { session: { id: "s", title: "Session", activeTurnId: "turn", ...(options.session ?? {}) },
-      items: [], activeItems: [], pendingApprovals: [approval], pendingInputs: [input], cursor: { epoch: "e", sequence: 0 } } },
+      items: options.items ?? [], activeItems: [], pendingApprovals: [approval], pendingInputs: [input], cursor: { epoch: "e", sequence: 0 } } },
     "events/subscribe": { subscriptionId: "sub", replayComplete: true },
     "approval/respond": { approvalId: "a", status: "resolved", alreadyResolved: false },
     "input/respond": { inputId: "i", status: "resolved" },
@@ -192,9 +192,15 @@ it("negotiates the new bits, requires local verification and sends only the exac
   expect(f.render()).not.toContain("Allow for this chat");
   expect(phone.buttons.has("Submit answers")).toBe(false);
   const press = button("Allow once");
-  phone.verify.mockResolvedValueOnce(false).mockRejectedValueOnce(new Error("unavailable"));
+  phone.verify.mockResolvedValueOnce(false).mockRejectedValueOnce(Object.assign(new Error("unavailable"), {
+    code: "DEVICE_AUTH_UNAVAILABLE",
+  }));
   await press();
+  expect(f.render()).toContain(t("chat.relayDecisionFailed"));
   await press();
+  const unavailable = f.render();
+  expect(unavailable).toContain(t("mobile.chat.deviceAuthUnavailable"));
+  expect(unavailable).not.toContain(t("chat.relayDecisionFailed"));
   expect(f.responses()).toEqual([]);
   const gate = verificationGate();
   phone.verify.mockReturnValueOnce(gate.promise);
@@ -228,17 +234,17 @@ it("selects several choices, skips a question and submits free text by position"
   expect(f.render()).not.toContain("Pick");
 });
 
-it.each(["plan", "goal"])("accepts the live %s intersection without granting a permission mode", async kind => {
+it.each(["plan", "goal"])("offers approve and reject for a %s approval with an explicit permission mode", async kind => {
   const f = await open();
   const body = f.emit("approval.requested", { ...approval, revision: 2, kind,
-    allowedDecisions: ["approve", "reject"], allowedPermissionModes: ["ask"] });
-  expect(body).toContain("Approve: Desk · Respond on the Host.");
-  expect(phone.buttons.has("Approve")).toBe(false);
+    allowedDecisions: ["approve", "reject"], allowedPermissionModes: ["ask", "accept-edits"] });
+  expect(body).toContain("Approve");
+  expect(phone.buttons.has("Approve")).toBe(true);
   expect(phone.buttons.has("Deny")).toBe(false);
   phone.verify.mockResolvedValueOnce(true);
-  await button("Reject")();
-  expect(f.responses()[0]?.params).toEqual({ sessionId: "s", turnId: "turn", approvalId: "a", decision: "reject",
-    context: { requestId: expect.any(String) } });
+  await button("Approve")();
+  expect(f.responses()[0]?.params).toEqual({ sessionId: "s", turnId: "turn", approvalId: "a", decision: "approve",
+    permissionMode: "ask", context: { requestId: expect.any(String) } });
 });
 
 it.each(["leave", "reconnect", "resolved", "updated", "expired", "ended"])("discards late verification after %s", async reason => {
@@ -296,6 +302,20 @@ it("shows the transcript to viewers without a composer and localizes remote fail
   expect(body).toContain(renderToStaticMarkup(<span>{t("errors.MODEL_NOT_CONFIGURED")}</span>));
   expect(body).not.toContain("private diagnostics");
   expect(body).not.toContain("UNRECOGNIZED_ERROR");
+});
+
+it("renders Markdown tables and URLs in a model reply", async () => {
+  const f = await open({}, ["viewer"]);
+  f.emit("item.completed", { event: { type: "message_end", message: {
+    id: "markdown", role: "assistant",
+    content: "| Name | Link |\n| --- | --- |\n| Alpha | https://example.com/docs |",
+    createdAt: "2026-01-01T00:00:00Z",
+  } } });
+  await vi.advanceTimersByTimeAsync(50);
+  const body = f.render();
+  expect(body).toContain("Alpha");
+  expect(body).toContain("https://example.com/docs");
+  expect(body).not.toContain("| --- |");
 });
 
 it("keeps a failed multiline draft for explicit retry and disables send after acceptance", async () => {
@@ -454,7 +474,7 @@ it("offers thinking levels in the model panel and changes only the thinking leve
   }]);
 });
 
-it("offers only ceiling-allowed permission modes and changes the session while a turn is active", async () => {
+it("shows every permission mode, disables those above the Host ceiling, and changes the session while a turn is active", async () => {
   const caps = { ...full, relayPermissionMode: true };
   const f = await open(caps, roles, {
     session: { permissionMode: "ask", activeTurnId: "turn" },
@@ -469,8 +489,12 @@ it("offers only ceiling-allowed permission modes and changes the session while a
   await vi.advanceTimersByTimeAsync(0);
   expect(f.render()).not.toContain(t("mobile.sessions.permissionAsk"));
   await button(t("mobile.chat.settingsTitle"))();
-  expect(f.render()).toContain(t("chat.permissionMode"));
-  expect(f.render()).toContain(t("mobile.sessions.permissionAsk"));
+  const menu = f.render();
+  expect(menu).toContain(t("chat.permissionMode"));
+  expect(menu).toContain(t("mobile.sessions.permissionAsk"));
+  expect(menu).toContain(t("mobile.sessions.permissionAcceptEdits"));
+  expect(menu).toContain(t("mobile.sessions.permissionAuto"));
+  expect(menu).toContain(t("mobile.chat.permissionCeiling", { mode: t("mobile.sessions.permissionAcceptEdits") }));
   expect(phone.buttons.has(t("mobile.sessions.permissionAuto"))).toBe(false);
   await button(t("mobile.sessions.permissionAcceptEdits"))();
   await vi.advanceTimersByTimeAsync(0);
@@ -519,4 +543,101 @@ it("shows context usage as a ring without visible text and opens the breakdown",
   expect(sheet).toContain(t("chat.usageProviderUsage"));
   expect(sheet).toContain(t("chat.usageContextTokens", { used: "10k", window: "10k" }));
   expect(sheet).toContain(t("chat.usageInput"));
+});
+
+it("shows Team mode in the drawer, loads the roster and toggles under the Host revision", async () => {
+  const caps = { ...full, relayManage: true, relayTeam: true };
+  const team = {
+    sessionId: "s", enabled: false, revision: 2, reviewGate: true,
+    members: [{ agent: "explorer", thinkingLevel: "high", tools: ["Read"] }],
+  };
+  const f = await open(caps, roles, {
+    session: { activeTurnId: undefined, permissionMode: "ask" },
+    replies: {
+      "session/team": { team },
+      "session/configureTeam": { team: { ...team, enabled: true, revision: 3 } },
+    },
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  await button(t("mobile.chat.settingsTitle"))();
+  let body = f.render();
+  expect(body).toContain(t("mobile.chat.agentSection"));
+  expect(body).toContain(t("mobile.chat.agentGraph"));
+  expect(body).toContain(t("mobile.chat.teamMode"));
+  expect(body).toContain(t("mobile.chat.teamOffWithCount", { count: 1 }));
+  await button(t("mobile.chat.teamMode"))();
+  body = f.render();
+  expect(body).toContain("explorer");
+  expect(body).toContain(t("mobile.chat.thinkingHigh"));
+  expect(body).toContain(t("team.reviewGate"));
+  await button(t("mobile.chat.teamMode"))();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.calls.filter((call) => call.method === "session/configureTeam")).toEqual([{
+    method: "session/configureTeam",
+    params: { sessionId: "s", expectedRevision: 2, enabled: true },
+  }]);
+  body = f.render();
+  expect(body).toContain(t("mobile.chat.teamOn"));
+  await button(t("mobile.sessions.back"))();
+  body = f.render();
+  expect(body).toContain(t("mobile.chat.teamOnWithCount", { count: 1 }));
+});
+
+it("renders the Agent call graph in the left-swipe menu with nested tool activity", async () => {
+  const f = await open(full, roles, {
+    session: { activeTurnId: undefined, permissionMode: "ask" },
+    items: [
+      {
+        id: "tool:t1", turnId: "turn", itemType: "tool", status: "completed", createdAt: "2026-01-01T00:00:00Z",
+        content: {
+          id: "m-task", role: "tool", content: "", toolCallId: "t1", toolName: "Task",
+          toolArgs: { agent: "explorer", description: "Inspect code", task: "Read the source tree" },
+          toolResult: { content: [{ type: "text", text: "started" }], details: {
+            delegationId: "d1", agent: "explorer", modelId: "m1", thinkingLevel: "high", status: "completed",
+          } },
+          toolStatus: "success", createdAt: "2026-01-01T00:00:00Z",
+        },
+      },
+      {
+        id: "tool:n1", turnId: "turn", itemType: "tool", status: "completed", createdAt: "2026-01-01T00:00:01Z",
+        parentToolCallId: "t1", agentName: "explorer",
+        content: {
+          id: "m-read", role: "tool", content: "", toolCallId: "n1", toolName: "Read",
+          toolArgs: { path: "src/main.ts" }, toolResult: { content: [{ type: "text", text: "file" }] },
+          toolStatus: "success", createdAt: "2026-01-01T00:00:01Z",
+        },
+      },
+    ],
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  await button(t("mobile.chat.settingsTitle"))();
+  let body = f.render();
+  expect(body).toContain(t("mobile.chat.agentGraphSummary", { total: 1, running: 0 }));
+  await button(t("mobile.chat.agentGraph"))();
+  body = f.render();
+  expect(body).toContain(t("chat.subagentCoordinator"));
+  expect(body).toContain("explorer");
+  expect(body).toContain("Inspect code");
+  expect(body).toContain(t("chat.subagentStatus.completed"));
+  expect(body).toContain("m1");
+  expect(body).toContain(t("mobile.chat.thinkingHigh"));
+  await buttonStarting("explorer ·")();
+  body = f.render();
+  expect(body).toContain("Read the source tree");
+  expect(body).toContain("src/main.ts");
+});
+
+it("labels subagent transcript messages with their agent name", async () => {
+  const f = await open(full, roles, {
+    session: { activeTurnId: undefined, permissionMode: "ask" },
+    items: [{
+      id: "msg1", turnId: "turn", itemType: "message", status: "completed", createdAt: "2026-01-01T00:00:00Z",
+      parentToolCallId: "t1", agentName: "explorer",
+      content: { id: "sub1", role: "assistant", content: "Subagent report", createdAt: "2026-01-01T00:00:00Z" },
+    }],
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  const body = f.render();
+  expect(body).toContain("explorer");
+  expect(body).toContain("Subagent report");
 });

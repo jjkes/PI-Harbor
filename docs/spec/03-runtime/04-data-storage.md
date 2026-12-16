@@ -1,4 +1,4 @@
-# 04. Data Storage (Schema v33)
+# 04. Data Storage (Schema v35)
 
 
 ### Lossless tool-image storage (#1868)
@@ -709,7 +709,11 @@ CREATE TABLE sessions (
   updated_at  INTEGER NOT NULL,
   -- v28: the project workspace that owns the session; NULL for a project-level
   -- session. The tool root is derived from this id, never from a client path.
-  workspace_id TEXT REFERENCES project_workspaces(id) ON DELETE CASCADE
+  workspace_id TEXT REFERENCES project_workspaces(id) ON DELETE CASCADE,
+  -- v35: Host-authoritative archive flag; archived rows stay stored but are
+  -- hidden from client session lists and presentation.
+  archived    INTEGER NOT NULL DEFAULT 0
+              CHECK (archived IN (0, 1))
 );
 CREATE INDEX idx_sessions_updated_id ON sessions(updated_at DESC, id DESC);
 CREATE INDEX idx_sessions_project ON sessions(project_id) WHERE project_id IS NOT NULL;
@@ -1991,6 +1995,11 @@ truncating at a guessed position.
   and changes no existing session, transcript, provider, or turn data.
 - **Schema v32** adds nullable `turns.permission_ceiling` so the ceiling on a
   running remote turn survives a host-core restart.
+- **Schema v35 is additive.** It adds `sessions.archived INTEGER NOT NULL DEFAULT
+  0 CHECK (archived IN (0, 1))` so archival is Host-authoritative across clients
+  (ADR relay-session-management). Existing rows default to active; the v34→v35
+  migration keeps a v34 backup, is idempotent and changes no transcript, turn or
+  workspace data. Fresh databases and upgraded databases share the same column.
 - **Schema v33 is additive.** On upgrade from v32, keep the pre-migration
   backup, add nullable `TEXT` columns `turn_queue.relay_scope` and
   `turn_queue.delivery_token` if absent, and advance `PRAGMA user_version`

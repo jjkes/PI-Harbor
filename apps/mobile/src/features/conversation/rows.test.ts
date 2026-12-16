@@ -6,15 +6,17 @@ import {
 import type { TranscriptEntry } from "./transcript";
 
 const body = (id: string, role: "user" | "assistant" = "assistant"): TranscriptEntry => ({
-  kind: "body", id, role, text: id, streaming: false, origin: null, attachments: [], modelId: null, providerId: null, usage: null,
+  kind: "body", id, role, text: id, streaming: false, origin: null, attachments: [], modelId: null, providerId: null,
+  usage: null, parentToolCallId: null, agentName: null,
 });
 const thinking = (id: string, streaming = false): ThinkingEntry => ({
-  kind: "thinking", id, text: id, streaming,
+  kind: "thinking", id, text: id, streaming, parentToolCallId: null, agentName: null,
 });
 const tool = (id: string, status: "running" | "done" | "failed" = "done", parentToolCallId: string | null = null): ToolEntry => ({
   kind: "tool", id, toolCallId: id, name: "Read", argsPreview: "", args: "", summary: "", filePath: null,
   status, progress: null, parentToolCallId, agentName: parentToolCallId === null ? null : "explorer",
   output: null, outputTruncated: false, images: [], diff: null, diffTruncated: false, isError: status === "failed",
+  delegation: null,
 });
 const error = (id: string): TranscriptEntry => ({ kind: "error", id, code: "E", message: "boom" });
 
@@ -43,7 +45,18 @@ describe("conversation rows", () => {
       tool("orphan", "done", "missing") as never,
     ]);
     expect(items.map(({ entry, depth }) => [entry.id, depth])).toEqual([
-      ["parent", 0], ["child", 1], ["orphan", 0],
+      ["parent", 0], ["child", 1], ["orphan", 1],
+    ]);
+  });
+
+  it("keeps Team-mode grandchildren under the nested Task that started them", () => {
+    const items = processItems([
+      tool("lead") as never,
+      tool("nested", "done", "lead") as never,
+      tool("grandchild", "done", "nested") as never,
+    ]);
+    expect(items.map(({ entry, depth }) => [entry.id, depth])).toEqual([
+      ["lead", 0], ["nested", 1], ["grandchild", 2],
     ]);
   });
 

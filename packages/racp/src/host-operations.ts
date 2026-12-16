@@ -4,11 +4,15 @@ import type {
   FsReadResult,
   RacpModelListResult,
   RacpProjectSummary,
+  RacpProjectWorkspace,
+  RacpProjectWorkspaceBranches,
+  RacpProjectWorkspaceProbe,
+  RacpSessionTeam,
   WorkspaceDiff,
   WorkspaceToolExecute, WorkspaceToolAbort, WorkspaceToolResult, CommandShellOption, WorkspaceFilesRequest,
   WorkspacePluginFilesRequest, WorkspacePluginFilesResult,
-} from "@pi-harbor/shared";
 
+} from "@pi-harbor/shared";
 /**
  * Everything the RACP server delegates to the Host besides the Agent Host
  * module: session catalog mutations, projects, workspace reads, terminals.
@@ -19,6 +23,7 @@ import type {
 export type SessionCreateInput = {
   title?: string;
   projectId?: string;
+  workspaceId?: string;
   mode?: "agent" | "plan" | "goal";
   providerId?: string;
   modelId?: string;
@@ -49,6 +54,8 @@ export type SessionConfigurePermissionInput = {
 export interface RacpSessionCatalog {
   list(): Promise<SessionSummary[]>;
   create(input: SessionCreateInput, principal: Principal): Promise<SessionSummary>;
+  /** Archive an idle session; Hosts without archival omit it. */
+  archive?(sessionId: string): Promise<SessionSummary>;
   configure(sessionId: string, input: SessionConfigureInput): Promise<SessionSummary>;
   /** Idle model/thinking change; Hosts that offer `model/list` also implement this. */
   configureModel?(sessionId: string, input: SessionConfigureModelInput): Promise<SessionSummary>;
@@ -70,6 +77,22 @@ export interface RacpProjectCatalog {
   register(path: string): Promise<RacpProjectSummary & { path: string }>;
   /** Directories under `path` (or the user's home when omitted), bounded. */
   browse(path?: string): Promise<{ path: string; parent?: string; entries: ProjectBrowseEntry[] }>;
+}
+
+export type RacpProjectWorkspaceCreateInput = {
+  name: string;
+  remote?: string;
+  sourceBranch: string;
+  createBranch?: boolean;
+  newBranch?: string;
+};
+
+/** Project workspace management over RACP; `projectId` resolves on the Host. */
+export interface RacpProjectWorkspaceCatalog {
+  list(projectId: string): Promise<RacpProjectWorkspace[]>;
+  probe(projectId: string): Promise<RacpProjectWorkspaceProbe>;
+  branches(projectId: string, options: { remote?: string; refresh?: boolean }): Promise<RacpProjectWorkspaceBranches>;
+  create(projectId: string, input: RacpProjectWorkspaceCreateInput): Promise<RacpProjectWorkspace>;
 }
 
 export interface RacpWorkspaceAccess {
@@ -103,10 +126,25 @@ export interface RacpTerminalAccess {
   closeAllForSession(sessionId: string): Promise<void>;
 }
 
+export type RacpSessionTeamUpdateInput = {
+  expectedRevision: number;
+  enabled: boolean;
+};
+
+/** Host-owned Team configuration for one local session (ADR 0338). */
+export interface RacpSessionTeamCatalog {
+  get(sessionId: string): Promise<RacpSessionTeam>;
+  configure(sessionId: string, input: RacpSessionTeamUpdateInput): Promise<RacpSessionTeam>;
+}
+
 export type RacpHostOperations = {
   sessions: RacpSessionCatalog;
   projects: RacpProjectCatalog;
   workspace: RacpWorkspaceAccess;
+  /** Project workspace management offered to an authorized controller. */
+  projectWorkspaces?: RacpProjectWorkspaceCatalog;
+  /** Session Team-mode read/toggle offered to an authorized controller. */
+  sessionTeam?: RacpSessionTeamCatalog;
   /** Display-safe provider/model catalog for controller pickers. */
   models?: { list(): Promise<RacpModelListResult> };
   terminal?: RacpTerminalAccess;

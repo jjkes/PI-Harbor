@@ -6,6 +6,7 @@ import type { ScreenProps } from "./types";
 
 const labels = {
   "allow-once": "permission.allowOnce",
+  approve: "settings.configSync.approve",
   deny: "permission.deny",
   reject: "settings.configSync.reject",
 };
@@ -20,6 +21,7 @@ export function PromptCards({ prompts, hostLabel, t, theme }: ScreenProps & {
   const elsewhere = `${host} · ${t("chat.relayOnHost")}`;
   return (
     <View style={{ gap: spacing.md, paddingBottom: spacing.md }}>
+      {notice === "device-unavailable" ? <Notice theme={theme} tone="danger">{t("mobile.chat.deviceAuthUnavailable")}</Notice> : null}
       {notice === "failed" ? <Notice theme={theme} tone="danger">{t("chat.relayDecisionFailed")}</Notice> : null}
       {notice === "resolved" ? <Notice theme={theme}>{host} · {t("sessionCollaboration.statusCompleted")}</Notice> : null}
       {pending ? <Caption theme={theme}>{t("mobile.account.working")}</Caption> : null}
@@ -32,9 +34,6 @@ export function PromptCards({ prompts, hostLabel, t, theme }: ScreenProps & {
           <ReadOnlyRow theme={theme} label={card.toolName || card.title}
             value={[card.summary, card.question].filter(Boolean).join("\n")}
             hint={workspace ? t("permission.workspace", { workspace }) : undefined} />
-          {card.kind !== "tool" && !card.readOnly ? (
-            <Caption theme={theme}>{t("settings.configSync.approve")}: {elsewhere}</Caption>
-          ) : null}
           {card.readOnly ? <Notice theme={theme}>{elsewhere}</Notice> : (
             <View style={{ flexDirection: "row", flexWrap: "wrap", gap: spacing.sm }}>
               {card.decisions.map(decision => (

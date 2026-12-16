@@ -11565,7 +11565,7 @@ must keep splitting are covered by `markdown-blocks.test.mjs`.
 | Post-baseline local automation | E2E-220 |
 | Post-baseline local automation (MCP `pi_session_get` large compaction) | E2E-MCP-session-get-projects-large-compaction |
 | Post-MVP remote control | E2E-221, E2E-221a, E2E-221b, E2E-222, E2E-223, E2E-224, E2E-225, E2E-226, E2E-227, E2E-228, E2E-229, E2E-230, E2E-231, E2E-232, E2E-REMOTE-HOST-settings-compact-inventory |
-| Post-MVP account relay (three-device scenarios) | E2E-RELAY-001, E2E-RELAY-002, E2E-RELAY-003, E2E-RELAY-004, E2E-RELAY-005, E2E-RELAY-006, E2E-RELAY-007, E2E-RELAY-008, E2E-RELAY-009, E2E-RELAY-010, E2E-RELAY-011, E2E-RELAY-012, E2E-RELAY-013, E2E-RELAY-014, E2E-RELAY-015, E2E-RELAY-016, E2E-RELAY-017, E2E-RELAY-018, E2E-RELAY-019, E2E-RELAY-020, E2E-RELAY-021 |
+| Post-MVP account relay (three-device scenarios) | E2E-RELAY-001, E2E-RELAY-002, E2E-RELAY-003, E2E-RELAY-004, E2E-RELAY-005, E2E-RELAY-006, E2E-RELAY-007, E2E-RELAY-008, E2E-RELAY-009, E2E-RELAY-010, E2E-RELAY-011, E2E-RELAY-012, E2E-RELAY-013, E2E-RELAY-014, E2E-RELAY-015, E2E-RELAY-016, E2E-RELAY-017, E2E-RELAY-018, E2E-RELAY-019, E2E-RELAY-020, E2E-RELAY-021, E2E-RELAY-022, E2E-RELAY-023 |
 | Trusted extensions (R7 v1) | E2E-DIALOG-long-text-boundaries, E2E-241, E2E-242, E2E-HOOKS-prompt-chain, E2E-HOOKS-context-every-request, E2E-HOOKS-cancel-and-dispose, E2E-TRUSTED-EXTENSION-custom-agent-stream-and-binding, E2E-243, E2E-TRUSTED-EXTENSION-temporary-session-cwd-is-scratch, E2E-244, E2E-245, E2E-PLUGIN-imported-pi-package-skills, E2E-PLUGIN-import-extension-installs-dependencies, E2E-PLUGIN-import-extension-reports-missing-dependency, E2E-PLUGIN-declared-provider-appears-in-the-native-provider-list, E2E-PLUGIN-provider-catalog-add-service |
 | Trusted extensions (R7 v1 npm recovery) | E2E-PLUGIN-import-extension-recovers-missing-npm |
 | Post-MVP regression coverage (plugin tool dispatch) | E2E-PLUGIN-slow-tool-is-not-cut-off-by-host-dispatch |
@@ -16400,9 +16400,9 @@ browser milestones are scheduled.
       resume locally and verify only eligible remaining work drains.
   25. With `localApprovalOnly: true` on the target, raise a tool request and
       a question. Even an opted-in controller must not gain `approver` or
-      submit either response. Turn off the setting, reconnect and omit
-      decision opt-in, then omit control opt-in. Neither may submit. With
-      both opt-ins verify `approver` and independently negotiated
+      submit either response. Turn the setting off (the new default), reconnect
+      and omit decision opt-in, then omit control opt-in. Neither may submit.
+      With both opt-ins verify `approver` and independently negotiated
       `relayApprovals` and `relayInputs`. No server requests are enabled.
   26. On Android, review the pending items from the attached session. Cancel
       system device confirmation, then test unavailable and failed confirmation.
@@ -16411,13 +16411,15 @@ browser milestones are scheduled.
       to the original Host request per confirmed action and refreshed pending
       state. Change sessions during confirmation: discard the result.
   27. Reject a wrong session, turn or item, expired or duplicate submissions,
-      malformed answers, `allow-session` and a supplied `permissionMode`.
-      Race a local resolution against a remote one: only one may settle.
-      For plans and goals, accept only `reject` against a matching pending
-      Host proposal, without a mode. Expect `FORBIDDEN` for `approve`.
-      Tighten policy while a decision is pending: the old route must not
-      dispatch it and a fresh connection cannot submit it. Lose a reply
-      and reconnect: refresh pending state without resending.
+      malformed answers, `allow-session`, any `permissionMode` on a tool
+      response and a permission mode on a rejection. Race a local resolution
+      against a remote one: only one may settle. For plans and goals, accept an
+      offered `reject` without a mode, or `approve` only with an explicit
+      offered mode within the Host ceiling; missing/unoffered modes are
+      `INVALID_ARGUMENT`, above-ceiling modes `FORBIDDEN`. Tighten policy while
+      a decision is pending: the old route must not dispatch it and a fresh
+      connection cannot submit it. Lose a reply and reconnect: refresh pending
+      state without resending.
   28. On Android in light and dark modes, test sign-in on a narrow screen at
       normal and 200% font size. Verify the relay is read-only. Submit empty
       fields, a malformed email and a short password. Correct each inline error,
@@ -16999,7 +17001,7 @@ browser milestones are scheduled.
 - **Milestone**: Post-MVP (rollout R3)
 - **Status**: Draft; integration fixture required
 
-### Account relay three-device scenarios (E2E-RELAY-001 to E2E-RELAY-021)
+### Account relay three-device scenarios (E2E-RELAY-001 to E2E-RELAY-022)
 
 These are the three-device scenarios of the account relay: §17.3 of the
 account relay overview design and §8.2 of the
@@ -17274,6 +17276,32 @@ never claims an end-to-end pass.
 - **Specs linked**: [RACP](../03-runtime/19-remote-agent-control-protocol.md), [relay security](../05-security/02-remote-control-security.md) and the [relay detailed design](../../superpowers/specs/2026-12-01-account-relay-remote-sharing-detailed-design.zh-CN.md) §2, §3, §4 and §8.2.
 - **Milestone**: Post-MVP
 - **Status**: Planned. `packages/relay-client/src/account/service-withdrawal.test.ts` covers the dedicated withdrawal purpose, rejecting RACP on dedicated routes and silent-sender expiry; `packages/relay-client/src/account/withdrawals.test.ts` covers retry after a restart and deduplication; `packages/agent-host/src/agent-host.test.ts` and `packages/agent-host/src/durable-delivery.test.ts` cover the cancel with `bye.ack` after durable cancellation; `apps/relay-server/src/http/relay-reader-flow.test.ts` covers waiting for a durable withdrawal. A real offline-then-online pair is not automated. The detailed design §8.2 lists E2E-RELAY-021 as new and still to be confirmed.
+
+#### E2E-RELAY-022: Managed project workspaces, session creation and Host-authoritative archive
+
+- **Preconditions**: A Desktop Host shares with a current control grant on an account; B is a signed-in Android controller that negotiated `relayManage`. A has a local git project with an origin and branches, an idle session, a running session and no absolute path in any RACP reply.
+- **Steps and expected results**:
+  1. On B open the app: it starts on the sessions view with compact rows and small status tags, attention first, a recent batch and Hosts. Tap the top-left task control: the all-Host project/workspace tree opens; tap the top-left sessions control to return.
+  2. Project inventory lists active projects and workspaces (including empties). Create a workspace from a project: `projectWorkspace/probe`, `projectWorkspace/branches` and `projectWorkspace/create` succeed; the phone receives only safe workspace fields (no `projectPath` or raw Host message); the new workspace appears on both A and B.
+  3. Create a session from a project and from an active workspace: `session/create` sends only `{ projectId, workspaceId?, mode, permissionMode }`, Host resolves the path and ownership, `permissionMode` defaults to `ask` and above-ceiling input is `FORBIDDEN`; a title/provider/isolated extra field is rejected; the new session appears under the right project/workspace on both clients.
+  4. Archive the idle session on B after the confirmation dialog: Host `session.archive` sets `archived`; B hides it after refresh and A hides it from its sidebar/archive view (and refreshes via `session.archived`) without changing A's local archive preference. Repeat archive is idempotent.
+  5. Archive the running session: expect `CONFLICT` and no Host status change. Archive `native-pi:` or `remote:` ids: `FORBIDDEN`. A connection without negotiated `relayManage` or after control withdrawal gets `FORBIDDEN` for project/workspace/session management, and the phone hides the create/archive affordances.
+- **Specs linked**: [RACP](../03-runtime/19-remote-agent-control-protocol.md), [relay security](../05-security/02-remote-control-security.md), [ADR relay-session-management](../../adr/relay-session-management.md) and the [android app detailed design](../../superpowers/specs/2026-12-01-account-relay-android-app-detailed-design.zh-CN.md) §5.1, §5.2 and §7.1.
+- **Milestone**: Post-MVP
+- **Status**: Partially automated. RACP `account-control.test.ts` covers negotiation, strict schemas, workspace/session management and archive authorization; Desktop `relay-management.test.ts` and `desktop-racp-host.test.ts` cover path stripping, busy/native/remote refusal, error codes and callback refresh; Android host/workspace/UI tests cover the tree, default/task view toggle, create flows and archive callbacks. A real emulator + Desktop share run remains the manual confirmation step.
+
+#### E2E-RELAY-023: Team mode switch and Android Agent call graph
+
+- **Preconditions**: A Desktop Host shares with a current control grant on an account and negotiates `relayManage` + `relayTeam`; B is a signed-in Android controller. A has a local session with a configured Team roster, an idle and a running delegate, and a session whose transcript contains a nested `Task` call and `TaskWait` settlement.
+- **Steps and expected results**:
+  1. On B open the session, swipe left (or tap the header settings button) and open the Agents section. Team mode is shown only when `relayTeam` was negotiated; without it the row is absent and `session/team` is `FORBIDDEN`.
+  2. Open Team mode. `session/team` returns only the safe roster and gates (no definitions, prompts, paths or raw Host fields). The phone shows members and gates read-only; member/model/tool edits are not offered.
+  3. Toggle Team mode on: `session/configureTeam` sends exactly `{ sessionId, expectedRevision, enabled }`; Host seeds enabled user/builtin definitions only on an untouched first enable, pushes the stored roster to a live runtime before its next `Task`, and keeps permission mode/model unchanged. Toggle off preserves the roster. A stale revision returns `CONFLICT` (`details.code` is not leaked with paths) and the phone re-reads the revision.
+  4. Open Agent call graph. The panel shows the main-agent root, status summary and the delegate tree: nested `Task` calls under the delegate that started them, `resume` merged into one node, nested tool rows and subagent messages attached by `parentToolCallId`/`agentName`, lifecycle snapshots settling statuses, and a named placeholder when a Task row is outside the loaded window.
+  5. Expand a delegate: its task description, model/thinking level and tool activity are visible. In the transcript, subagent messages carry their agent name and deeper Team-mode tool rows render indented. No separate subagent conversation is created.
+- **Specs linked**: [RACP](../03-runtime/19-remote-agent-control-protocol.md), [relay security](../05-security/02-remote-control-security.md), [ADR relay-team-mode](../../adr/relay-team-mode.md) and the [android app detailed design](../../superpowers/specs/2026-12-01-account-relay-android-app-detailed-design.zh-CN.md) §5.3, §5.4 and §7.1.
+- **Milestone**: Post-MVP
+- **Status**: Partially automated. RACP `account-control.test.ts` covers `relayTeam` negotiation/withdrawal, archive/native refusal, strict schemas and stale revisions; Desktop `relay-management.test.ts` and `desktop-racp-host.test.ts` cover seed/preserve, safe roster stripping, error mapping and live-runtime callback; Android `agent-graph.test.ts`, `team.test.ts`, `relay-link.test.ts` and `ConversationScreen.test.tsx` cover graph lineage, Team state and the left-swipe menu path. A real emulator + Desktop Team run remains the manual confirmation step.
 
 ## Trusted extension scenarios (R7 v1)
 

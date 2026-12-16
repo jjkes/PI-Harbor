@@ -3307,6 +3307,20 @@ async fn handle_request(
                 .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?;
             Ok(json!({ "ok": ok }))
         }
+        "session.archive" => {
+            let id = params
+                .get("id")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| rpc_err(1002, "id required", "INVALID_PARAMS"))?;
+            let st = state.lock().await;
+            let summary = sessions::archive_session(&st.db, id)
+                .map_err(|e| rpc_err(1000, e.to_string(), "INTERNAL"))?
+                .ok_or_else(|| rpc_err(1007, "session not found", "SESSION_NOT_FOUND"))?;
+            let session = remote_tools::session_value(&st.db, summary)?;
+            Ok(json!({ "session": session }))
+        }
         "session.deriveTitle" => {
             let id = params
                 .get("id")

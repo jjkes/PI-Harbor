@@ -83,6 +83,22 @@ export function toolActionOf(toolName: string): ToolAction {
   return "use";
 }
 
+/** The tool that starts a subagent; TaskWait/List/Stop drive an existing one. */
+export function isDelegationStartTool(toolName: string): boolean {
+  return toolActionOf(toolName) === "delegate";
+}
+
+export type DelegationLifecycleKind = "wait" | "list" | "stop";
+
+export function delegationLifecycleKind(toolName: string): DelegationLifecycleKind | null {
+  switch (bareToolName(toolName)) {
+    case "taskwait": return "wait";
+    case "tasklist": return "list";
+    case "taskstop": return "stop";
+    default: return null;
+  }
+}
+
 /** The normalized action used for the row label and icon. */
 export function actionOf(toolName: string): ToolAction {
   const normalized = toolName.toLowerCase().replace(/[^a-z0-9]+/g, "");

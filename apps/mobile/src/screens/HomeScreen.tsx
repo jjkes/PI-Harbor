@@ -1,42 +1,30 @@
 import type { RacpSession } from "@pi-harbor/shared";
 import { useState } from "react";
 import { View } from "react-native";
-import { CircleAlert, Clock, CloudOff, Message, Monitor, Refresh, Settings } from "../app/icons";
+import { CloudOff, ListTree, Monitor, Refresh, Settings } from "../app/icons";
 import { spacing } from "../app/theme";
-import { Button, Caption, EmptyState, GroupHeading, Heading, IconButton, ListRow, type ListRowProps, Screen } from "../app/ui";
+import { Button, Caption, EmptyState, GroupHeading, Heading, IconButton, ListRow, Screen } from "../app/ui";
 import type { SessionRow } from "../features/hosts/home-model";
 import type { HostsController } from "../features/hosts/use-hosts";
+import { CompactSessionRow } from "./SessionRow";
 import type { ScreenProps } from "./types";
 
 export type HomeScreenProps = ScreenProps & {
   readonly hosts: HostsController;
   readonly sharingEnabled: boolean;
   readonly onOpenSettings: () => void;
+  /** Top-left switch to the all-Hosts project/workspace tree. */
+  readonly onOpenTaskView?: () => void;
+  readonly isManageable?: (deviceId: string) => boolean;
+  readonly onArchiveSession?: (deviceId: string, session: RacpSession) => void;
   readonly onOpenHost: (deviceId: string) => void;
   readonly onOpenSession: (deviceId: string, sessionId: string) => void;
 };
 
-const statusRows: Record<RacpSession["status"], Pick<ListRowProps, "icon" | "tone"> & { label: string }> = {
-  waiting_permission: { icon: Clock, tone: "warning", label: "mobile.sessions.waiting" },
-  running: { icon: Message, tone: "success", label: "mobile.sessions.running" },
-  idle: { icon: Message, label: "mobile.sessions.idle" },
-  aborted: { icon: Message, label: "mobile.sessions.ended" },
-  error: { icon: CircleAlert, tone: "danger", label: "sessionCollaboration.statusFailed" },
-};
-
-export function SessionItem({ session, subtitle, onPress, theme, t }: ScreenProps & {
-  session: RacpSession; subtitle: string; onPress: () => void;
-}) {
-  const status = statusRows[session.status];
-  const updated = new Date(session.updatedAt);
-  const time = Number.isFinite(updated.getTime()) ? updated.toLocaleString(undefined, {
-    month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
-  }) : null;
-  return <ListRow theme={theme} title={session.title || t("nav.conversation")} onPress={onPress}
-    icon={status.icon} tone={status.tone} detail={t(status.label)} meta={[subtitle, time].filter(Boolean).join(" · ")} />;
-}
-
-export function HomeScreen({ hosts, sharingEnabled, onOpenSettings, onOpenHost, onOpenSession, t, theme }: HomeScreenProps) {
+export function HomeScreen({
+  hosts, sharingEnabled, onOpenSettings, onOpenTaskView, isManageable, onArchiveSession,
+  onOpenHost, onOpenSession, t, theme,
+}: HomeScreenProps) {
   const { model } = hosts;
   const [refreshing, setRefreshing] = useState(false);
   const failed = model.hosts.some(host => host.failureKey !== null);
@@ -50,13 +38,22 @@ export function HomeScreen({ hosts, sharingEnabled, onOpenSettings, onOpenHost, 
       setRefreshing(false);
     }
   }
-  const sessionRow = (row: SessionRow) => (
-    <SessionItem key={`${row.hostDeviceId}:${row.session.id}`} session={row.session} subtitle={row.hostLabel}
-      theme={theme} t={t} onPress={() => onOpenSession(row.hostDeviceId, row.session.id)} />
-  );
+  const sessionRow = (row: SessionRow) => {
+    const title = row.session.title || t("nav.conversation");
+    const manageable = (isManageable?.(row.hostDeviceId) ?? false) && onArchiveSession !== undefined;
+    return (
+      <CompactSessionRow key={`${row.hostDeviceId}:${row.session.id}`} session={row.session} meta={row.hostLabel}
+        theme={theme} t={t} onPress={() => onOpenSession(row.hostDeviceId, row.session.id)}
+        onArchive={manageable ? () => onArchiveSession!(row.hostDeviceId, row.session) : undefined}
+        archiveLabel={`${t("nav.archiveTask")}: ${title}`} />
+    );
+  };
   return (
     <Screen theme={theme}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: spacing.sm }}>
+        {onOpenTaskView ? (
+          <IconButton theme={theme} icon={ListTree} label={t("mobile.taskView.title")} onPress={onOpenTaskView} />
+        ) : null}
         <View style={{ flex: 1 }}><Heading theme={theme}>{t("mobile.nav.sessions")}</Heading></View>
         {model.hasHosts && <IconButton theme={theme} icon={Refresh} label={t("mobile.refresh")}
           loading={refreshing} onPress={refresh} />}

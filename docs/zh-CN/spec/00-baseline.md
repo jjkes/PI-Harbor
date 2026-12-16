@@ -93,6 +93,14 @@
 > `0.4.21` 移除了独立的设置「导入」目的地。模型、技能和 MCP 扫描
 > 内嵌在各自的设置页面中；会话导入继续通过现有插件 API 提供
 >（D645 / ADR 0319）。
+> [ADR relay-session-management](../../adr/relay-session-management.md) 增加可选协商能力
+> `relayManage`，用于仅展示安全的项目与项目工作区管理、闭合 schema 的会话创建以及 Host 权威的
+> 会话归档（schema v35，`sessions.archived`）。Host 路径与 Host 原始消息不出 Host；归档会话在
+> 所有客户端隐藏。
+> [ADR relay-team-mode](../../adr/relay-team-mode.md) 增加 `relayManage` 的可选子集
+> `relayTeam`，用于读取会话的安全 Team 名单并切换 Team 模式（`session/team`、
+> `session/configureTeam`），不编辑名单、权限、模型或上限；安卓左滑菜单展示 Team 模式与由现有
+> 内联子 Agent 转录推导的根→分支 Agent 调用图。
 
 ## 冻结的决定
 

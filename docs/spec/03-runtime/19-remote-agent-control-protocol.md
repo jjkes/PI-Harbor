@@ -105,8 +105,10 @@ decision capabilities. A `RacpClient` must opt into both `relayControl: true`
 and `relayDecisions: true` for decision access. Only a negotiated controller
 with a separate affirmative Host check (`localApprovalOnly: false`) may
 gain `approver` and the requested `relayApprovals` and/or `relayInputs`.
-By default decisions remain local. Neither `approver` alone nor the generic
-`approvals`, `inputRequests` or `serverRequests` capabilities authorize them.
+[ADR remote-session-approvals](../../adr/remote-session-approvals.md) defaults
+`localApprovalOnly` to `false`; an explicit local-only policy still denies
+`approver`. Neither `approver` alone nor the generic `approvals`,
+`inputRequests` or `serverRequests` capabilities authorize them.
 
 Under [ADR remote-session-model-selection](../../adr/remote-session-model-selection.md),
 a controller may read a display-safe model catalog and change an idle session's
@@ -121,19 +123,50 @@ a controller may change a session's permission mode without widening the Host
 ceiling. Both peers opt into the optional `relayPermissionMode` capability
 (the client declares it with relay control; the Host advertises it only when it
 implements the narrow port). The Host rejects a mode above
-`policy.remoteMaxPermissionMode` with `FORBIDDEN`; approval responses still
-never carry a caller-selected `permissionMode`.
+`policy.remoteMaxPermissionMode` with `FORBIDDEN`. Tool approval responses
+never carry a `permissionMode`; plan/goal approval may carry one only from the
+pending request's `allowedPermissionModes` and within the ceiling.
 
 | Operation | Account-relay requirements |
 |---|---|
 | `turn/start` | `relayText`, `sessionId`, nonempty `idempotencyKey` and nonblank `input.text` only, with optional `input.messageId`. No `sessionMessageId` or attachments. Default `reject_if_busy`; `admission: "queue"` also requires `turnQueue`. |
 | `turn/stop` | `relayStop` and `{ sessionId, turnId }` matching the exact active turn. Never retarget a stale stop to its successor. |
 | `queue/resume` | `relayText` and `queueResume`, with `{ sessionId }`. Release the restart hold only (§5.2). |
-| `approval/respond` | `approver`, `relayApprovals` and exactly `{ sessionId, turnId, approvalId, decision, context: { requestId } }`. |
+| `approval/respond` | `approver`, `relayApprovals` and `{ sessionId, turnId, approvalId, decision, context: { requestId } }`, plus `permissionMode` only for a plan/goal `approve` chosen from the pending `allowedPermissionModes` and within the ceiling. |
 | `input/respond` | `approver`, `relayInputs` and exactly `{ sessionId, turnId, inputId, answers, context: { requestId } }`. |
 | `model/list` | `relayModels` and `{}`. Return bounded, display-safe provider/model metadata only: provider id and name, model id and alias, reasoning flag, default thinking level, enabled thinking ladder and the effective `contextWindow` in tokens. Never return credentials, endpoints, headers or secret flags. |
 | `session/configureModel` | `relayModels`, a visible local session and an idle session; exactly `{ sessionId, providerId, modelId, thinkingLevel? }`. Validate the model and thinking level against the Host catalog; reject extra fields such as `mode` or `permissionMode`. |
 | `session/configurePermission` | `relayPermissionMode`, a visible local session; exactly `{ sessionId, permissionMode }` at or below `policy.remoteMaxPermissionMode`. May run while a turn is active, but the active turn keeps its pinned ceiling and the new mode applies to later admissions. Reject extra fields such as `mode`, `providerId` or `modelId`; the Host validates the ceiling again and returns `FORBIDDEN` above it. |
+
+Under [ADR relay-session-management](../../adr/relay-session-management.md), a
+controller may list projects and project workspaces, create a workspace or a
+session in it, and archive a local session. Both peers opt into the optional
+`relayManage` capability (the client declares it with relay control; the Host
+advertises it only when its operations expose session archival and project
+workspaces). Account devices need the existing trusted control consent, and the
+Host rechecks it on every management mutation.
+
+| Operation | Account-relay requirements |
+|---|---|
+| `project/list` | `relayManage` and `{}`. Return display-safe local `ProjectSummary` rows only; project registration and browsing remain unavailable over account relay. |
+| `projectWorkspace/list` | `relayManage` and exactly `{ projectId }`. Return safe workspace views (`id`, `name`, `relativePath`, `branch`, `status`, optional `setupStatus`, timestamps); never an absolute project path. |
+| `projectWorkspace/probe` | `relayManage` and exactly `{ projectId }`. Return `{ available: true, remotes, defaultRemote }` or `{ available: false, errorCode }`; never the raw Host message or path. |
+| `projectWorkspace/branches` | `relayManage` and `{ projectId, remote?, refresh? }`. Return remote, remotes, branches, default/last-used branch, fetch metadata and an optional `warning.errorCode` only. |
+| `projectWorkspace/create` | `relayManage` and `{ projectId, name, sourceBranch, remote?, createBranch?, newBranch? }`. Host resolves the project path, validates it is local and runs git; `createBranch: true` requires `newBranch`; the reply is the safe workspace view. |
+| `session/create` | `relayManage` and exactly `{ projectId, workspaceId?, mode?, permissionMode? }`. Reject extra fields such as `title`, `providerId`, `modelId`, `thinkingLevel` or `isolated`. The Host verifies the project is local and the workspace, when given, belongs to it and is active (`CONFLICT` `WORKSPACE_NOT_READY` otherwise). `permissionMode` defaults to `ask` and is checked against `policy.remoteMaxPermissionMode` (`FORBIDDEN` above it). Publishing `session.created` is allowed. |
+| `session/archive` | `relayManage` and a visible, non-archived local session. Refuse `native-pi:`/`remote:` ids (`FORBIDDEN`) and busy sessions with an active/queued turn (`CONFLICT`); none of these retries automatically. Repeating the archive is idempotent; success publishes `session.archived`. |
+
+Under [ADR relay-team-mode](../../adr/relay-team-mode.md), a controller may read
+a session's Team roster and switch Team mode. The Host advertises the optional
+`relayTeam` capability only when it implements both operations; an account
+device negotiates it only together with `relayManage` (client opt-in + current
+trusted control consent). Team operations never edit the roster over relay and
+never widen permission mode, model selection or the remote ceiling.
+
+| Operation | Account-relay requirements |
+|---|---|
+| `session/team` | `relayTeam` and exactly `{ sessionId }`. Require a visible, non-archived local session (`FORBIDDEN` otherwise). Return `{ team }` with only `sessionId`, `enabled`, optional `reviewGate`/`qaGate`, bounded `members` (`agent`, optional `enabled`, model pin, tools, thinking level) and `revision`; never definitions, prompts, paths or raw Host fields. |
+| `session/configureTeam` | `relayTeam` and exactly `{ sessionId, expectedRevision, enabled }`. Require a visible, non-archived local session. Switch only the mode under optimistic concurrency; a stale revision returns `CONFLICT` with `details.code: "TEAM_REVISION_STALE"`. On the first enable of an untouched session the Host may seed enabled user/builtin subagent definitions; disabling preserves the roster. The Desktop host applies the stored change to a live runtime before its next `Task`; permission mode and model stay unchanged. |
 
 Use pending items from the session snapshot or session events, never
 server-initiated requests. Require nonblank IDs and an unexpired pending
@@ -142,17 +175,19 @@ at resolution. Reject stale, duplicate and competing responses without a
 second dispatch. `context.requestId` identifies the submission, not the item.
 
 For tools accept only an offered `allow-once` or `deny`. Reject `allow-session`
-and all caller-supplied `permissionMode` fields. For plans and goals, accept
-only an offered `reject` against a matching pending Host proposal. Return
-`FORBIDDEN` for `approve`: permission selection must stay local.
+and all caller-supplied `permissionMode` fields. For plans and goals, accept an
+offered `reject` without a mode, or an offered `approve` only with an explicit
+`permissionMode` present in the pending request's `allowedPermissionModes` and
+within `policy.remoteMaxPermissionMode` (`FORBIDDEN` above the ceiling,
+`INVALID_ARGUMENT` when missing or unoffered). Never infer a permission mode.
 For questions, validate one answer per question in order:
 `null` to skip or a nonempty list respecting the options and selection limit.
 
-Reject Host-wide subscriptions and every other write with `FORBIDDEN`,
-including session creation, configuration, steering, interruption, queue
-edits and unnegotiated decision methods. Clients MUST NOT automatically
-retry or replay mutations, even with an idempotency key. Refresh state
-before a new user action.
+Reject Host-wide subscriptions and every write outside this negotiated
+allowlist with `FORBIDDEN`, including configuration, steering, interruption,
+queue edits, project registration/browsing and unnegotiated decision methods.
+Clients MUST NOT automatically retry or replay mutations, even with an
+idempotency key. Refresh state before a new user action.
 
 A link outage defers delivery; it is not withdrawal. Within the original
 ledger and target device, an authenticated `bye` cancels only the
@@ -341,6 +376,12 @@ type Session = {
   title: string
   projectId?: string
   workspaceLabel?: string
+  /** Project workspace binding, when the session runs in one. */
+  workspaceId?: string
+  /** Display name of the bound workspace. */
+  workspaceName?: string
+  /** Host-authoritative archive flag; archived sessions are omitted from session/list. */
+  archived?: boolean
   mode: "agent" | "plan" | "goal"
   status: "idle" | "running" | "waiting_permission" | "aborted" | "error"
   planningState: "inactive" | "planning" | "awaiting_approval"
@@ -362,7 +403,10 @@ type Session = {
 projection and `awaiting_approval` means a pending contract approval exists
 even though no turn is running. An absolute workspace path MUST NOT be
 included unless the principal has an explicit path-disclosure scope. A
-`workspaceLabel` is display-only.
+`workspaceLabel` is display-only; `workspaceId`/`workspaceName` identify and
+label a project-workspace binding without a path. `archived: true` marks a
+session archived on the Host; incremental Host durability introduced this in
+schema v35, and `session/list` plus account visibility checks exclude it.
 
 ### 5.2 Turn
 
@@ -677,11 +721,34 @@ type ProjectSummary = {
   label: string
   archived: boolean
 }
+
+type ProjectWorkspace = {
+  id: string
+  name: string
+  relativePath: string
+  branch: string
+  status: "creating" | "active" | "missing"
+  setupStatus?: "none" | "running" | "ok" | "failed"
+  createdAt: string
+  updatedAt: string
+}
+
+type ProjectWorkspaceBranches = {
+  remote: string
+  remotes: string[]
+  branches: string[]
+  defaultBranch: string | null
+  lastUsedBranch: string | null
+  fetched: boolean
+  lastFetchedAt: number | null
+  warning: { errorCode: string; message?: string } | null
+}
 ```
 
 `HostSummary` exists only behind a Gateway, which is the only place a principal
-has more than one Host. `ProjectSummary` never contains an absolute path unless
-the principal has the path-disclosure scope.
+has more than one Host. `ProjectSummary` and `ProjectWorkspace` never contain an
+absolute path unless the principal has the path-disclosure scope; account relay
+replies strip Host paths and raw Host messages.
 
 ## 6. Operation catalog
 
@@ -717,7 +784,7 @@ to this same catalog.
 | `attachment/complete` | controller | Verify an uploaded attachment hash and size |
 | `tools/advertise` | owner | Advertise client-executed tools for a session; replaces the connection's previous set; cleared on disconnect |
 | `session/revoke` | owner | Revoke a client or session membership |
-| `session/archive` | owner | Archive an idle session |
+| `session/archive` | controller | Archive an idle local session (account relay requires `relayManage`; remote-host profile) |
 
 The server MUST reject unknown operations with `METHOD_NOT_FOUND`. A client
 MUST use capability discovery rather than assuming optional operations exist.
@@ -739,6 +806,12 @@ session root as working directory and stream through `terminal.output`.
 | `model/list` | controller | Return the display-safe configured model catalog for a controller picker; advertised by `relayModels`; no credentials, endpoints or headers |
 | `session/configureModel` | controller | Change only provider, model and/or thinking level of an idle session, validated against the Host catalog; advertised by `relayModels`; never changes mode or permission mode |
 | `session/configurePermission` | controller | Change only the permission mode within the Host ceiling (allowed during an active turn for later admissions, with the active turn's pinned ceiling intact); advertised by `relayPermissionMode`; never changes mode, model or thinking |
+| `session/team` | controller | Read the Host-owned Team roster and mode for a visible local session; advertised by `relayTeam` (a `relayManage` subset on account relay); safe roster fields only |
+| `session/configureTeam` | controller | Switch only Team mode under `expectedRevision`; advertised by `relayTeam`; stale revision returns `CONFLICT`; never edits roster, permission mode or model |
+| `projectWorkspace/list` | controller | List a project's project workspaces; account relay requires `relayManage`; safe fields only |
+| `projectWorkspace/probe` | controller | Probe whether a local project can host project workspaces; account relay requires `relayManage`; returns a code only on refusal |
+| `projectWorkspace/branches` | controller | Return a local project's remotes and source branches, optionally fetching; account relay requires `relayManage` |
+| `projectWorkspace/create` | controller | Create a named git worktree on the Host; account relay requires `relayManage`; client sends ids/names only |
 | `session/fork` | controller | Fork an idle session, optionally through a message id, into a new idle session |
 | `session/rename` | controller | Rename a session |
 | `session/deriveTitle` | controller | Apply the Host's deterministic first-prompt title to a still-untitled session; returns `{ updated }` and never overrides a rename |
@@ -1123,7 +1196,13 @@ returns a single complete item when a truncated event points at it.
 `host/list` returns `HostSummary[]` and exists only behind a Gateway; a direct
 Host connection returns `METHOD_NOT_FOUND`. `project/list` returns
 `ProjectSummary[]` for the projects the principal may create sessions under,
-so `session/create` never needs a path.
+so `session/create` never needs a path. Account relay lists local projects only
+and requires `relayManage`; project registration and browsing are not exposed.
+Project-workspace management uses `projectWorkspace/*` (remote-host profile)
+and also requires `relayManage`, with all path resolution and git work kept on
+the Host. Session Team configuration uses `session/team` and
+`session/configureTeam`, requiring the narrower `relayTeam` subset negotiated
+with `relayManage`.
 
 ## 8. Event replay and backpressure
 

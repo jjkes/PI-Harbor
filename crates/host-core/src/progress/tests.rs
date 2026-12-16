@@ -73,7 +73,7 @@ fn v30_migration_preserves_sessions_and_adds_progress_storage() {
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
     assert_eq!(version, crate::db::SCHEMA_VERSION);
-    assert_eq!(crate::db::SCHEMA_VERSION, 34);
+    assert_eq!(crate::db::SCHEMA_VERSION, 35);
     assert!(crate::db::migration_backup_path(&path, 30).exists());
     let has_ceiling_column: bool = db
         .conn()

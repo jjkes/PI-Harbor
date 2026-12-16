@@ -108,7 +108,7 @@ mod tests {
         let path = dir.path().join("pi.sqlite");
         let db = Database::open(&path).unwrap();
         let latest = crate::db::SCHEMA_VERSION;
-        assert_eq!(latest, 34);
+        assert_eq!(latest, 35);
         assert_eq!(version(db.conn()), latest);
         db.conn()
             .pragma_update(None, "user_version", latest + 1)

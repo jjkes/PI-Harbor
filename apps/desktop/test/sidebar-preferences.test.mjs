@@ -57,6 +57,17 @@ test("pinned sessions sort before the selected secondary order", () => {
   );
 });
 
+test("hides Host-archived sessions and sorts them after active ones in the archive view", () => {
+  const active = session({ id: "active", updatedAt: "2026-07-25T12:00:00.000Z" });
+  const hostArchived = session({ id: "host-archived", archived: true, updatedAt: "2026-07-26T12:00:00.000Z" });
+
+  assert.deepEqual(sortSessions([hostArchived, active], {}, "recent").map((row) => row.id), ["active"]);
+  assert.deepEqual(
+    sortSessions([hostArchived, active], {}, "recent", true).map((row) => row.id),
+    ["active", "host-archived"],
+  );
+});
+
 test("keeps archived sessions after active sessions when archive visibility is enabled", () => {
   const rows = sortSessions(
     [

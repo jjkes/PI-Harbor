@@ -14,7 +14,8 @@ function viewerOperations(bridge: AgentHostBridge): RacpHostOperations {
         const sessions = await bridge.sessions.list();
         return sessions.filter(({ id }) => !id.startsWith(NATIVE_PI_SESSION_PREFIX) && !id.startsWith(REMOTE_SESSION_PREFIX));
       },
-      create: unavailable,
+      create: (input, principal) => bridge.relayManagement.sessions.create(input, principal),
+      archive: (sessionId) => bridge.relayManagement.sessions.archive(sessionId),
       configure: unavailable,
       configureModel: (sessionId, input) => bridge.sessions.configureModel(sessionId, input),
       configurePermission: (sessionId, input) => bridge.sessions.configurePermission(sessionId, input),
@@ -24,7 +25,13 @@ function viewerOperations(bridge: AgentHostBridge): RacpHostOperations {
       delete: unavailable,
       compact: unavailable,
     },
-    projects: { list: unavailable, register: unavailable, browse: unavailable },
+    projects: {
+      list: () => bridge.relayManagement.projects.list(),
+      register: unavailable,
+      browse: unavailable,
+    },
+    projectWorkspaces: bridge.relayManagement.projectWorkspaces,
+    sessionTeam: bridge.relayManagement.sessionTeam,
     workspace: { list: unavailable, read: unavailable, diff: unavailable },
     models: { list: () => bridge.listModels() },
   };

@@ -14,9 +14,20 @@ import type {
   RacpSession,
   RacpSessionMode,
   RacpSessionSnapshot,
+  RacpSessionTeam,
   RacpTurn,
 } from "@pi-harbor/shared";
-import { type PhoneDecision, phoneDecisions } from "../conversation/approvals";
+import { type PhoneDecision, approvalPermissionMode, phoneDecisions } from "../conversation/approvals";
+import {
+  type HostManagement,
+  parseBranches,
+  parseProbe,
+  parseProjects,
+  parseSession,
+  parseSessionTeam,
+  parseWorkspace,
+  parseWorkspaceList,
+} from "./host-management";
 
 /*
  * One Host, seen from the phone (android app design §3.2, §5).
@@ -81,6 +92,10 @@ export type RelayControls = {
   /** True only when the Host and this client negotiated permission selection. */
   readonly relayPermissionMode: boolean;
   configurePermission?: (sessionId: string, permissionMode: RacpPermissionMode) => Promise<RacpSession>;
+  /** True only when team mode is negotiated alongside relay management. */
+  readonly relayTeam: boolean;
+  getTeam?: (sessionId: string) => Promise<RacpSessionTeam>;
+  configureTeam?: (sessionId: string, input: { expectedRevision: number; enabled: boolean }) => Promise<RacpSessionTeam>;
 };
 
 export type HostLink = {
@@ -108,6 +123,8 @@ export type HostLink = {
   subscribeHost?(kinds: readonly RacpEventKind[]): Promise<Subscription>;
   onStateChange(handler: (state: HostLinkState) => void): Unsubscribe;
   readonly controls: RelayControls | null;
+  /** Project/session/workspace management, only when `relayManage` was negotiated. */
+  readonly management: HostManagement | null;
   /**
    * Every envelope for the subscribed sessions: item deltas, turn boundaries,
    * `approval.requested`/`approval.resolved`, `input.requested`/`input.resolved`.
@@ -180,6 +197,7 @@ export function createHostLink(options: HostLinkOptions): HostLink & { connect()
     transport: options.transport,
     relayControl: true,
     relayDecisions: true,
+    relayManage: true,
     client: { name: options.client.name, version: options.client.version },
     // A subscriber is answered through `approval/respond` and `input/respond`,
     // which is what the Host offers a remote device (§5.5); the synchronous
@@ -235,6 +253,7 @@ export function createHostLink(options: HostLinkOptions): HostLink & { connect()
       turnQueue,
       relayModels: caps.relayModels === true,
       relayPermissionMode: caps.relayPermissionMode === true,
+      relayTeam: caps.relayTeam === true && caps.relayManage === true,
       async startTurn({ sessionId, admission, text, messageId, idempotencyKey }) {
         assertCurrent(sessionId);
         if (!text.trim() || !messageId.trim() || !idempotencyKey.trim() ||
@@ -309,6 +328,29 @@ export function createHostLink(options: HostLinkOptions): HostLink & { connect()
         return result.session;
       };
     }
+    if (grant.relayTeam) {
+      grant.getTeam = async (sessionId) => {
+        assertCurrent(sessionId);
+        const result = await client.request<{ team?: unknown }>("session/team", { sessionId });
+        const team = parseSessionTeam(result?.team);
+        if (team.sessionId !== sessionId) throw new Error("Invalid team configuration");
+        return team;
+      };
+      grant.configureTeam = async (sessionId, input) => {
+        assertCurrent(sessionId);
+        if (!Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 0) {
+          throw new Error("Invalid team configuration");
+        }
+        const result = await client.request<{ team?: unknown }>("session/configureTeam", {
+          sessionId,
+          expectedRevision: input.expectedRevision,
+          enabled: input.enabled,
+        });
+        const team = parseSessionTeam(result?.team);
+        if (team.sessionId !== sessionId) throw new Error("Invalid team configuration");
+        return team;
+      };
+    }
     function check(request: RacpApprovalRequest | RacpInputRequest, signal: AbortSignal) {
       assertCurrent(request.sessionId);
       if (signal.aborted || !request.id.trim() || !request.turnId.trim() || !(Date.parse(request.expiresAt) > Date.now())) {
@@ -329,9 +371,13 @@ export function createHostLink(options: HostLinkOptions): HostLink & { connect()
       await confirm(request, signal);
       check(request, signal);
       if (!phoneDecisions(request).includes(decision)) throw new Error("Decision withdrawn");
+      const permissionMode = decision === "approve" ? approvalPermissionMode(request) : null;
+      if (decision === "approve" && permissionMode === null) throw new Error("Approval mode unavailable");
       const { id: approvalId, sessionId, turnId } = request;
       const result = await client.request<{ approvalId: string; status: string; alreadyResolved: boolean }>("approval/respond", {
-        sessionId, turnId, approvalId, decision, context: requestContext(),
+        sessionId, turnId, approvalId, decision,
+        ...(permissionMode === null ? {} : { permissionMode }),
+        context: requestContext(),
       });
       if (result?.approvalId !== approvalId || !["resolved", "expired", "canceled"].includes(result.status)) {
         throw new Error("Invalid approval response");
@@ -351,6 +397,74 @@ export function createHostLink(options: HostLinkOptions): HostLink & { connect()
     };
     return Object.freeze(grant);
   }
+
+  function manageRequest<T>(method: string, params: Record<string, unknown>): Promise<T> {
+    if (current !== "connected" || negotiated?.relayManage !== true || !roles.includes("controller")) {
+      return Promise.reject(new Error("Relay management unavailable"));
+    }
+    return client.request<T>(method, params);
+  }
+
+  const managementApi: HostManagement = {
+    async listProjects() {
+      const result = await manageRequest<{ projects?: unknown }>("project/list", {});
+      return parseProjects(result?.projects);
+    },
+    async createSession(input) {
+      const projectId = input.projectId.trim();
+      const workspaceId = input.workspaceId?.trim();
+      if (!projectId || (input.mode !== "agent" && input.mode !== "plan" && input.mode !== "goal") ||
+          (input.permissionMode !== "ask" && input.permissionMode !== "accept-edits" && input.permissionMode !== "auto")) {
+        throw new Error("Invalid session request");
+      }
+      const result = await manageRequest<{ session?: unknown }>("session/create", {
+        projectId,
+        mode: input.mode,
+        permissionMode: input.permissionMode,
+        ...(workspaceId ? { workspaceId } : {}),
+      });
+      return parseSession(result?.session);
+    },
+    async archiveSession(sessionId) {
+      if (!sessionId.trim()) throw new Error("Invalid session request");
+      const result = await manageRequest<{ session?: unknown }>("session/archive", { sessionId });
+      const session = parseSession(result?.session);
+      if (session.id !== sessionId) throw new Error("Invalid session response");
+      return session;
+    },
+    async listProjectWorkspaces(projectId) {
+      const result = await manageRequest<{ workspaces?: unknown }>("projectWorkspace/list", { projectId });
+      return parseWorkspaceList(result?.workspaces);
+    },
+    async probeProjectWorkspace(projectId) {
+      return parseProbe(await manageRequest<unknown>("projectWorkspace/probe", { projectId }));
+    },
+    async listProjectWorkspaceBranches(projectId, options = {}) {
+      return parseBranches(await manageRequest<unknown>("projectWorkspace/branches", {
+        projectId,
+        ...(options.remote === undefined ? {} : { remote: options.remote }),
+        ...(options.refresh === undefined ? {} : { refresh: options.refresh }),
+      }));
+    },
+    async createProjectWorkspace(input) {
+      const name = input.name.trim();
+      const sourceBranch = input.sourceBranch.trim();
+      const newBranch = input.newBranch?.trim();
+      if (!input.projectId.trim() || !name || !sourceBranch ||
+          (input.createBranch === true && !newBranch)) {
+        throw new Error("Invalid workspace request");
+      }
+      const result = await manageRequest<{ workspace?: unknown }>("projectWorkspace/create", {
+        projectId: input.projectId,
+        name,
+        sourceBranch,
+        ...(input.remote?.trim() ? { remote: input.remote.trim() } : {}),
+        ...(input.createBranch === undefined ? {} : { createBranch: input.createBranch }),
+        ...(newBranch ? { newBranch } : {}),
+      });
+      return parseWorkspace(result?.workspace);
+    },
+  };
 
   const link: HostLink & { connect(): Promise<void> } = {
     deviceId: options.deviceId,
@@ -456,6 +570,12 @@ export function createHostLink(options: HostLinkOptions): HostLink & { connect()
       return () => {
         stateHandlers.delete(handler);
       };
+    },
+
+    get management() {
+      return current === "connected" && negotiated?.relayManage === true && roles.includes("controller")
+        ? managementApi
+        : null;
     },
 
     get controls() {

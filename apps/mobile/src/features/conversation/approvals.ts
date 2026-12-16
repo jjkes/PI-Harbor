@@ -1,24 +1,26 @@
-import { allowedDecisionsAreCoherent, type RacpApprovalRequest, type RacpInputRequest, type RacpInputResponse } from "@pi-harbor/shared";
+import {
+  allowedDecisionsAreCoherent, type RacpApprovalRequest, type RacpInputRequest, type RacpInputResponse,
+  type RacpPermissionMode,
+} from "@pi-harbor/shared";
+
+import { isPermissionMode } from "./permissions";
 
 /*
  * A-09 and A-10: the approval and question cards (android app design §5.5).
  *
- * The design is specific about what the phone may offer, and both rules are
- * enforced here rather than in the screen so they cannot be lost in a refactor:
- *
- * 1. The buttons are the intersection of the Host's `allowedDecisions` and what the
- *    phone supports. A tool approval therefore offers "allow once" and "deny" but
- *    never "allow for this session" (§5.5: the phone has no such option), and a plan
- *    or goal can only be rejected over relay. Approval needs local permission selection.
- * 2. A device without the approver role gets a read-only card that names it, so the
- *    phone never pretends a decision is available that the Host would refuse.
+ * The buttons are the intersection of the Host's `allowedDecisions` and what
+ * the phone can honestly send: a tool offers "allow once" / "deny" (never a
+ * session-wide permission), and a plan or goal offers "approve" / "reject" with
+ * an explicit permission mode chosen from the request's allowed ladder. A
+ * device without the approver role gets a read-only card instead of buttons
+ * the Host would refuse.
  */
 
 /** What the phone can send for a tool approval: no session-wide permission. */
 export const PHONE_TOOL_DECISIONS = ["allow-once", "deny"] as const;
 
-/** Relay cannot supply the explicit permission mode needed to approve a plan or goal. */
-export const PHONE_CONTRACT_DECISIONS = ["reject"] as const;
+/** Plan and goal approvals carry their own permission mode over relay. */
+export const PHONE_CONTRACT_DECISIONS = ["approve", "reject"] as const;
 export type PhoneDecision = (typeof PHONE_TOOL_DECISIONS)[number] | (typeof PHONE_CONTRACT_DECISIONS)[number];
 
 export type ApprovalCard = {
@@ -36,10 +38,25 @@ export type ApprovalCard = {
   readonly readOnly: boolean;
 };
 
+/**
+ * The permission mode sent with a contract approval. Ask is the least
+ * privileged offered mode, so it stays inside any Host ceiling; an older or
+ * narrowed request may offer another mode, whose ceiling the Host still checks.
+ */
+export function approvalPermissionMode(request: RacpApprovalRequest): RacpPermissionMode | null {
+  if (request.kind === "tool") return null;
+  const offered = Array.isArray(request.allowedPermissionModes)
+    ? request.allowedPermissionModes.filter(isPermissionMode)
+    : [];
+  if (offered.includes("ask")) return "ask";
+  return offered[0] ?? null;
+}
+
 export function phoneDecisions(request: RacpApprovalRequest): readonly PhoneDecision[] {
   if (!allowedDecisionsAreCoherent(request)) return [];
   const supported: readonly PhoneDecision[] = request.kind === "tool" ? PHONE_TOOL_DECISIONS : PHONE_CONTRACT_DECISIONS;
-  return supported.filter(decision => request.allowedDecisions.includes(decision));
+  return supported.filter((decision) => request.allowedDecisions.includes(decision) &&
+    (decision !== "approve" || approvalPermissionMode(request) !== null));
 }
 
 /**

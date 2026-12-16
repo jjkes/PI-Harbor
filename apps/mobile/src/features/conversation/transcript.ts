@@ -2,7 +2,7 @@ import type { AgentEvent, UiMessage } from "@pi-harbor/shared";
 
 import type { MessageAttachmentView, ToolImage } from "./media";
 import { attachmentsOf, recordField, resultContentOf, textField } from "./media";
-import { filePathOf, toolArgumentsText, toolSummaryOf } from "./tool-display";
+import { filePathOf, isDelegationStartTool, toolArgumentsText, toolSummaryOf } from "./tool-display";
 import { type TokenUsage, usageOfMessage } from "./usage";
 
 /*
@@ -32,6 +32,68 @@ export { TOOL_IMAGE_LIMIT, TOOL_OUTPUT_LIMIT } from "./media";
 /** Where a remote turn came from (§4.12 of the sharing design); local turns omit it. */
 export type TurnOrigin = { readonly deviceId: string; readonly label: string };
 
+/** Terminal and live outcomes the delegation registry reports (ADR 0089). */
+export type DelegationStatus =
+  | "queued"
+  | "running"
+  | "completed"
+  | "timed_out"
+  | "aborted"
+  | "failed"
+  | "stopped"
+  | "denied";
+
+const DELEGATION_STATUSES: ReadonlySet<string> = new Set<DelegationStatus>([
+  "queued", "running", "completed", "timed_out", "aborted", "failed", "stopped", "denied",
+]);
+
+export type ToolDelegationUpdate = {
+  readonly delegationId: string;
+  readonly status: DelegationStatus | null;
+  readonly completedAt: number | null;
+};
+
+/**
+ * Bounded metadata for a Task/subagent call and the lifecycle rows around it.
+ * The raw result may be large or contain workspace paths; only these fields
+ * reach the call graph and node details.
+ */
+export type ToolDelegation = {
+  readonly agent: string | null;
+  readonly description: string | null;
+  readonly task: string | null;
+  readonly resume: string | null;
+  readonly delegationId: string | null;
+  readonly ownerDelegationId: string | null;
+  readonly depth: number | null;
+  readonly modelId: string | null;
+  readonly thinkingLevel: string | null;
+  readonly status: DelegationStatus | null;
+  readonly startedAt: number | null;
+  readonly completedAt: number | null;
+  readonly turns: number | null;
+  readonly toolCalls: number | null;
+  readonly updates: readonly ToolDelegationUpdate[];
+};
+
+const EMPTY_DELEGATION: ToolDelegation = {
+  agent: null,
+  description: null,
+  task: null,
+  resume: null,
+  delegationId: null,
+  ownerDelegationId: null,
+  depth: null,
+  modelId: null,
+  thinkingLevel: null,
+  status: null,
+  startedAt: null,
+  completedAt: null,
+  turns: null,
+  toolCalls: null,
+  updates: [],
+};
+
 /** One line of a unified diff as A-08 renders it: added, removed, context or header. */
 export type DiffLine = {
   readonly kind: "add" | "del" | "context" | "hunk" | "meta";
@@ -51,12 +113,17 @@ export type TranscriptEntry =
       readonly modelId: string | null;
       readonly providerId: string | null;
       readonly usage: TokenUsage | null;
+      /** Owning Task call when the message came from a subagent. */
+      readonly parentToolCallId: string | null;
+      readonly agentName: string | null;
     }
   | {
       readonly kind: "thinking";
       readonly id: string;
       readonly text: string;
       readonly streaming: boolean;
+      readonly parentToolCallId: string | null;
+      readonly agentName: string | null;
     }
   | {
       readonly kind: "tool";
@@ -83,6 +150,8 @@ export type TranscriptEntry =
       readonly diff: string | null;
       readonly diffTruncated: boolean;
       readonly isError: boolean;
+      /** Delegation metadata parsed from Task args/result and lifecycle rows. */
+      readonly delegation: ToolDelegation | null;
     }
   | {
       readonly kind: "error";
@@ -260,6 +329,149 @@ function thinkingId(message: { readonly id: string }): string {
   return `thinking:${message.id}`;
 }
 
+function finiteNumber(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function compactField(value: unknown, limit: number): string | null {
+  const text = textField(value)?.trim();
+  if (!text) return null;
+  return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
+}
+
+function delegationStatusOf(value: unknown): DelegationStatus | null {
+  return typeof value === "string" && DELEGATION_STATUSES.has(value)
+    ? value as DelegationStatus
+    : null;
+}
+
+/** Task arguments are bounded before entering the graph; raw prompts stay out of detail rows. */
+function parseDelegationArgs(args: unknown): ToolDelegation | null {
+  let value = args;
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed.startsWith("{")) return null;
+    try {
+      value = JSON.parse(trimmed);
+    } catch {
+      return null;
+    }
+  }
+  const record = recordField(value);
+  if (!record) return null;
+  const agent = compactField(record.agent, 120);
+  const description = compactField(record.description, 240);
+  const task = compactField(record.task, 2000);
+  const resume = compactField(record.resume, 256);
+  if (!agent && !description && !task && !resume) return null;
+  return { ...EMPTY_DELEGATION, agent, description, task, resume };
+}
+
+function resultDetailsRecord(result: unknown): Record<string, unknown> | null {
+  if (typeof result === "string") {
+    const trimmed = result.trim();
+    if (!trimmed.startsWith("{") || trimmed.length > 1024 * 1024) return null;
+    try {
+      return resultDetailsRecord(JSON.parse(trimmed));
+    } catch {
+      return null;
+    }
+  }
+  const record = recordField(result);
+  if (!record) return null;
+  const details = recordField(record.details);
+  if (details) return details;
+  if (
+    typeof record.delegationId === "string" ||
+    Array.isArray(record.delegations) ||
+    Array.isArray(record.stopped)
+  ) {
+    return record;
+  }
+  return null;
+}
+
+type MutableDelegationFields = {
+  -readonly [K in keyof ToolDelegation]?: ToolDelegation[K];
+};
+
+type ParsedDelegationResult = {
+  readonly fields: MutableDelegationFields | null;
+  readonly updates: ToolDelegationUpdate[];
+};
+
+function parseDelegationResult(result: unknown): ParsedDelegationResult {
+  const record = resultDetailsRecord(result);
+  if (!record) return { fields: null, updates: [] };
+  const fields: MutableDelegationFields = {};
+  const delegationId = compactField(record.delegationId, 256);
+  if (delegationId) fields.delegationId = delegationId;
+  const ownerDelegationId = compactField(record.ownerDelegationId, 256);
+  if (ownerDelegationId) fields.ownerDelegationId = ownerDelegationId;
+  const agent = compactField(record.agent, 120);
+  if (agent) fields.agent = agent;
+  const modelId = compactField(record.modelId, 256);
+  if (modelId) fields.modelId = modelId;
+  const thinkingLevel = compactField(record.thinkingLevel, 16);
+  if (thinkingLevel) fields.thinkingLevel = thinkingLevel;
+  const status = delegationStatusOf(record.status);
+  if (status) fields.status = status;
+  const depth = finiteNumber(record.depth);
+  if (depth !== null) fields.depth = depth;
+  const startedAt = finiteNumber(record.startedAt);
+  if (startedAt !== null) fields.startedAt = startedAt;
+  const completedAt = finiteNumber(record.completedAt);
+  if (completedAt !== null) fields.completedAt = completedAt;
+  const turns = finiteNumber(record.turns);
+  if (turns !== null) fields.turns = turns;
+  const toolCalls = finiteNumber(record.toolCalls);
+  if (toolCalls !== null) fields.toolCalls = toolCalls;
+  const updates: ToolDelegationUpdate[] = [];
+  for (const [key, fromStopped] of [["delegations", false], ["stopped", true]] as const) {
+    const list = record[key];
+    if (!Array.isArray(list)) continue;
+    for (const rawEntry of list) {
+      const entry = recordField(rawEntry);
+      const id = compactField(entry?.delegationId, 256);
+      if (!entry || !id) continue;
+      let entryStatus = delegationStatusOf(entry.status);
+      if (fromStopped && (entryStatus === null || entryStatus === "running" || entryStatus === "queued")) {
+        entryStatus = "stopped";
+      }
+      updates.push({ delegationId: id, status: entryStatus, completedAt: finiteNumber(entry.completedAt) });
+    }
+  }
+  return {
+    fields: Object.keys(fields).length > 0 ? fields : null,
+    updates,
+  };
+}
+
+function mergeDelegation(
+  existing: ToolDelegation | null,
+  parsed: ParsedDelegationResult,
+): ToolDelegation | null {
+  if (existing === null && parsed.fields === null && parsed.updates.length === 0) return null;
+  const base = existing ?? EMPTY_DELEGATION;
+  const merged: ToolDelegation = {
+    ...base,
+    ...(parsed.fields ?? {}),
+    updates: parsed.updates.length > 0 ? [...base.updates, ...parsed.updates] : base.updates,
+  };
+  return merged;
+}
+
+function entryContext(
+  entry: TranscriptEntry | undefined,
+  context: EventContext,
+): { readonly parentToolCallId: string | null; readonly agentName: string | null } {
+  const prior = entry?.kind === "body" || entry?.kind === "thinking" ? entry : undefined;
+  return {
+    parentToolCallId: context.parentToolCallId ?? prior?.parentToolCallId ?? null,
+    agentName: context.agentName ?? prior?.agentName ?? null,
+  };
+}
+
 function bodyEntry(
   id: string,
   role: "user" | "assistant" | "system",
@@ -267,6 +479,7 @@ function bodyEntry(
   streaming: boolean,
   message: unknown,
   previous?: TranscriptEntry,
+  context: EventContext = {},
 ): TranscriptEntry {
   const previousBody = previous?.kind === "body" ? previous : undefined;
   const raw = recordField(message);
@@ -283,6 +496,8 @@ function bodyEntry(
     modelId: model.modelId ?? previousBody?.modelId ?? null,
     providerId: model.providerId ?? previousBody?.providerId ?? null,
     usage: usageOfMessage(message) ?? previousBody?.usage ?? null,
+    parentToolCallId: context.parentToolCallId ?? previousBody?.parentToolCallId ?? null,
+    agentName: context.agentName ?? previousBody?.agentName ?? null,
   };
 }
 
@@ -335,19 +550,23 @@ export function applyAgentEvent(
       const message = event.message;
       if (message.role === "tool") return transcript;
       const role = bodyRole(message.role);
+      const bodyPrevious = transcript.entries.find((entry) => entry.id === bodyId(message));
       const withBody = upsert(
         transcript.entries,
         bodyId(message),
-        bodyEntry(bodyId(message), role, message.content, true, message, transcript.entries.find((entry) => entry.id === bodyId(message))),
+        bodyEntry(bodyId(message), role, message.content, true, message, bodyPrevious, context),
       );
       const thinking = message.thinking ?? "";
       if (thinking.length === 0) return { entries: withBody };
+      const thinkingPrevious = transcript.entries.find((entry) => entry.id === thinkingId(message));
+      const thinkingContext = entryContext(thinkingPrevious, context);
       return {
         entries: upsert(withBody, thinkingId(message), {
           kind: "thinking",
           id: thinkingId(message),
           text: thinking,
           streaming: true,
+          ...thinkingContext,
         }),
       };
     }
@@ -363,7 +582,7 @@ export function applyAgentEvent(
       let entries = upsert(
         transcript.entries,
         bodyId(message),
-        bodyEntry(bodyId(message), role, bodyText, true, message, existing),
+        bodyEntry(bodyId(message), role, bodyText, true, message, existing, context),
       );
 
       const existingThinking = transcript.entries.find((entry) => entry.id === thinkingId(message));
@@ -377,6 +596,7 @@ export function applyAgentEvent(
           id: thinkingId(message),
           text: thinkingText,
           streaming: true,
+          ...entryContext(existingThinking, context),
         });
       }
       return { entries };
@@ -396,15 +616,17 @@ export function applyAgentEvent(
       entries = upsert(
         entries,
         finishedId,
-        bodyEntry(finishedId, bodyRole(message.role), message.content, false, message, previous),
+        bodyEntry(finishedId, bodyRole(message.role), message.content, false, message, previous, context),
       );
       const thinking = message.thinking ?? "";
       if (thinking.length > 0) {
+        const thinkingPrevious = entries.find((entry) => entry.id === thinkingId(message));
         entries = upsert(entries, thinkingId(message), {
           kind: "thinking",
           id: thinkingId(message),
           text: thinking,
           streaming: false,
+          ...entryContext(thinkingPrevious, context),
         });
       }
       return { entries };
@@ -419,7 +641,7 @@ export function applyAgentEvent(
           withoutOptimistic,
           confirmed,
           bodyEntry(confirmed, "user", event.message.content, false, event.message,
-            withoutOptimistic.find((entry) => entry.id === confirmed)),
+            withoutOptimistic.find((entry) => entry.id === confirmed), context),
         ),
       };
     }
@@ -446,6 +668,7 @@ export function applyAgentEvent(
           images: [],
           ...boundedDiff(diff),
           isError: false,
+          delegation: isDelegationStartTool(event.toolName) ? parseDelegationArgs(event.args) : null,
         }),
       };
     }
@@ -466,6 +689,10 @@ export function applyAgentEvent(
       const kept = existing?.kind === "tool" && existing.diff !== null
         ? { diff: existing.diff, diffTruncated: existing.diffTruncated }
         : boundedDiff(isFileChangeTool(name) ? unifiedFromResult(event.result) : null);
+      const delegation = mergeDelegation(
+        existing?.kind === "tool" ? existing.delegation : null,
+        parseDelegationResult(event.result),
+      );
       const next: TranscriptEntry = {
         kind: "tool",
         id,
@@ -477,13 +704,14 @@ export function applyAgentEvent(
         filePath: existing?.kind === "tool" ? existing.filePath : filePathOf(event.result),
         status: event.isError === true ? "failed" : "done",
         progress: existing?.kind === "tool" ? existing.progress : null,
-        parentToolCallId: existing?.kind === "tool" ? existing.parentToolCallId : null,
-        agentName: existing?.kind === "tool" ? existing.agentName : null,
+        parentToolCallId: existing?.kind === "tool" ? existing.parentToolCallId : context.parentToolCallId ?? null,
+        agentName: existing?.kind === "tool" ? existing.agentName : context.agentName ?? null,
         output,
         outputTruncated: truncated,
         images,
         ...kept,
         isError: event.isError === true,
+        delegation,
       };
       return { entries: upsert(transcript.entries, id, next) };
     }

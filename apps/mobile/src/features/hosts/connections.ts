@@ -1,6 +1,7 @@
-import type { RacpSession } from "@pi-harbor/shared";
+import type { RacpProjectSummary, RacpProjectWorkspace, RacpSession } from "@pi-harbor/shared";
 
 import type { HostLink, HostLinkState } from "./host-link";
+import type { HostManagement } from "./host-management";
 
 /*
  * The phone's live connections, one per Host (android app design §3.2, §5.1).
@@ -19,11 +20,19 @@ export type HostTarget = {
   readonly online: boolean;
 };
 
-/** What one Host contributes to A-04 and A-05. */
+/** One project and its project workspaces as reported by a manageable Host. */
+export type HostProjectInventory = {
+  readonly project: RacpProjectSummary;
+  readonly workspaces: readonly RacpProjectWorkspace[];
+};
+
+/** What one Host contributes to A-04, A-05 and the task view. */
 export type HostSessions = {
   readonly target: HostTarget;
   readonly state: HostLinkState;
   readonly sessions: readonly RacpSession[];
+  /** Project/workspace inventory, present only when `relayManage` is negotiated. */
+  readonly projects?: readonly HostProjectInventory[];
   /** Copy key when this Host's list could not be read. */
   readonly failureKey: string | null;
 };
@@ -36,7 +45,10 @@ export type HostSessions = {
 export type ConnectedLink = Pick<
   HostLink,
   "deviceId" | "hostId" | "state" | "policy" | "listSessions" | "listProjects" | "close"
-> & { connect(): Promise<void> };
+> & {
+  connect(): Promise<void>;
+  readonly management?: HostManagement | null;
+};
 
 /** Builds the link for one Host; `null` means the phone cannot reach it (§3.12). */
 export type HostLinkFactory<L extends ConnectedLink = ConnectedLink> = (target: HostTarget) => L | null;
@@ -53,6 +65,7 @@ export const HOST_UNREACHABLE_KEY = "mobile.hosts.unreachable";
 export class HostConnections<L extends ConnectedLink = ConnectedLink> {
   private readonly links = new Map<string, L>();
   private readonly sessions = new Map<string, readonly RacpSession[]>();
+  private readonly inventories = new Map<string, readonly HostProjectInventory[]>();
   private readonly failures = new Map<string, string | null>();
   private targets: readonly HostTarget[] = [];
   private disposed = false;
@@ -72,6 +85,7 @@ export class HostConnections<L extends ConnectedLink = ConnectedLink> {
       if (target?.online && target.hostId === link.hostId) continue;
       this.links.delete(deviceId);
       this.sessions.delete(deviceId);
+      this.inventories.delete(deviceId);
       this.failures.delete(deviceId);
       closing.push(link.close().catch(() => console.warn("Host link could not be closed")));
     }
@@ -108,6 +122,26 @@ export class HostConnections<L extends ConnectedLink = ConnectedLink> {
           if (this.links.get(target.deviceId) !== link) return;
           this.sessions.set(target.deviceId, sessions);
           this.failures.set(target.deviceId, null);
+          const management = link.management ?? null;
+          if (!management) {
+            this.inventories.delete(target.deviceId);
+          } else {
+            try {
+              const projects = (await management.listProjects()).filter(({ archived }) => !archived);
+              const rows = await Promise.all(projects.map(async (project) => {
+                try {
+                  return { project, workspaces: await management.listProjectWorkspaces(project.id) };
+                } catch {
+                  return { project, workspaces: [] as const };
+                }
+              }));
+              if (this.links.get(target.deviceId) !== link) return;
+              this.inventories.set(target.deviceId, rows);
+            } catch {
+              if (this.links.get(target.deviceId) !== link) return;
+              this.inventories.delete(target.deviceId);
+            }
+          }
         } catch {
           if (this.links.get(target.deviceId) !== link) return;
           // A Host that fails to connect or list stays in the model with its last
@@ -127,6 +161,7 @@ export class HostConnections<L extends ConnectedLink = ConnectedLink> {
         target,
         state: link?.state ?? "offline",
         sessions: this.sessions.get(target.deviceId) ?? [],
+        ...(this.inventories.has(target.deviceId) ? { projects: this.inventories.get(target.deviceId) } : {}),
         failureKey: this.failures.get(target.deviceId) ?? null,
       };
     });
@@ -142,6 +177,7 @@ export class HostConnections<L extends ConnectedLink = ConnectedLink> {
     const open = [...this.links.values()];
     this.links.clear();
     this.sessions.clear();
+    this.inventories.clear();
     this.failures.clear();
     this.targets = [];
     await Promise.all(open.map((link) => link.close().catch(() => undefined)));

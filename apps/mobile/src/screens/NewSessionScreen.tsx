@@ -1,51 +1,68 @@
 import type { RacpProjectSummary, RacpSessionMode } from "@pi-harbor/shared";
 import { useEffect, useState } from "react";
 import { StyleSheet, View } from "react-native";
+import { ArrowLeft } from "../app/icons";
 import { spacing } from "../app/theme";
-import { Button, Caption, Heading, ListRow, Notice, Paragraph, Screen } from "../app/ui";
+import { Button, Caption, Heading, IconButton, ListRow, Notice, Paragraph, Screen } from "../app/ui";
 import {
   permissionForNewSession,
   permissionLabelKey,
   projectOptions,
   SESSION_MODE_LABEL_KEYS,
 } from "../features/hosts/home-model";
-import type { HostLink as FullLink } from "../features/hosts/host-link";
+import type { HostLink } from "../features/hosts/host-link";
+import { workspaceErrorKey } from "../features/hosts/workspace-form";
 import type { ScreenProps } from "./types";
 
 /*
  * A-06, a new session on one Host (android app design §5.2).
  *
- * Project, then mode. The permission level is not a choice: the phone asks for the
- * Host's `remoteMaxPermissionMode` and says so, because offering a level the Host
- * would clamp is how a user comes to believe they approved something they did not.
- * The first message is not here either — sending it is A-07's composer (MC-12), so
- * this screen creates an idle session and returns to A-05.
+ * Project, then mode. The permission level is not a choice: the phone asks for
+ * the Host's `remoteMaxPermissionMode` and says so. Creation only exists when
+ * the Host negotiated `relayManage`; the Host still validates the project,
+ * ceiling and mode.
  */
 
 export type NewSessionScreenProps = ScreenProps & {
-  readonly link: FullLink | null;
+  readonly link: Pick<HostLink, "policy" | "management"> | null;
+  readonly projectId?: string | null;
+  readonly projectLabel?: string | null;
+  readonly workspaceId?: string | null;
+  readonly workspaceLabel?: string | null;
   readonly onBack: () => void;
   /** Called with the created session's id; A-05 refreshes its list. */
   readonly onCreated: (sessionId: string) => void;
 };
 
 const MODES: readonly RacpSessionMode[] = ["agent", "plan", "goal"];
-export function NewSessionScreen({ link, onBack, onCreated, t, theme }: NewSessionScreenProps) {
-  const [projects, setProjects] = useState<readonly RacpProjectSummary[] | null>(null);
-  const [projectId, setProjectId] = useState<string | null>(null);
+
+export function NewSessionScreen({
+  link, projectId: fixedProjectId, projectLabel, workspaceId, workspaceLabel,
+  onBack, onCreated, t, theme,
+}: NewSessionScreenProps) {
+  const management = link?.management ?? null;
+  const [projects, setProjects] = useState<readonly RacpProjectSummary[] | null>(
+    fixedProjectId ? [{ id: fixedProjectId, label: projectLabel ?? fixedProjectId, archived: false }] : null,
+  );
+  const [projectId, setProjectId] = useState<string | null>(fixedProjectId ?? null);
   const [mode, setMode] = useState<RacpSessionMode>("agent");
   const [busy, setBusy] = useState(false);
   const [failureKey, setFailureKey] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    if (link === null) {
+    if (management === null) {
       setProjects([]);
+      return;
+    }
+    if (fixedProjectId) {
+      setProjects([{ id: fixedProjectId, label: projectLabel ?? fixedProjectId, archived: false }]);
+      setProjectId(fixedProjectId);
       return;
     }
     void (async () => {
       try {
-        const listed = projectOptions(await link.listProjects());
+        const listed = projectOptions(await management.listProjects());
         if (cancelled) return;
         setProjects(listed);
         // A single project is the common case, so preselect it instead of making
@@ -60,20 +77,26 @@ export function NewSessionScreen({ link, onBack, onCreated, t, theme }: NewSessi
     return () => {
       cancelled = true;
     };
-  }, [link]);
+  }, [fixedProjectId, management, projectLabel]);
 
   const permission = permissionForNewSession(link?.policy ?? null);
-  const canStart = link !== null && projectId !== null && !busy;
+  const canStart = management !== null && projectId !== null && !busy;
 
   async function start(): Promise<void> {
-    if (link === null || projectId === null) return;
+    if (management === null || projectId === null) return;
     setBusy(true);
     setFailureKey(null);
     try {
-      const session = await link.createSession({ projectId, mode, permissionMode: permission });
+      const trimmedWorkspace = workspaceId?.trim();
+      const session = await management.createSession({
+        projectId,
+        ...(trimmedWorkspace ? { workspaceId: trimmedWorkspace } : {}),
+        mode,
+        permissionMode: permission,
+      });
       onCreated(session.id);
-    } catch {
-      setFailureKey("mobile.hosts.unreachable");
+    } catch (error) {
+      setFailureKey(workspaceErrorKey(error));
     } finally {
       setBusy(false);
     }
@@ -81,30 +104,40 @@ export function NewSessionScreen({ link, onBack, onCreated, t, theme }: NewSessi
 
   return (
     <Screen theme={theme}>
-      <Heading theme={theme}>{t("mobile.sessions.new")}</Heading>
+      <View style={styles.header}>
+        <IconButton theme={theme} icon={ArrowLeft} label={t("mobile.sessions.back")} onPress={onBack} />
+        <View style={{ flex: 1 }}><Heading theme={theme}>{t("mobile.sessions.new")}</Heading></View>
+      </View>
+      {projectLabel ? (
+        <Caption theme={theme}>{[projectLabel, workspaceLabel].filter(Boolean).join(" · ")}</Caption>
+      ) : null}
 
-      {link === null ? <Notice theme={theme}>{t("mobile.hosts.unreachable")}</Notice> : null}
+      {management === null ? <Notice theme={theme}>{t("mobile.manage.unavailable")}</Notice> : null}
       {failureKey === null ? null : (
         <Notice theme={theme} tone="danger">
           {t(failureKey)}
         </Notice>
       )}
 
-      <SectionLabel theme={theme} label={t("mobile.sessions.project")} />
-      {projects === null ? (
-        <Paragraph theme={theme}>{t("mobile.account.working")}</Paragraph>
-      ) : projects.length === 0 ? (
-        <Paragraph theme={theme}>{t("mobile.sessions.noProjects")}</Paragraph>
-      ) : (
-        projects.map((project) => (
-          <ListRow
-            key={project.id}
-            theme={theme}
-            title={project.label}
-            detail={project.id === projectId ? "✓" : undefined}
-            onPress={() => setProjectId(project.id)}
-          />
-        ))
+      {!fixedProjectId && (
+        <>
+          <SectionLabel theme={theme} label={t("mobile.sessions.project")} />
+          {projects === null ? (
+            <Paragraph theme={theme}>{t("mobile.account.working")}</Paragraph>
+          ) : projects.length === 0 ? (
+            <Paragraph theme={theme}>{t("mobile.sessions.noProjects")}</Paragraph>
+          ) : (
+            projects.map((project) => (
+              <ListRow
+                key={project.id}
+                theme={theme}
+                title={project.label}
+                detail={project.id === projectId ? "✓" : undefined}
+                onPress={() => setProjectId(project.id)}
+              />
+            ))
+          )}
+        </>
       )}
 
       <SectionLabel theme={theme} label={t("mobile.sessions.mode")} />
@@ -143,6 +176,7 @@ function SectionLabel({ theme, label }: { readonly theme: ScreenProps["theme"]; 
 }
 
 const styles = StyleSheet.create({
+  header: { flexDirection: "row", alignItems: "center", gap: spacing.sm },
   modes: { flexDirection: "row", flexWrap: "wrap", gap: spacing.sm },
   labelRow: { paddingTop: spacing.sm },
 });

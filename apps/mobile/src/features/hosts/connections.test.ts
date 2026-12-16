@@ -1,7 +1,8 @@
-import type { RacpSession } from "@pi-harbor/shared";
-import { describe, expect, it } from "vitest";
+import type { RacpProjectWorkspace, RacpSession } from "@pi-harbor/shared";
+import { describe, expect, it, vi } from "vitest";
 
 import { type ConnectedLink, HOST_UNREACHABLE_KEY, HostConnections, type HostTarget } from "./connections";
+import type { HostManagement } from "./host-management";
 
 /*
  * The phone's per-Host connections (android app design §5.1): one link per Host,
@@ -26,9 +27,39 @@ function session(id: string): RacpSession {
 
 type FakeLink = ConnectedLink & { readonly closed: boolean; readonly connectAttempts: number };
 
+function workspace(id: string, name: string): RacpProjectWorkspace {
+  return {
+    id,
+    name,
+    relativePath: `.pi/worktree/${name}`,
+    branch: "main",
+    status: "active",
+    createdAt: "2026-12-01T00:00:00.000Z",
+    updatedAt: "2026-12-01T00:00:00.000Z",
+  };
+}
+
+function fakeManagement(overrides: Partial<HostManagement> = {}): HostManagement {
+  return {
+    listProjects: vi.fn(async () => []),
+    createSession: vi.fn(async () => { throw new Error("not used"); }),
+    archiveSession: vi.fn(async () => { throw new Error("not used"); }),
+    listProjectWorkspaces: vi.fn(async () => []),
+    probeProjectWorkspace: vi.fn(async () => { throw new Error("not used"); }),
+    listProjectWorkspaceBranches: vi.fn(async () => { throw new Error("not used"); }),
+    createProjectWorkspace: vi.fn(async () => { throw new Error("not used"); }),
+    ...overrides,
+  };
+}
+
 function fakeLink(
   target: HostTarget,
-  options: { readonly failConnect?: boolean; readonly failList?: boolean; readonly sessions?: RacpSession[] } = {},
+  options: {
+    readonly failConnect?: boolean;
+    readonly failList?: boolean;
+    readonly sessions?: RacpSession[];
+    readonly management?: HostManagement;
+  } = {},
 ): FakeLink {
   let state: ConnectedLink["state"] = "offline";
   let connectAttempts = 0;
@@ -40,6 +71,7 @@ function fakeLink(
       return state;
     },
     policy: null,
+    ...(options.management ? { management: options.management } : {}),
     get closed() {
       return closed;
     },
@@ -159,6 +191,53 @@ describe("HostConnections", () => {
     await connections.refresh();
 
     expect(links.get("mac")?.connectAttempts).toBe(1);
+  });
+
+  it("loads active projects and their workspaces only when management is negotiated", async () => {
+    const management = fakeManagement({
+      listProjects: vi.fn(async () => [
+        { id: "p1", label: "Alpha", archived: false },
+        { id: "p2", label: "Old", archived: true },
+      ]),
+      listProjectWorkspaces: vi.fn(async (projectId: string) =>
+        projectId === "p1" ? [workspace("w1", "feature")] : []),
+    });
+    const connections = new HostConnections({ create: (target) => fakeLink(target, { management }) });
+    await connections.sync([MAC]);
+    await connections.refresh();
+
+    expect(management.listProjects).toHaveBeenCalledOnce();
+    expect(management.listProjectWorkspaces).toHaveBeenCalledWith("p1");
+    expect(management.listProjectWorkspaces).not.toHaveBeenCalledWith("p2");
+    expect(connections.view()[0]?.projects).toEqual([
+      { project: { id: "p1", label: "Alpha", archived: false }, workspaces: [workspace("w1", "feature")] },
+    ]);
+
+    const readOnly = new HostConnections({ create: (target) => fakeLink(target) });
+    await readOnly.sync([MAC]);
+    await readOnly.refresh();
+    expect(readOnly.view()[0]?.projects).toBeUndefined();
+  });
+
+  it("keeps a project when only its workspace listing fails", async () => {
+    const management = fakeManagement({
+      listProjects: vi.fn(async () => [
+        { id: "ok", label: "OK", archived: false },
+        { id: "broken", label: "Broken", archived: false },
+      ]),
+      listProjectWorkspaces: vi.fn(async (projectId: string) => {
+        if (projectId === "broken") throw new Error("WORKSPACE_LIST_FAILED");
+        return [workspace("w1", "feature")];
+      }),
+    });
+    const connections = new HostConnections({ create: (target) => fakeLink(target, { management }) });
+    await connections.sync([MAC]);
+    await connections.refresh();
+
+    expect(connections.view()[0]?.projects).toEqual([
+      { project: { id: "ok", label: "OK", archived: false }, workspaces: [workspace("w1", "feature")] },
+      { project: { id: "broken", label: "Broken", archived: false }, workspaces: [] },
+    ]);
   });
 
   it("closes everything on dispose and stops accepting work", async () => {

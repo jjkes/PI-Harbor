@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   answersFor,
   approvalCard,
+  approvalPermissionMode,
   inputCard,
   PHONE_CONTRACT_DECISIONS,
   PHONE_TOOL_DECISIONS,
@@ -74,19 +75,26 @@ describe("A-09, a tool approval", () => {
 });
 
 describe("A-09, a plan or goal approval", () => {
-  it("leaves approval to the Host even when ask is available", () => {
-    const card = approvalCard(
-      approval({ kind: "plan", allowedDecisions: ["approve", "reject"], allowedPermissionModes: ["ask"] }),
-      { isApprover: true },
-    );
-    expect(card.decisions).toEqual(["reject"]);
-    expect(PHONE_CONTRACT_DECISIONS).toEqual(["reject"]);
+  it("offers approve and reject with an offered permission mode", () => {
+    const request = approval({
+      kind: "plan", allowedDecisions: ["approve", "reject"], allowedPermissionModes: ["ask", "accept-edits"],
+    });
+    const card = approvalCard(request, { isApprover: true });
+    expect(card.decisions).toEqual(["approve", "reject"]);
+    expect(PHONE_CONTRACT_DECISIONS).toEqual(["approve", "reject"]);
+    expect(approvalPermissionMode(request)).toBe("ask");
   });
 
-  it("offers no response when the Host's permission modes are incoherent", () => {
-    const request = approval({ kind: "goal", allowedDecisions: ["approve", "reject"], allowedPermissionModes: ["auto"] });
-    expect(approvalCard(request, { isApprover: true }).decisions).toEqual(["reject"]);
-    expect(approvalCard({ ...request, allowedPermissionModes: [] }, { isApprover: true }).decisions).toEqual([]);
+  it("uses another offered mode and refuses approve when no valid mode is offered", () => {
+    const auto = approval({ kind: "goal", allowedDecisions: ["approve", "reject"], allowedPermissionModes: ["auto"] });
+    expect(approvalPermissionMode(auto)).toBe("auto");
+    expect(approvalCard(auto, { isApprover: true }).decisions).toEqual(["approve", "reject"]);
+    const empty = approval({ kind: "goal", allowedDecisions: ["approve", "reject"], allowedPermissionModes: [] });
+    expect(approvalCard(empty, { isApprover: true }).decisions).toEqual([]);
+    const invalid = approval({
+      kind: "goal", allowedDecisions: ["approve", "reject"], allowedPermissionModes: ["bogus"] as never,
+    });
+    expect(approvalCard(invalid, { isApprover: true }).decisions).toEqual(["reject"]);
   });
 });
 

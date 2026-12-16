@@ -9,8 +9,15 @@ for the distinction between account trust and permission to control a Host.
 Android signs in, displays a control code and opens outbound RACP connections
 to authorized Desktops over the account relay. Compatible Hosts can permit
 text, stop, explicit queue resume and independently negotiated replies to pending
-requests in existing sessions. Older Hosts and viewers remain read-only. Session
-creation and attachments are not available. The background notification shell
+requests in existing sessions. When a Desktop Host negotiates `relayManage`, the
+phone can also list local projects and their git workspaces, create a project
+workspace or a session in one, and archive a local session. When it also
+negotiates the `relayTeam` subset, the left-swipe conversation menu can read the
+Host-owned Team roster and switch Team mode (roster edits stay on Desktop); the
+same menu opens a root-and-branch Agent call graph built from the existing
+inline Task/lifecycle transcript. Older Hosts and viewers remain read-only and
+hide those actions. Attachments are not available.
+The background notification shell
 (MC-13) is implemented and unit-tested in Node; its foreground service, boot
 restart and real notifications still need device verification (T-MC-18).
 
@@ -21,11 +28,11 @@ index.js                    React Native entry; installs the randomness polyfill
 metro.config.cjs            workspace resolution + the allowed-package guard (§3.1)
 src/app/                    navigation shell, theme tokens, i18n, shared UI atoms, in-app banners, relay config
 src/platform/               the ports Hermes fills: crypto, keystore, sealed documents, WebSocket
-src/screens/                account sheets, Devices, Home, Host sessions, conversation, notifications (A-12), settings
-src/features/conversation/  focused reader, transcript reducer and prompt models
+src/screens/                account sheets, Devices, Home, Host sessions, task view, new session/workspace, conversation, notifications (A-12), settings
+src/features/conversation/  focused reader, transcript reducer, prompt models, Team state and the Agent call graph
 src/features/notifications/ decision model, dedupe ledger, service state machine, bell list, banner model, A-12 model and hook
 src/features/account/       account session, screen model, settings document, controller hook
-src/features/hosts/         per-Host links, the connection registry, A-04/A-05/A-06 models
+src/features/hosts/         per-Host links, management ports, connection registry, A-04/A-05/A-06 models and workspace form logic
 src/generated/              relay-config.ts, written by the build, not committed
 android/                    Gradle project, manifest, and the Kotlin bridges
 ```
@@ -115,8 +122,20 @@ crash on launch.
 connections: `host-link.ts` is the facade over `@pi-harbor/racp/client`,
 `connections.ts` owns one link per Host (and closes it when the Host leaves the
 list), `home-model.ts` is the pure A-04/A-05/A-06 model, and `use-hosts.ts` is the
-React binding. A-04 lists what the Hosts are waiting on first, and A-05 groups
-one Host's sessions by status. The A-06 creation model is not exposed by the reader.
+React binding. A-04 is the default sessions screen: attention items first, then
+only the recent sessions (never every conversation, compact desktop-proportioned
+rows with small status tags) and the computer list. Its top-left task control
+opens the all-Host task view, whose top-left control returns to sessions. A-05
+and the task view share a collapsible project → workspace → session tree; each
+group shows its recent batch of 10 with a "load more" action, and sessions
+without a project sit in a trailing temporary group. When the Host negotiated
+`relayManage`, `connections.ts` loads active projects/workspaces through
+`host-management.ts`; project headers offer new session/new workspace, active
+workspace headers offer new session, and each session row offers archive after
+confirmation. `NewWorkspaceScreen` probes the project, loads remotes/branches,
+and calls `projectWorkspace/create` without ever supplying a Host path. Errors
+use the Host's `details.code` mapped to existing localized copy; no path or raw
+Host message is displayed. Archived sessions are filtered from the view.
 
 `features/hosts/relay-link.ts` uses the account service's Noise IK channel.
 Both devices must enable sharing. The Desktop checks the phone's key against
@@ -134,9 +153,16 @@ acknowledges durable events and releases the subscription on blur. Retry starts
 from a fresh snapshot. The screen renders Markdown answers (user messages as
 right-aligned bubbles, assistant replies plain), one collapsed process row for
 each turn's consecutive thinking and tool calls, and image attachments as
-bounded previews. A process starts folded even while it runs; opening it
+bounded previews. The bounded Markdown reader covers ATX/setext headings,
+fenced and indented code, nested ordered/unordered/task lists, block quotes,
+horizontal rules, GFM tables (horizontally scrollable), emphasis/strong/strike,
+inline code, inline/reference links, angle and bare-URL autolinks and bounded
+`data:image` images. HTML is never interpreted, unsafe links stay literal text
+and every link opens only after the confirmation sheet. A process starts
+folded even while it runs; opening it
 reveals thinking rows (their text still starts hidden) and a separate
 collapsible tool-call group containing the tool rows, arguments, output,
+bounded inline images and read-only diff. Tool calls are never flattened into
 the transcript. Persisted tool messages in an attach snapshot are rebuilt into
 the same tool cards from their `toolName`, `toolArgs` and `toolResult` (a
 JSON-encoded result envelope is unwrapped to its text blocks), so history never
@@ -156,11 +182,36 @@ the menu loads `model/list` for the pinned connection. Changes use
 level. An older Host or a viewer keeps the conversation read-only (the menu
 shows the current model/thinking level when the Host reports them).
 
-Permission selection follows `relayPermissionMode`: the menu lists only modes at
-or below `policy.remoteMaxPermissionMode` and uses `session/configurePermission`.
-Permission mode can be changed while a turn is active; the active turn keeps
-its pinned ceiling and the new mode applies to later admissions, while the Host
-re-validates the ceiling. Context usage is derived from the `contextWindow` in
+Permission selection follows `relayPermissionMode`: the menu always lists all
+three modes (`ask`, `accept-edits`, `auto`), disables those above
+`policy.remoteMaxPermissionMode`, and notes the ceiling; changes use
+`session/configurePermission`. Permission mode can be changed while a turn is
+active; the active turn keeps its pinned ceiling and the new mode applies to
+later admissions, while the Host re-validates the ceiling.
+
+The menu's Agents section keeps the system's inline-subagent character. When
+`relayTeam` is negotiated with `relayManage`, the Team row opens a second-level
+panel that reads `session/team` and shows the Host's roster and review/QA gates
+read-only, with a switch that calls only `session/configureTeam` under the
+Host's optimistic revision; a conflict re-reads the revision before the next
+tap. A Host that first enables an untouched session seeds its enabled subagent
+definitions, and turning Team off preserves the roster. The Agent call graph
+row opens another subagent panel:
+
+- `Task`/`subagent` calls become delegate nodes; a `resume` call merges into the
+  same node; nested Task rows sit under the delegate that started them.
+- Nested tool rows and subagent messages attach by `parentToolCallId` and
+  `agentName`; `TaskWait`/`TaskList`/`TaskStop` snapshots settle statuses; a
+  missing Task row in the loaded history window becomes a named placeholder.
+- The panel keeps Desktop's root → branches reading: a main-agent root, status
+  summary and each delegate's role, task description, model/thinking level,
+  status, child agents and expandable tool activity.
+- Subagent transcript messages carry their `agentName`, and Team-mode nested
+  tool rows render at their own depth. The graph is derived from the existing
+  transcript, never from a second subagent conversation store.
+
+Context usage is
+derived from the `contextWindow` in
 `model/list` and the newest assistant message `usage`, shown as an unlabeled
 circular progress ring beside the input that opens a breakdown sheet. The stop
 control shares the send button's position while a turn runs and the draft is
@@ -190,8 +241,9 @@ available. Releasing a hold does not guarantee delivery (see [ADR 0355](../../do
 retry within the focused visit. Leaving or disconnecting invalidates the
 controls. Reconnecting never resends a message or releases a hold.
 `features/conversation/models.ts` owns the handshake-bound model catalog and
-selection state; `tool-display.ts`, `rows.ts` and `markdown.ts` keep the row
-presentation pure and tested without React Native.
+selection state; `tool-display.ts`, `rows.ts`, `markdown.ts` (block parser) and
+`markdown-inline.ts` (inline scanner) keep the row presentation pure and tested
+without React Native.
 
 ### Approval and question cards (A-09 / A-10)
 
@@ -205,10 +257,11 @@ computer if the summary is insufficient.
 The phone stays `controlOnly`. Declaring `relayDecisions` grants nothing by
 itself. The current pinned control connection must also have `approver` and
 the matching `relayApprovals` or `relayInputs` capability. Otherwise the card
-identifies the computer where the request must be handled. Only Host-offered
-`allow-once` / `deny` for tools and `reject` for plans or goals are available.
-Approval of a plan or goal requires choosing a permission mode on the Host;
-the phone never transmits a permission mode.
+`allow-once` / `deny` for tools and `approve` / `reject` for plans or goals.
+Approving a plan or goal sends an explicit permission mode taken from the
+request's `allowedPermissionModes` (`ask` when offered); the Host validates it
+against the ceiling and never infers a mode. A Host with an explicit
+local-only approval policy still leaves the card read-only.
 Question answers follow the original order, with `null` for skipped questions.
 
 Each response requires a fresh Android system prompt. `DecisionAuthModule`
@@ -375,6 +428,11 @@ adb reverse tcp:18787 tcp:18787         # the development relay
 The relay address is baked in at build time, so the device has to reach exactly
 that origin: `adb reverse` maps the host's loopback ports onto the phone.
 
+Approving or answering a pending request asks for the system device credential
+first. A device or emulator without a secure lock screen (PIN, pattern, password,
+or biometrics) cannot submit the decision; configure a screen lock before
+testing direct approvals.
+
 On an emulator, React Native's packager check targets `10.0.2.2` (the emulator's
 alias for the host loopback), which is why the debug network-security config
 allows that one address too; the release config still allows no cleartext. The
@@ -440,10 +498,18 @@ pnpm --filter @pi-harbor/mobile test
 | `src/features/account/settings.test.ts` | The phone's settings document: defaults on a fresh install, field-level repair of a damaged slot, no content in the diagnostic. |
 | `src/features/account/use-account.test.ts` | Preserves the account slot on startup failure, ignores unconfirmed sharing and notifies the existing account service only after a successful switch save. |
 | `src/features/account/account-session.test.ts` | The mobile rules applied before the account client exists: no relay and no Keystore both refuse cleanly, and the phone is never a Host. |
-| `src/features/hosts/home-model.test.ts` | A-04/A-05 ordering and recent-session limits; the A-06 permission ceiling is a model-only test. |
-| `src/features/hosts/connections.test.ts` | One link per Host, closed when the Host leaves the list; a failed connect or listing stays visible instead of looking empty. |
+| `src/features/hosts/home-model.test.ts` | A-04/A-05 ordering and recent-session limits; project/workspace nesting, archived filtering and the A-06 permission ceiling. |
+| `src/features/hosts/connections.test.ts` | One link per Host, closed when the Host leaves the list; a failed connect or listing stays visible; `relayManage` inventory loading and partial workspace failure. |
+| `src/features/hosts/relay-link.test.ts` | `relayManage` negotiation and safe project/workspace/session management routing; `relayTeam` negotiation rides on `relayManage` and validates Team responses; missing negotiation leaves management unexposed. |
+| `src/features/hosts/workspace-form.test.ts` | Workspace error-code mapping, branch preference, and name/branch validation. |
+| `src/screens/SessionManagement.test.tsx` | Default/task view toggle, compact session rows/archive action, project tree actions, session/workspace creation forms and probe/error states. |
+| `src/app/SessionsNavigator.test.tsx` | The app opens on sessions and the top-left control switches to task view and back. |
 | `src/features/conversation/reader.test.ts` | Snapshot, replay, live updates, session isolation, disconnect, retry and cleanup on exit. |
 | `src/features/conversation/transcript.test.ts` | T-MC-05 (phone half): deltas append, a snapshot frame replaces, thinking stays its own row, tool output is capped at 4 KiB, nesting comes from the envelope, persisted tool rows rebuild tool cards and unwrap JSON result envelopes. |
+| `src/features/conversation/markdown.test.ts` | Block and inline Markdown: headings, code, nested/ordered/task lists, blockquotes, GFM tables, emphasis/strikethrough, reference links, bare-URL/angle autolinks and unsafe-link rejection. |
+| `src/screens/conversation/MarkdownBody.test.tsx` | Markdown renderer: table cells and inline spans, clickable link roles, ordered/nested/task list markers and checkbox state. |
+| `src/features/conversation/agent-graph.test.ts` | T-MC-23: root/delegate tree, nested Team calls, lifecycle settlement, resume merging, history-window placeholder nodes, failed Task results and tool attribution. |
+| `src/features/conversation/team.test.ts` | Team state: capability opt-in, load-once, revisioned toggle, conflict re-read, failed read retry and late-grant rejection. |
 | `src/features/conversation/approvals.test.ts` | A-09/A-10: only the decisions the phone supports and the Host allows, a read-only card without the approver role, answers by position. |
 | `src/features/notifications/model.test.ts` | T-MC-14: the §6.1 decision table — kinds, approver role, local-initiated or followed turn, foreground watching vs banner vs system, ids, resolved revoke, view-only approval shortcut, generic lock-screen copy, §6.3 background kinds and `eventKindFilter`, the envelope adapter and the snapshot rebuild (T-MC-16). |
 | `src/features/notifications/dedupe.test.ts` | T-MC-16: the §6.4 ledger — 500-id cap with oldest eviction, 7-day expiry at the exact boundary, restart round trip, corrupt or foreign documents read as empty. |

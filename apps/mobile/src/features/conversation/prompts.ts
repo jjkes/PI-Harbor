@@ -15,7 +15,7 @@ export type ConversationPrompts = {
   })[];
   readonly workspace?: string;
   readonly pending: boolean;
-  readonly notice: "failed" | "resolved" | null;
+  readonly notice: "failed" | "resolved" | "device-unavailable" | null;
 };
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -44,6 +44,10 @@ function valid(value: Record<string, unknown>, kind: "approval" | "input"): valu
     value.questions.every(q => record(q) && id(q.id) && typeof q.question === "string" &&
       strings(q.options) && typeof q.multiSelect === "boolean") &&
     new Set(value.questions.map(q => q.id)).size === value.questions.length;
+}
+
+function deviceAuthUnavailable(error: unknown): boolean {
+  return record(error) && error.code === "DEVICE_AUTH_UNAVAILABLE";
 }
 
 /** One visit owns every draft, expiry timer and in-flight prompt. No retry or background send. */
@@ -165,9 +169,11 @@ export function conversationPrompts(
       resolved.add(key);
       remove(key);
       notice = alreadyResolved ? "resolved" : null;
-    } catch {
+    } catch (error) {
       // Neither Host errors nor verification failures may echo a private request into the screen.
-      if (available(key, card)) notice = "failed";
+      if (available(key, card)) {
+        notice = deviceAuthUnavailable(error) ? "device-unavailable" : "failed";
+      }
     } finally {
       if (attempt?.controller === controller) attempt = undefined;
       if (current()) {

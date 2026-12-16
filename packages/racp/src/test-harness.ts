@@ -134,6 +134,23 @@ export function buildHost(limits: Partial<import("@pi-harbor/shared").RacpLimits
   return { host, runtime, sessions, approvals, foundMessages };
 }
 
+function fakeSessionTeam(): NonNullable<RacpHostOperations["sessionTeam"]> {
+  let enabled = false;
+  let revision = 0;
+  const members = [{ agent: "explorer", enabled: true }];
+  return {
+    async get(sessionId) {
+      return { sessionId, enabled, members, revision };
+    },
+    async configure(sessionId, input) {
+      if (input.expectedRevision !== revision) throw new RacpError("CONFLICT", "team revision is stale");
+      enabled = input.enabled;
+      revision += 1;
+      return { sessionId, enabled, members, revision };
+    },
+  };
+}
+
 export function fakeOperations(sessions: Map<string, SessionSummary>): RacpHostOperations {
   let counter = 0;
   return {
@@ -143,9 +160,23 @@ export function fakeOperations(sessions: Map<string, SessionSummary>): RacpHostO
       },
       async create(input) {
         counter += 1;
-        const created = { ...summary(`s${counter + 1}`), title: input.title ?? "New session", ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}) };
+        const created: SessionSummary = {
+          ...summary(`s${counter + 1}`),
+          title: input.title ?? "New session",
+          mode: input.mode ?? "agent",
+          ...(input.projectId ? { projectId: input.projectId } : {}),
+          ...(input.workspaceId ? { workspaceId: input.workspaceId, workspaceName: input.workspaceId } : {}),
+          ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
+        };
         sessions.set(created.id, created);
         return created;
+      },
+      async archive(sessionId) {
+        const current = sessions.get(sessionId);
+        if (!current) throw new RacpError("NOT_FOUND", "session");
+        const next = { ...current, archived: true };
+        sessions.set(sessionId, next);
+        return next;
       },
       async configure(sessionId, input) {
         const current = sessions.get(sessionId);
@@ -199,6 +230,7 @@ export function fakeOperations(sessions: Map<string, SessionSummary>): RacpHostO
         return { accepted: true };
       },
     },
+    sessionTeam: fakeSessionTeam(),
     projects: {
       async list() {
         return [{ id: "proj", label: "proj", archived: false }];

@@ -160,6 +160,10 @@ export type SessionSummary = {
   title: string;
   projectId?: string;
   workspaceLabel?: string;
+  workspaceId?: string;
+  workspaceName?: string;
+  /** Host-authoritative archive flag; archived sessions stay out of session lists. */
+  archived?: boolean;
   /** Private session-root identity used only for final local admission checks. */
   workspaceIdentity?: string | null;
   mode: "agent" | "plan" | "goal";

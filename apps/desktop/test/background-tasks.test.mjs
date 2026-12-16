@@ -181,18 +181,23 @@ test("the container filters to the active session and badges new work", () => {
 
 test("deleting a session signals its tasks from the shared cleanup path only", () => {
   // D6: every deletion path converges on `drop_session_side_data`, so that is
-  // the one place a stop is issued. There is no archive RPC: archiving is a
-  // renderer flag, which is what keeps it from killing live processes.
+  // the one place a stop is issued. Archival is a Host-authoritative hidden
+  // flag (schema v35) and must never stop live processes or share that cleanup.
   const cleanup = rpcSources.match(
     /fn drop_session_side_data\(st: &AppState, id: &str\) \{([\s\S]*?)\n\}/,
   );
   assert.ok(cleanup, "the shared per-session cleanup must exist");
   assert.match(cleanup[1], /st\.background_tasks\.stop_session_running\(id\);/);
-  // Deleting is the only caller of that cleanup, and no archive method exists.
+  // Deleting is the only caller of that cleanup.
   assert.equal(
     rpcSources.match(/drop_session_side_data\(&st, id\);/g)?.length,
     2,
     "both deletion paths reach the shared cleanup",
   );
-  assert.doesNotMatch(rpcSources, /"session\.archive"/);
+  const archiveStart = rpcSources.indexOf('"session.archive" =>');
+  const archiveEnd = rpcSources.indexOf('"session.deriveTitle" =>', archiveStart);
+  assert.ok(archiveStart >= 0 && archiveEnd > archiveStart, "the archive RPC must exist");
+  const archive = rpcSources.slice(archiveStart, archiveEnd);
+  assert.match(archive, /sessions::archive_session/);
+  assert.doesNotMatch(archive, /drop_session_side_data|stop_session_running/);
 });

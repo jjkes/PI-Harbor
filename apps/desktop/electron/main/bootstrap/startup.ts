@@ -121,6 +121,8 @@ export type StartupDependencies = {
   flushPendingApplicationMenuCommands: () => void;
   getSidecar?: () => unknown;
   invokeSessionCollaboration?: (input: McpControlInvokeInput) => Promise<unknown>;
+  /** Recompose and push a session's delegation launch to a live runtime. */
+  pushDelegationLaunch?: (sessionId: string) => Promise<void>;
   onSessionQueueChange?: () => void;
 };
 
@@ -282,9 +284,13 @@ export function registerApplicationStartup(deps: StartupDependencies): void {
       channels: IPC.invoke,
       getHost,
       isSessionBusy,
+      ...(deps.pushDelegationLaunch ? { pushDelegationLaunch: deps.pushDelegationLaunch } : {}),
       onQueueChange: (event) => {
         sendToRenderer(IPC.event.agentQueueChanged, event);
         deps.onSessionQueueChange?.();
+      },
+      onRelaySessionChange: (change) => {
+        sendToRenderer(IPC.event.sessionsChanged, { reason: `relay.session.${change.kind}` });
       },
       log: (level, message, data) => logger.app("runtime", level, message, { data }),
     });

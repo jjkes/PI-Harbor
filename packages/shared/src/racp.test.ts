@@ -385,6 +385,8 @@ describe("remote permission ceiling", () => {
 describe("catalog and roles", () => {
   it("lets owners do everything and keeps approver and controller separate", () => {
     expect(rolesAllowOperation(["owner"], "session/archive")).toBe(true);
+    expect(rolesAllowOperation(["controller"], "session/archive")).toBe(true);
+    expect(rolesAllowOperation(["viewer"], "session/archive")).toBe(false);
     expect(rolesAllowOperation(["viewer"], "turn/start")).toBe(false);
     expect(rolesAllowOperation(["controller"], "turn/start")).toBe(true);
     expect(rolesAllowOperation(["controller"], "approval/respond")).toBe(false);

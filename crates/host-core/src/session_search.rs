@@ -108,8 +108,10 @@ pub fn search(db: &Database, query: &str, offset: i64, limit: i64) -> Result<Sea
                 (pi_search_contains(s.title, ?1) OR pi_search_contains(p.name, ?1)
                  OR pi_search_contains(p.path, ?1)) AS metadata_match,
                 EXISTS (SELECT 1 FROM task_runs r WHERE r.session_id = s.id) AS scheduled_run,
-                s.workspace_id, s.fast_mode
+                s.workspace_id, s.fast_mode, s.project_id, s.archived,
+                w.name AS workspace_name
          FROM sessions s LEFT JOIN projects p ON p.id = s.project_id
+         LEFT JOIN project_workspaces w ON w.id = s.workspace_id
          LEFT JOIN matched ON matched.session_id = s.id
          WHERE s.deleted_at IS NULL AND (matched.count > 0 OR metadata_match)
          ORDER BY s.updated_at DESC, s.id ASC LIMIT ?4 OFFSET ?3"

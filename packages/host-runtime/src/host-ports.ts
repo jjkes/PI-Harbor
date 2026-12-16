@@ -20,8 +20,11 @@ export type HostRpc = {
 export type HostSessionRecord = {
   id: string;
   title?: string;
-  projectId?: string;
+  projectId?: number | string;
   projectPath?: string;
+  workspaceId?: string;
+  workspaceName?: string;
+  archived?: boolean;
   mode?: string;
   permissionMode?: string;
   providerId?: string;
@@ -35,7 +38,11 @@ export type HostSessionRecord = {
 
 /** Opaque Main/Host authorization fingerprint; never send the source identity to the renderer or model. */
 export function sessionWorkspaceIdentity(input: { projectId?: unknown; projectPath?: unknown }): string | null {
-  const projectId = typeof input.projectId === "string" ? input.projectId.trim() : "";
+  const projectId = typeof input.projectId === "string"
+    ? input.projectId.trim()
+    : typeof input.projectId === "number" && Number.isFinite(input.projectId)
+      ? String(input.projectId)
+      : "";
   const projectPath = typeof input.projectPath === "string" ? input.projectPath.trim() : "";
   if (!projectId && !projectPath) return null;
   return createHash("sha256").update(JSON.stringify([projectId, projectPath])).digest("hex");
@@ -55,12 +62,16 @@ export function toSessionSummary(record: HostSessionRecord): SessionSummary {
     record.planningState === "planning" || record.planningState === "awaiting_approval"
       ? record.planningState
       : "inactive";
+  const projectId = record.projectId !== undefined && record.projectId !== null ? String(record.projectId).trim() : "";
   return {
     id: record.id,
     title: record.title ?? "",
-    ...(record.projectId ? { projectId: record.projectId } : {}),
+    ...(projectId ? { projectId } : {}),
     workspaceIdentity: sessionWorkspaceIdentity(record),
     ...(record.projectPath ? { workspaceLabel: basename(record.projectPath) } : {}),
+    ...(record.workspaceId ? { workspaceId: record.workspaceId } : {}),
+    ...(record.workspaceName ? { workspaceName: record.workspaceName } : {}),
+    ...(record.archived === true ? { archived: true } : {}),
     mode,
     permissionMode,
     ...(typeof record.providerId === "string" && record.providerId ? { providerId: record.providerId } : {}),

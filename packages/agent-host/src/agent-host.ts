@@ -1041,11 +1041,21 @@ export class AgentHost {
     this.requireRole(principal, "approval/respond");
     const request = this.approvals.get(response.approvalId);
     const check = this.decisionGuard(principal, binding, request);
-    // Contract approval requires a permission mode. Never infer one from a remote reply.
-    if (check && ("permissionMode" in response || (request?.kind === "tool"
-      ? response.decision !== "allow-once" && response.decision !== "deny"
-      : response.decision !== "reject"))) {
-      throw racpError("FORBIDDEN", "decision unavailable for relay devices");
+    // A bound relay approval never invents a permission mode: tools stay
+    // allow-once/deny, contracts require an explicit offered mode (validated by
+    // the broker), and rejections never carry a mode.
+    if (check) {
+      if (request?.kind === "tool") {
+        if ("permissionMode" in response || (response.decision !== "allow-once" && response.decision !== "deny")) {
+          throw racpError("FORBIDDEN", "decision unavailable for relay devices");
+        }
+      } else if (response.decision === "reject") {
+        if (response.permissionMode !== undefined) {
+          throw racpError("FORBIDDEN", "decision unavailable for relay devices");
+        }
+      } else if (response.decision !== "approve") {
+        throw racpError("FORBIDDEN", "decision unavailable for relay devices");
+      }
     }
     const remembered = this.approvals.result(response.approvalId);
     if (!request && !remembered) throw racpError("NOT_FOUND", `approval ${response.approvalId} is not open`);
@@ -1950,6 +1960,9 @@ export class AgentHost {
       title: summary.title,
       ...(summary.projectId ? { projectId: summary.projectId } : {}),
       ...(summary.workspaceLabel ? { workspaceLabel: summary.workspaceLabel } : {}),
+      ...(summary.workspaceId ? { workspaceId: summary.workspaceId } : {}),
+      ...(summary.workspaceName ? { workspaceName: summary.workspaceName } : {}),
+      ...(summary.archived ? { archived: true } : {}),
       mode: summary.mode,
       status: state.status,
       planningState: state.planningState,

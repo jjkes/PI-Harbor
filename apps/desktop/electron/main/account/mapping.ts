@@ -134,7 +134,7 @@ export interface PairingSnapshotLike {
 }
 
 export type SharingPolicy = Pick<AccountSharingView, "ceiling" | "localApprovalOnly">;
-export const DEFAULT_SHARING_POLICY: SharingPolicy = Object.freeze({ ceiling: "ask", localApprovalOnly: true });
+export const DEFAULT_SHARING_POLICY: SharingPolicy = Object.freeze({ ceiling: "ask", localApprovalOnly: false });
 
 export interface AccountStateInput {
   /** Null before the service has loaded anything; renders as signed out. */

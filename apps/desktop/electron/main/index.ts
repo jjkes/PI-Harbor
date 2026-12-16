@@ -421,6 +421,7 @@ const {
   resolveEffectiveCommandShell,
   resolveAgentRuntimeLaunch,
   resolveDelegationLaunch,
+  pushDelegationLaunch,
 } = createdSessionLaunchRuntime;
 
 /**
@@ -1135,6 +1136,7 @@ registerApplicationStartup({
   bootHostStatus,
   flushPendingApplicationMenuCommands,
   invokeSessionCollaboration: sessionCollaboration.invoke,
+  pushDelegationLaunch,
   onSessionQueueChange: () => {
     void sessionCollaboration.drain().catch((error: unknown) => {
       logger.app("runtime", "warn", "session callback drain failed", { data: String(error) });

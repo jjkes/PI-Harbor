@@ -1,4 +1,4 @@
-# 04. 数据存储（架构 v30）
+# 04. 数据存储（架构 v35）
 
 > **翻译说明：** 本页是与 [英文源规格](/spec/03-runtime/04-data-storage) 一一对应的机器辅助翻译。代码、协议字段和标识符保持原文；如翻译与英文源事实有歧义，以英文版本为准。
 
@@ -417,7 +417,10 @@ CREATE TABLE sessions (
   updated_at  INTEGER NOT NULL,
   -- v28：拥有该会话的项目工作区；项目级会话为 NULL。工具根由该 id 推导，
   -- 绝不来自客户端发来的路径。
-  workspace_id TEXT REFERENCES project_workspaces(id) ON DELETE CASCADE
+  workspace_id TEXT REFERENCES project_workspaces(id) ON DELETE CASCADE,
+  -- v35：Host 权威归档标记；归档行仍保留在存储中，但从客户端会话列表与展示中隐藏。
+  archived    INTEGER NOT NULL DEFAULT 0
+              CHECK (archived IN (0, 1))
 );
 CREATE INDEX idx_sessions_updated_id ON sessions(updated_at DESC, id DESC);
 CREATE INDEX idx_sessions_project ON sessions(project_id) WHERE project_id IS NOT NULL;
@@ -1345,6 +1348,7 @@ outbox 排空。渲染器侧的停止绝不重写已有已开始回复的转录
   存档仍保留以供手动恢复。所有 v7 之前的迁移代码
   （v1 `settings.sqlite` 导入，v2→v6 链）被删除。
 - 全新安装直接运行完整的 v30 DDL。
+- **架构 v35 是增量变更。** 它添加 `sessions.archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1))`，使归档成为跨客户端一致的 Host 权威状态（ADR relay-session-management）。已有行默认为未归档；v34→v35 迁移保留 v34 备份、幂等且不改写转录、回合或工作区数据；全新数据库与升级数据库列一致。
 - **架构 v26 是增量变更（D675）。** 它添加可空的
   `plan_approvals.target_provider_id`、`target_model_id` 和
   `target_thinking_level`，记录批准时选择的执行模型。现有审批保持 `NULL` 目标，

@@ -64,8 +64,8 @@ export function conversationRows(entries: readonly TranscriptEntry[]): readonly 
 
 export type ProcessItem = {
   readonly entry: ProcessEntry;
-  /** 1 for a nested sub-agent call (§5.4 `parentToolCallId`). */
-  readonly depth: 0 | 1;
+  /** Nesting level under the owning Task call (Team mode reaches depth 2+). */
+  readonly depth: number;
 };
 
 /** Order the process rows and tuck nested tool calls under their parent call. */
@@ -82,24 +82,24 @@ export function processItems(entries: readonly ProcessEntry[]): readonly Process
   }
   const emitted = new Set<string>();
   const items: ProcessItem[] = [];
-  const visit = (entry: ProcessEntry, depth: 0 | 1) => {
+  const visit = (entry: ProcessEntry, depth: number) => {
     if (emitted.has(entry.id)) return;
     emitted.add(entry.id);
     items.push({ entry, depth });
     if (entry.kind !== "tool") return;
     for (const child of children.get(entry.toolCallId) ?? []) {
-      if (depth === 0) visit(child, 1);
+      if (!emitted.has(child.id)) visit(child, depth + 1);
     }
   };
   for (const entry of entries) {
     if (entry.kind === "tool" && entry.parentToolCallId !== null && parents.has(entry.parentToolCallId)) continue;
-    visit(entry, 0);
+    visit(entry, entry.kind === "tool" && entry.parentToolCallId !== null ? 1 : 0);
   }
   for (const entry of entries) visit(entry, 1);
   return items;
 }
 
-export type ToolProcessItem = { readonly entry: ToolEntry; readonly depth: 0 | 1 };
+export type ToolProcessItem = { readonly entry: ToolEntry; readonly depth: number };
 
 export type ProcessSegment =
   | { readonly kind: "thinking"; readonly entries: readonly ThinkingEntry[] }

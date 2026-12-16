@@ -155,8 +155,17 @@ pub struct SessionSummary {
     /// the tool root is derived from the binding, never from this value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_id: Option<String>,
+    /// Host-authoritative archive flag. Archived sessions are hidden from every
+    /// client's session list; the transcript remains stored for recovery.
+    #[serde(default)]
+    pub archived: bool,
+    /// Owning project row id, when the session belongs to a project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<i64>,
+    /// Display name of the bound project workspace, when the session runs in one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_name: Option<String>,
 }
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageUsage {
@@ -1325,8 +1334,9 @@ const SUMMARY_SELECT: &str =
     "SELECT s.id, s.title, s.last_seq, p.path, s.model_id, s.provider_id, s.mode,
             s.thinking_level, s.permission_mode, s.updated_at, s.created_at,
             EXISTS (SELECT 1 FROM task_runs r WHERE r.session_id = s.id) AS scheduled_run,
-            s.workspace_id, s.fast_mode
+            s.workspace_id, s.fast_mode, s.project_id, s.archived, w.name AS workspace_name
      FROM sessions s LEFT JOIN projects p ON p.id = s.project_id
+     LEFT JOIN project_workspaces w ON w.id = s.workspace_id
      WHERE s.deleted_at IS NULL";
 
 pub(crate) fn summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary> {
@@ -1349,6 +1359,9 @@ pub(crate) fn summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Sess
         // builds its own column list.
         workspace_id: row.get("workspace_id")?,
         fast_mode: row.get("fast_mode")?,
+        archived: row.get::<_, i64>("archived")? != 0,
+        project_id: row.get("project_id")?,
+        workspace_name: row.get("workspace_name")?,
         worktree: None,
     })
 }
@@ -1377,6 +1390,19 @@ pub fn list_sessions(db: &Database) -> Result<Vec<SessionSummary>> {
     }
     attach_worktrees(db, &mut out)?;
     Ok(out)
+}
+
+/// Hide a session from every client's session list. Repeated calls are
+/// idempotent; a missing session returns `None` so callers can answer 404.
+pub fn archive_session(db: &Database, id: &str) -> Result<Option<SessionSummary>> {
+    if session_summary(db, id)?.is_none() {
+        return Ok(None);
+    }
+    db.conn().execute(
+        "UPDATE sessions SET archived = 1 WHERE id = ?1 AND deleted_at IS NULL",
+        params![id],
+    )?;
+    session_summary(db, id)
 }
 
 /// Backwards-compatible session constructor.  New callers that need an
@@ -1513,6 +1539,9 @@ pub fn create_session_with_options(
         // A new or forked session starts without a worktree (ADR 0329).
         worktree: None,
         workspace_id: None,
+        archived: false,
+        project_id,
+        workspace_name: None,
     })
 }
 
@@ -2004,6 +2033,9 @@ pub fn fork_session_through(
         // A fork stays in its source's project workspace: the conversation it
         // continues ran there, so its tools keep the same root.
         workspace_id: source.summary.workspace_id,
+        archived: false,
+        project_id: source.summary.project_id,
+        workspace_name: source.summary.workspace_name,
     };
     let messages = records.into_iter().map(record_to_ui).collect();
     Ok(ForkSessionResult::Created(Box::new(SessionDetail {
@@ -5379,6 +5411,9 @@ mod tests {
             fast_mode: false,
             worktree: None,
             workspace_id: None,
+            archived: false,
+            project_id: None,
+            workspace_name: None,
             created_at: "2025-01-01T00:00:00Z".into(),
             updated_at: "2025-01-02T00:00:00Z".into(),
         };
@@ -5434,6 +5469,9 @@ mod tests {
             fast_mode: false,
             worktree: None,
             workspace_id: None,
+            archived: false,
+            project_id: None,
+            workspace_name: None,
             created_at: "2025-01-01T00:00:00Z".into(),
             updated_at: "2025-01-01T00:00:00Z".into(),
         };
@@ -6615,6 +6653,9 @@ mod tests {
             fast_mode: false,
             worktree: None,
             workspace_id: None,
+            archived: false,
+            project_id: None,
+            workspace_name: None,
             created_at: "2025-01-01T00:00:00Z".into(),
             updated_at: "2025-01-01T00:00:00Z".into(),
         };

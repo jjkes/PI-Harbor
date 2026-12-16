@@ -79,6 +79,17 @@ const ACCOUNT_READER_OPERATIONS = new Set<RacpOperation>([
   "connection/ping", "session/list", "session/attach", "session/findMessage", "events/subscribe", "events/ack", "events/unsubscribe",
 ]);
 
+/** Operations a negotiated `relayManage` controller may call beyond text turns. */
+const RELAY_MANAGE_OPERATIONS = new Set<RacpOperation>([
+  "project/list", "session/create", "session/archive",
+  "projectWorkspace/list", "projectWorkspace/probe", "projectWorkspace/branches", "projectWorkspace/create",
+]);
+
+/** Team-mode operations only for a controller that negotiated `relayTeam` (a `relayManage` subset). */
+const RELAY_TEAM_OPERATIONS = new Set<RacpOperation>([
+  "session/team", "session/configureTeam",
+]);
+
 type Subscription = { id: string; sessionId?: string };
 
 type ServerRequestWaiter = {
@@ -256,6 +267,8 @@ export class RacpServer {
       terminal: Boolean(options.operations.terminal),
       relayModels: Boolean(options.operations.models && options.operations.sessions.configureModel),
       relayPermissionMode: Boolean(options.operations.sessions.configurePermission),
+      relayManage: Boolean(options.operations.sessions.archive && options.operations.projectWorkspaces),
+      relayTeam: Boolean(options.operations.sessionTeam),
       workspaceTools: Boolean(options.operations.workspaceTools),
       workspaceFiles: Boolean(options.operations.workspaceFiles),
       workspacePluginFiles: Boolean(options.operations.workspacePluginFiles),
@@ -439,7 +452,9 @@ export class RacpServer {
       const offered = (operation === "turn/start" && caps?.relayText) || (operation === "turn/stop" && caps?.relayStop)
         || (operation === "turn/prioritize" && caps?.turnQueue) || (operation === "queue/resume" && caps?.queueResume)
         || ((operation === "model/list" || operation === "session/configureModel") && caps?.relayModels === true)
-        || (operation === "session/configurePermission" && caps?.relayPermissionMode === true);
+        || (operation === "session/configurePermission" && caps?.relayPermissionMode === true)
+        || (caps?.relayTeam === true && RELAY_TEAM_OPERATIONS.has(operation))
+        || (caps?.relayManage === true && RELAY_MANAGE_OPERATIONS.has(operation));
       if (!(offered ? this.relayAuthorized(connection) : isRelayDecisionAuthorized())) {
         throw new RacpError("FORBIDDEN", "account operation not authorized");
       }
@@ -528,6 +543,8 @@ export class RacpServer {
       const relayText = control && offer.relayText === true;
       const relayModels = control && offer.relayModels === true && this.capabilities.relayModels === true;
       const relayPermissionMode = control && offer.relayPermissionMode === true && this.capabilities.relayPermissionMode === true;
+      const relayManage = control && offer.relayManage === true && this.capabilities.relayManage === true;
+      const relayTeam = relayManage && this.capabilities.relayTeam === true;
       const decisions = control && (offer.relayApprovals === true || offer.relayInputs === true) && this.hasDecisionConsent(connection);
       if (control) connection.principal.roles = decisions ? ["controller", "approver", "viewer"] : ["controller", "viewer"];
       connection.accountCapabilities = {
@@ -535,6 +552,8 @@ export class RacpServer {
         relayText, relayStop: control && offer.relayStop === true,
         relayModels,
         relayPermissionMode,
+        relayManage,
+        relayTeam,
         relayApprovals: decisions && offer.relayApprovals === true,
         relayInputs: decisions && offer.relayInputs === true,
         turnQueue: relayText && offer.turnQueue === true && this.capabilities.turnQueue,

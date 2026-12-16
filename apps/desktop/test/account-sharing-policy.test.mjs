@@ -27,8 +27,8 @@ const { createAccountController } = await import("../electron/main/account/contr
 const { install } = await import(factory);
 hooks.deregister();
 
-const defaults = { ceiling: "ask", localApprovalOnly: true };
-const changed = { ceiling: "auto", localApprovalOnly: false };
+const defaults = { ceiling: "ask", localApprovalOnly: false };
+const changed = { ceiling: "auto", localApprovalOnly: true };
 function policy({ sharing: { ceiling, localApprovalOnly } }) { return { ceiling, localApprovalOnly }; }
 
 async function fixture(t) {
@@ -84,7 +84,7 @@ test("policy precedes grants, persists independent patches and releases a live h
   assert.deepEqual(policy(controller.getState()), defaults);
   service.options.acceptRelay({}, transport);
   assert.equal(host.accept.mock.callCount(), 1);
-  const [first, second] = await Promise.all([patch({ ceiling: "auto" }), patch({ localApprovalOnly: false })]);
+  const [first, second] = await Promise.all([patch({ ceiling: "auto" }), patch({ localApprovalOnly: true })]);
   assert.deepEqual(policy(first), { ...defaults, ceiling: "auto" });
   assert.deepEqual(policy(second), changed);
   assert.equal(second.sharing.enabled, false);

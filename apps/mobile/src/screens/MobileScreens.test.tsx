@@ -157,10 +157,18 @@ it("keeps requests first and opens the right host and session from each listing"
   const updatedAt = "2026-10-01T12:30:00Z";
   const host: HostSessions = {
     target: { deviceId: "pc", hostId: "host", online: true, label: "Desk" }, state: "connected", failureKey: null,
-    sessions: (["running", "waiting_permission"] as const).map(status => ({
-      id: status, title: `Test ${status}`, mode: "plan", permissionMode: "ask", status,
-      planningState: "inactive", queuedTurnIds: [], revision: 1, createdAt: updatedAt, updatedAt,
-    })),
+    sessions: [
+      {
+        id: "running", title: "Test running", mode: "plan", permissionMode: "ask", status: "running",
+        planningState: "inactive", queuedTurnIds: [], revision: 1, createdAt: updatedAt, updatedAt,
+        projectId: "p1", workspaceLabel: "Project One",
+      },
+      {
+        id: "waiting_permission", title: "Test waiting_permission", mode: "plan", permissionMode: "ask",
+        status: "waiting_permission", planningState: "inactive", queuedTurnIds: [], revision: 1,
+        createdAt: updatedAt, updatedAt, projectId: "p2", workspaceLabel: "Project Two",
+      },
+    ],
   };
   const hosts = { hosts: [host], model: homeModel([host]), refresh: vi.fn(), link: () => null };
   const open = vi.fn();
@@ -175,7 +183,13 @@ it("keeps requests first and opens the right host and session from each listing"
   expect(openHost).toHaveBeenCalledWith("pc");
   await act(() => screen.update(<HostSessionsScreen {...base} host={host} onOpenSession={open}
     onRetry={vi.fn()} onBack={vi.fn()} />));
+  expect(content()).toContain("Project One");
+  expect(content()).toContain("Project Two");
   expect(content()).toContain(t("mobile.sessions.permissionAsk"));
+  await press("Project One");
+  expect(content()).not.toContain("Test running");
+  await press("Project One");
+  expect(content()).toContain("Test running");
   await press("Test running");
   expect(open).toHaveBeenLastCalledWith("running");
 });

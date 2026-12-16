@@ -30,11 +30,12 @@ export function sortSessions(
   sort: SessionSort = "recent",
   includeArchived = false,
 ): SessionSummary[] {
+  const archivedOf = (session: SessionSummary) => sessionIsArchived(session.id, meta) || session.archived === true;
   const rows = includeArchived
     ? sessions
-    : sessions.filter((session) => !sessionIsArchived(session.id, meta));
+    : sessions.filter((session) => !archivedOf(session));
   return [...rows].sort((a, b) => {
-    const archived = Number(sessionIsArchived(a.id, meta)) - Number(sessionIsArchived(b.id, meta));
+    const archived = Number(archivedOf(a)) - Number(archivedOf(b));
     if (archived) return archived;
     const pinned = Number(sessionIsPinned(b.id, meta)) - Number(sessionIsPinned(a.id, meta));
     if (pinned) return pinned;

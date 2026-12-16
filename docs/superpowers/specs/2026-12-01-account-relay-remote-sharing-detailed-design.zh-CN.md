@@ -15,7 +15,7 @@
 - 多端：[安卓 App 与多端一致性详细设计](2026-12-01-account-relay-android-app-detailed-design.zh-CN.md)（下称“多端文档”），原型 `docs/design/account-relay-android-app.html`。
 - 依据：分支 `feature/远程托管功能` 在 2026-12-01 的代码（提交 `9bda2bdf5`）。`路径:行号` 的写法与概要设计相同。
 - 语言：与概要设计相同，先以中文提交，之后补英文原文。
-- 待确认：概要设计 §1.4 第 4、5 条（远程 turn 的默认权限上限为 `ask`；远程设备可以审批）仍未确认。本文按这两个默认值设计，并把它们做成可配置项；确认结果不同时只改默认值，不改结构。
+- 概要设计 §1.4 第 4、5 条已确认：远程 turn 默认权限上限为 `ask`；远程设备默认可以审批（`localApprovalOnly: false`，计划/目标批准需显式权限模式，见 ADR remote-session-approvals），本机可勾选“只允许本机审批”收紧。
 
 ## 0. 阅读说明
 
@@ -1444,6 +1444,8 @@ createDesktopRacpHost(options: {
 - 会话列表去掉 `native-pi:` 命名空间的会话，也去掉 `remote:` 前缀的会话（不做多跳）；按 id 访问这些会话按不存在处理（概要设计 §9.12）。
 - `session/configure` 的上限检查在 RACP 操作层（§4），这里不重复。
 - 每个方法对应的现有通道名在 DM-05 实施时逐个核对，本文不预设。
+- `relayManage` 管理端口（ADR relay-session-management）：只有客户端显式声明且 Host 协商出 `relayManage`、当前控制同意仍有效时才暴露 `project/list`、`projectWorkspace/list|probe|branches|create`、账号中继 `session/create` 与 `session/archive`。Desktop 侧的新增适配器 `relay-management.ts` 解析本地项目与工作区、校验工作区归属和 active 状态、拒绝忙碌/原生/远端会话归档，并只向手机返回安全工作区字段和稳定错误码（`details.code`）；Host 路径与原始 Host 消息不出 Host。归档写入 host-core schema v35 的 `sessions.archived`，`session/archived` 后 Desktop 立即刷新隐藏。
+- `relayTeam` 子能力（ADR relay-team-mode）：Host 仅在同时实现 `session/team` 与 `session/configureTeam` 时公布，账号设备只有在协商 `relayManage` 且控制同意有效时才获得。两个操作均为 controller、`remote-host` profile、闭合 schema；只要求可见、未归档的本地会话，只返回安全 Team 名单并只切换 `enabled`，过期 revision 返回 `CONFLICT`。Desktop 适配器首次开启未配置会话时写入已启用的用户/内置子 Agent 定义，关闭保留名单，并在写入后把名单推送到运行中的 runtime 供下一次 `Task` 使用；不改变权限模式、模型或远程上限。
 
 ### 5.7 Desktop 作为使用方：`relay-host-source`
 

@@ -4,7 +4,7 @@ import type { ConversationLink } from "../conversation/reader";
 import type { ConnectedLink, HostLinkFactory } from "./connections";
 import { type HostLink, createHostLink } from "./host-link";
 
-export type ReaderLink = ConnectedLink & ConversationLink & Pick<HostLink, "capabilities" | "roles" | "subscribeHost">;
+export type ReaderLink = ConnectedLink & ConversationLink & Pick<HostLink, "capabilities" | "roles" | "subscribeHost" | "management">;
 
 /** Only the active, opted-in account can supply a relay route. */
 export function relayHostLinkFactory(
@@ -27,6 +27,7 @@ export function relayHostLinkFactory(
       get policy() { return link.policy; },
       get capabilities() { return link.capabilities; },
       get roles() { return link.roles; },
+      get management() { return link.management; },
       connect: link.connect,
       close: link.close,
       listProjects: link.listProjects,

@@ -96,16 +96,39 @@ Origin。激活码仍为一次性、24 小时后过期、只显示一次且只�
   的活跃回合。拒绝 Host 级订阅、服务端发起的请求以及该白名单之外的写入。绝不自动重放
   mutation。SSH 不变。
 - Desktop 按受信账号、ledger genesis 与本地设备在本地存储 `ceiling`（默认 `ask`）与
-  `localApprovalOnly`（默认 `true`）。只为当前身份发布已校验且原子保存的变更。文件缺失时
-  使用默认值；文件不可读或无效时阻止访问。RACP 与 Agent Host 共享实时的 ceiling。更改
-  `localApprovalOnly` 会关闭账号连接并要求重新协商。任一设置本身都不启用 sharing，也不
-  授予 controller 或 approver 权限。
-- 按 ADR 0357，只有已授权、显式选择接收决定，并通过独立的实时 Host 检查允许决定
-  （`localApprovalOnly: false`）的 controller，才能获得 `approver`。审批需要 `relayApprovals`，
-  回答需要 `relayInputs`。检查缺失、失败或过期时必须拒绝访问。每个响应都绑定到确切的可见
-  本地会话与回合中仍待处理、未过期的请求。拒绝重复、错误目标与未提供的动作。工具只允许
-  `allow-once` 或 `deny`，绝不 `allow-session` 或调用方选择的 `permissionMode`。对 plan 或
-  goal，只允许针对匹配的待处理 Host 提案的 `reject`。审批保持本地。
+  `localApprovalOnly`（默认 `false`，见 [ADR remote-session-approvals](../../../adr/remote-session-approvals.md)）。
+  只为当前身份发布已校验且原子保存的变更。文件缺失时使用默认值；文件不可读或无效时阻止访问。
+  RACP 与 Agent Host 共享实时的 ceiling。更改 `localApprovalOnly` 会关闭账号连接并要求重新协商。
+  任一设置本身都不启用 sharing，也不授予 controller 或 approver 权限。
+- 按 ADR 0357 与 [ADR remote-session-approvals](../../../adr/remote-session-approvals.md)，只有已授权、
+  显式选择接收决定，并通过独立的实时 Host 检查允许决定（`localApprovalOnly: false`）的 controller，
+  才能获得 `approver`。审批需要 `relayApprovals`，回答需要 `relayInputs`。检查缺失、失败或过期时
+  必须拒绝访问。每个响应都绑定到确切的可见本地会话与回合中仍待处理、未过期的请求。拒绝重复、
+  错误目标与未提供的动作。工具只允许 `allow-once` 或 `deny`，绝不 `allow-session`；工具响应绝不携带
+  `permissionMode`。对 plan 或 goal，允许 `reject`，或仅在显式携带待处理请求 `allowedPermissionModes`
+  中且不超过 `remoteMaxPermissionMode` 的 `permissionMode` 时允许 `approve`；拒绝缺失或未提供的模式，
+  绝不从远程回复推断模式。
+- 按 [ADR relay-session-management](../../../adr/relay-session-management.md)，`project/list`、
+  `projectWorkspace/*`、`session/create` 与 `session/archive` 需要协商出的 `relayManage` 能力与当前
+  可信控制同意；每个操作都会重新校验同意与角色。账号中继只接受闭合 schema：项目 id、工作区 id、
+  名称与分支名，绝不接受文件系统路径、provider/model 选择、标题、isolated 标记或任意字段。Host
+  自行解析项目路径、校验工作区属于该本地项目且处于 active 后才创建会话（否则 `CONFLICT`
+  `WORKSPACE_NOT_READY`），并由 Host 自己运行 git 创建工作区。`session/create` 默认 `ask` 并执行
+  `remoteMaxPermissionMode` 上限；启用 `createBranch` 时必须提供 `newBranch`。`session/archive`
+  只接受可见、未归档的本地会话，存在活动/排队回合的忙碌会话返回 `CONFLICT`；`native-pi:`/`remote:`
+  id 返回 `FORBIDDEN`，重复归档幂等。Host 路径与 Host/Git 原始消息 MUST NOT 经过 RACP；只允许用
+  稳定的 `details.code` 标识失败。归档会话从 `session/list`、attach 与所有账号可见性校验中排除。
+  RACP 与 Desktop 会在 `session.archived` 后刷新，因此一台设备归档后所有客户端都会隐藏该会话。
+- 按 [ADR relay-team-mode](../../../adr/relay-team-mode.md)，`session/team` 与
+  `session/configureTeam` 需要协商出的 `relayTeam` 能力；账号设备只有在同时协商 `relayManage`
+  且当前可信控制同意仍有效时才能获得。每次调用都会重新校验同意，并要求会话可见、为本地且未归档；
+  `native-pi:`/`remote:` id 返回 `FORBIDDEN`。读取只接受 `{ sessionId }`，切换只接受恰好
+  `{ sessionId, expectedRevision, enabled }`。回复只携带安全、有界的 Team 名单与 revision
+  （`sessionId`、`enabled`、可选门禁、成员 agent/model/tools/thinking 元数据、`revision`）；
+  子 Agent 定义、提示词、文件系统路径与 Host 原始消息 MUST NOT 经过 RACP，只允许用稳定的
+  `details.code` 标识失败。切换只修改 Team 模式（乐观 revision，过期返回 `CONFLICT`），绝不修改
+  权限模式、模型选择或上限；Desktop 会把已保存名单重新应用到运行中的 runtime 供下一次 `Task`
+  使用。名单编辑仍仅限桌面端。
 - Android 每次提交都必须获得系统级设备确认，包括拒绝与回答。仅 UI 确认不足。确认期间出现
   取消、失败、不可用，或连接、目标、权限发生改变时，必须阻止提交。绝不缓存确认，也不重试
   丢失的响应；应改为刷新待处理状态。
@@ -282,6 +305,8 @@ picker 与设置错误使用白名单化的本地化类别，而不是原始 SSH
 | Subscribe to session or host events | yes | yes | yes | yes |
 | Read session history | yes | yes | yes | yes |
 | Create/attach as viewer | yes | yes | yes | yes |
+| Create a session in a project/workspace (account relay requires `relayManage`) | no | yes | no | yes |
+| List project workspaces; probe/branches/create a project workspace (account relay requires `relayManage`) | no | yes | no | yes |
 | Start or queue a turn | no | yes | optional | yes |
 | Resume a held queue (when advertised) | no | yes | no | yes |
 | Stop, interrupt, or cancel a session turn | no | yes | optional | yes |
@@ -291,7 +316,8 @@ picker 与设置错误使用白名单化的本地化类别，而不是原始 SSH
 | Answer an input request | no | yes | optional | yes |
 | Upload an attachment | no | yes | optional | yes |
 | Revoke membership | no | no | no | yes |
-| Archive a session | no | no | no | yes |
+| Archive a local session (account relay requires `relayManage`) | no | yes | no | yes |
+| Read session Team roster and switch Team mode (account relay requires `relayTeam` under `relayManage`) | no | yes | no | yes |
 | Open or use a session terminal | no | policy | policy | yes |
 | Advertise relayed tools | no | no | no | yes |
 
@@ -336,7 +362,11 @@ picker 与设置错误使用白名单化的本地化类别，而不是原始 SSH
 对于有权创建或配置会话的非豁免 principal，若其提供高于 `remoteMaxPermissionMode` 的显式
 `permissionMode`，Host 必须用 `FORBIDDEN` 拒绝，而不是静默降低。若省略，`session/create` 使用
 Host 默认值与上限中较低者；`session/configure` 保持持久模式不变。上述 SSH 豁免仍适用。账号
-中继 principal 不能调用这两个操作中的任何一个。
+中继 principal 不能调用 `session/configure`；只有在协商 `relayManage`、使用闭合 schema 且保持
+当前控制同意时才可调用 `session/create`，并仍受同一上限约束；权限修改仍由需要
+`relayPermissionMode` 与当前控制同意的窄操作 `session/configurePermission` 承担。Team 模式
+只通过 `session/configureTeam` 切换，需要 `relayManage` 的更窄子集 `relayTeam` 与当前控制同意，
+且不能修改权限、模式或模型选择。
 
 只有在 Host 策略允许远程会话授权时，才会向远程 approver 提供 `allow-session`；否则请求的
 `allowedDecisions` 不包含它。远程做出的会话授权与本地一样，是按工具名的授权（冻结决策 18），

@@ -1,5 +1,5 @@
 import { AgentHost } from "@pi-harbor/agent-host";
-import { RACP_OPERATIONS, type RacpInitializeParams, type RacpTurn } from "@pi-harbor/shared";
+import { RACP_OPERATIONS, RacpError, type RacpInitializeParams, type RacpTurn } from "@pi-harbor/shared";
 import { describe, expect, it } from "vitest";
 
 import { RacpClient, RacpServer } from "./index.js";
@@ -13,14 +13,53 @@ async function connect(options: {
   subject?: string;
   relayControl?: boolean;
   relayDecisions?: boolean;
+  relayManage?: boolean;
   authorizeDecisions?: (subject: string) => boolean;
   now?: () => number;
   offer?: RacpInitializeParams["capabilities"];
   policy?: Partial<import("@pi-harbor/shared").RacpPolicy>;
+  supportManagement?: boolean;
+  supportTeam?: boolean;
 } = {}) {
   const runtime = new FakeRuntime();
   const sessions = new Map(["s1", "s2", "native-pi:x", "remote:x"].map(id => [id, summary(id)]));
-  const operations = fakeOperations(sessions);
+  const workspaces = [{
+    id: "ws1", name: "feature", relativePath: ".pi/worktree/feature", branch: "feature",
+    status: "active" as const, createdAt: "2026-09-18T00:00:00.000Z", updatedAt: "2026-09-18T00:00:00.000Z",
+  }];
+  const baseOperations = fakeOperations(sessions);
+  if (options.supportTeam === false) delete baseOperations.sessionTeam;
+  const operations = {
+    ...baseOperations,
+    ...(options.supportManagement === false ? {} : { projectWorkspaces: {
+      async list(projectId: string) {
+        if (projectId !== "proj") throw new RacpError("NOT_FOUND", "project");
+        return workspaces;
+      },
+      async probe(projectId: string) {
+        if (projectId !== "proj") throw new RacpError("NOT_FOUND", "project");
+        return { available: true as const, remotes: ["origin"], defaultRemote: "origin" };
+      },
+      async branches(projectId: string, branchOptions: { remote?: string; refresh?: boolean }) {
+        if (projectId !== "proj") throw new RacpError("NOT_FOUND", "project");
+        return {
+          remote: branchOptions.remote ?? "origin", remotes: ["origin"], branches: ["main", "feature"],
+          defaultBranch: "main", lastUsedBranch: "main", fetched: branchOptions.refresh === true,
+          lastFetchedAt: null, warning: null,
+        };
+      },
+      async create(projectId: string, input: { name: string; sourceBranch: string; newBranch?: string }) {
+        if (projectId !== "proj") throw new RacpError("NOT_FOUND", "project");
+        const ws = {
+          id: "ws-new", name: input.name, relativePath: `.pi/worktree/${input.name}`,
+          branch: input.newBranch ?? input.sourceBranch, status: "active" as const,
+          createdAt: "2026-09-18T00:00:00.000Z", updatedAt: "2026-09-18T00:00:00.000Z",
+        };
+        workspaces.push(ws);
+        return ws;
+      },
+    } }),
+  };
   const decisions: unknown[] = [];
   const agentHost = new AgentHost({
     runtime,
@@ -52,10 +91,10 @@ async function connect(options: {
       transport.send(JSON.stringify(message));
     } }),
     client: { name: "controller", version: "1" }, relayControl: options.relayControl,
-    relayDecisions: options.relayDecisions,
+    relayDecisions: options.relayDecisions, relayManage: options.relayManage,
   });
   await client.connect();
-  return { client, connection, operations, runtime, agentHost, decisions, offer: JSON.parse(link.toServer[0]!).params.capabilities };
+  return { client, connection, operations, runtime, agentHost, decisions, sessions, workspaces, offer: JSON.parse(link.toServer[0]!).params.capabilities };
 }
 
 const control = { relayControl: true, authorize: (subject: string) => subject === "relay:account:phone" };
@@ -299,7 +338,7 @@ describe("account-device decisions", () => {
   });
 });
 
-it.each(["plan", "goal"] as const)("allows %s rejection but never infers a permission mode", async kind => {
+it.each(["plan", "goal"] as const)("allows %s approval only with an offered permission mode within the ceiling", async kind => {
   const { client, agentHost, decisions } = await connect(decisionsEnabled);
   try {
     const { turn } = await client.request<{ turn: RacpTurn }>("turn/start", start);
@@ -307,7 +346,24 @@ it.each(["plan", "goal"] as const)("allows %s rejection but never infers a permi
     agentHost.ingest({ ...envelope, event: { type: "agent_start" } });
     agentHost.ingest({ ...envelope, event: { type: "planning_state", state: "awaiting_approval", kind, proposalId: "p", version: 1 } });
     const target = { sessionId: "s1", turnId: turn.id, approvalId: "p", context: { requestId: "r" } };
-    await expect(client.request("approval/respond", { ...target, decision: "approve" })).rejects.toMatchObject(forbidden);
+    await expect(client.request("approval/respond", { ...target, decision: "approve" }))
+      .rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+    await expect(client.request("approval/respond", { ...target, decision: "approve", permissionMode: "auto" }))
+      .rejects.toMatchObject(forbidden);
+    await expect(client.request("approval/respond", { ...target, decision: "approve", permissionMode: "ask" }))
+      .resolves.toMatchObject({ status: "resolved", decision: "approve", permissionMode: "ask" });
+    expect(decisions).toMatchObject([{ proposalId: "p", action: "approve", permissionMode: "ask" }]);
+  } finally { await client.close(); }
+});
+
+it.each(["plan", "goal"] as const)("allows %s rejection without a permission mode", async kind => {
+  const { client, agentHost, decisions } = await connect(decisionsEnabled);
+  try {
+    const { turn } = await client.request<{ turn: RacpTurn }>("turn/start", start);
+    const envelope = { sessionId: "s1", turnId: "rt_1", ts: Date.now() };
+    agentHost.ingest({ ...envelope, event: { type: "agent_start" } });
+    agentHost.ingest({ ...envelope, event: { type: "planning_state", state: "awaiting_approval", kind, proposalId: "p", version: 1 } });
+    const target = { sessionId: "s1", turnId: turn.id, approvalId: "p", context: { requestId: "r" } };
     await expect(client.request("approval/respond", { ...target, decision: "reject" })).resolves.toMatchObject({ status: "resolved" });
     expect(decisions).toMatchObject([{ proposalId: "p", action: "reject" }]);
     expect(decisions[0]).not.toHaveProperty("permissionMode");
@@ -486,6 +542,179 @@ describe("account-device permission selection", () => {
       granted = false;
       await expect(client.request("session/configurePermission", { sessionId: "s1", permissionMode: "ask" }))
         .rejects.toMatchObject(forbidden);
+    } finally { await client.close(); }
+  });
+});
+
+describe("account-device management", () => {
+  const manage = { ...control, relayManage: true };
+
+  it("negotiates relayManage only with explicit opt-in, live consent and Host support", async () => {
+    const { client, offer } = await connect({ ...manage, policy: { remoteMaxPermissionMode: "accept-edits" } });
+    try {
+      expect(offer).toMatchObject({ relayManage: true });
+      expect(client.initialized?.capabilities).toMatchObject({ relayManage: true, relayTeam: true });
+    } finally { await client.close(); }
+    const withoutOffer = await connect({
+      ...manage, offer: { relayText: true, relayStop: true }, policy: { remoteMaxPermissionMode: "accept-edits" },
+    });
+    try {
+      expect(withoutOffer.client.initialized?.capabilities.relayManage).toBe(false);
+      expect(withoutOffer.client.initialized?.capabilities.relayTeam).toBe(false);
+      await expect(withoutOffer.client.request("project/list", {})).rejects.toMatchObject(forbidden);
+      await expect(withoutOffer.client.request("session/create", { projectId: "proj" })).rejects.toMatchObject(forbidden);
+      await expect(withoutOffer.client.request("session/team", { sessionId: "s1" })).rejects.toMatchObject(forbidden);
+    } finally { await withoutOffer.client.close(); }
+    const withoutConsent = await connect({
+      relayControl: true, relayManage: true, authorize: () => false,
+      policy: { remoteMaxPermissionMode: "accept-edits" },
+    });
+    try {
+      expect(withoutConsent.offer.relayManage).toBe(true);
+      expect(withoutConsent.client.initialized?.capabilities.relayManage).toBe(false);
+      await expect(withoutConsent.client.request("project/list", {})).rejects.toMatchObject(forbidden);
+    } finally { await withoutConsent.client.close(); }
+    const withoutSupport = await connect({
+      ...manage, policy: { remoteMaxPermissionMode: "accept-edits" }, supportManagement: false,
+    });
+    try {
+      expect(withoutSupport.client.initialized?.capabilities.relayManage).toBe(false);
+      expect(withoutSupport.client.initialized?.capabilities.relayTeam).toBe(false);
+      await expect(withoutSupport.client.request("project/list", {})).rejects.toMatchObject(forbidden);
+      await expect(withoutSupport.client.request("session/create", { projectId: "proj" })).rejects.toMatchObject(forbidden);
+    } finally { await withoutSupport.client.close(); }
+    const withoutTeam = await connect({
+      ...manage, policy: { remoteMaxPermissionMode: "accept-edits" }, supportTeam: false,
+    });
+    try {
+      expect(withoutTeam.client.initialized?.capabilities.relayManage).toBe(true);
+      expect(withoutTeam.client.initialized?.capabilities.relayTeam).toBe(false);
+      await expect(withoutTeam.client.request("session/team", { sessionId: "s1" })).rejects.toMatchObject(forbidden);
+    } finally { await withoutTeam.client.close(); }
+  });
+
+  it("reads and toggles Team mode within relayManage, rejects stale revisions and hidden sessions", async () => {
+    const { client } = await connect({ ...manage });
+    try {
+      await expect(client.request("session/team", { sessionId: "s1" })).resolves.toEqual({
+        team: { sessionId: "s1", enabled: false, revision: 0, members: [{ agent: "explorer", enabled: true }] },
+      });
+      const toggled = await client.request<{ team: Record<string, unknown> }>("session/configureTeam", {
+        sessionId: "s1", expectedRevision: 0, enabled: true,
+      });
+      expect(toggled.team).toMatchObject({ sessionId: "s1", enabled: true, revision: 1 });
+      await expect(client.request("session/configureTeam", {
+        sessionId: "s1", expectedRevision: 0, enabled: false,
+      })).rejects.toMatchObject({ code: "CONFLICT" });
+      for (const params of [
+        { sessionId: "s1", expectedRevision: 1, enabled: false, members: [] },
+        { sessionId: "s1", expectedRevision: -1, enabled: false },
+        { sessionId: "", expectedRevision: 1, enabled: false },
+        { sessionId: "s1", expectedRevision: 1, enabled: true, extra: true },
+      ]) await expect(client.request("session/configureTeam", params)).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+      for (const id of ["native-pi:x", "remote:x", "missing"]) {
+        await expect(client.request("session/team", { sessionId: id })).rejects.toMatchObject(forbidden);
+      }
+      await expect(client.request("session/team", { sessionId: "s1" })).resolves.toMatchObject({ team: { enabled: true } });
+      await client.request("session/archive", { sessionId: "s1" });
+      await expect(client.request("session/team", { sessionId: "s1" })).rejects.toMatchObject(forbidden);
+      await expect(client.request("session/configureTeam", {
+        sessionId: "s1", expectedRevision: 1, enabled: false,
+      })).rejects.toMatchObject(forbidden);
+    } finally { await client.close(); }
+  });
+
+  it("creates a session inside a project or workspace within the ceiling and rejects invalid payloads", async () => {
+    const { client, operations, sessions, workspaces } = await connect({
+      ...manage, policy: { remoteMaxPermissionMode: "accept-edits" },
+    });
+    const created: unknown[] = [];
+    const originalCreate = operations.sessions.create.bind(operations.sessions);
+    operations.sessions.create = async (input) => {
+      created.push(input);
+      return originalCreate(input);
+    };
+    try {
+      await expect(client.request("project/list", {})).resolves.toEqual({
+        projects: [{ id: "proj", label: "proj", archived: false }],
+      });
+      const plain = await client.request<{ session: Record<string, unknown> }>("session/create", {
+        projectId: "proj", mode: "plan", permissionMode: "ask",
+      });
+      expect(plain.session).toMatchObject({ mode: "plan", permissionMode: "ask", projectId: "proj" });
+      const inWorkspace = await client.request<{ session: Record<string, unknown> }>("session/create", {
+        projectId: "proj", workspaceId: "ws1", permissionMode: "accept-edits",
+      });
+      expect(inWorkspace.session).toMatchObject({ workspaceId: "ws1", permissionMode: "accept-edits" });
+      expect(created).toEqual([
+        { projectId: "proj", mode: "plan", permissionMode: "ask" },
+        { projectId: "proj", workspaceId: "ws1", permissionMode: "accept-edits" },
+      ]);
+      await expect(client.request("session/create", {
+        projectId: "proj", permissionMode: "auto",
+      })).rejects.toMatchObject({ code: "FORBIDDEN" });
+      for (const params of [
+        {}, { projectId: "proj", providerId: "p" }, { projectId: "proj", title: "x" },
+        { projectId: "proj", mode: "bogus" }, { projectId: "proj", workspaceId: "" },
+      ]) await expect(client.request("session/create", params)).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+      expect(created).toHaveLength(2);
+      // Archiving hides the session from every list and rejects further decisions.
+      await expect(client.request("session/archive", { sessionId: "s1" })).resolves.toMatchObject({
+        session: { id: "s1", archived: true },
+      });
+      const listed = await client.request<{ sessions: Array<{ id: string }> }>("session/list", {});
+      expect(listed.sessions.map(({ id }) => id)).not.toContain("s1");
+      await expect(client.request("session/archive", { sessionId: "s1" })).rejects.toMatchObject(forbidden);
+      await expect(client.request("session/archive", { sessionId: "native-pi:x" })).rejects.toMatchObject(forbidden);
+      await expect(client.request("session/archive", {})).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+      expect(workspaces.map(({ id }) => id)).toEqual(["ws1"]);
+      expect(sessions.get("s1")?.archived).toBe(true);
+    } finally { await client.close(); }
+  });
+
+  it("exposes project workspace list, probe, branches and create with strict shapes", async () => {
+    const { client, workspaces } = await connect({ ...manage });
+    try {
+      await expect(client.request("projectWorkspace/list", { projectId: "proj" })).resolves.toMatchObject({
+        workspaces: [{ id: "ws1", name: "feature", status: "active" }],
+      });
+      await expect(client.request("projectWorkspace/probe", { projectId: "proj" })).resolves.toEqual({
+        available: true, remotes: ["origin"], defaultRemote: "origin",
+      });
+      await expect(client.request("projectWorkspace/branches", {
+        projectId: "proj", remote: "origin", refresh: true,
+      })).resolves.toMatchObject({ remote: "origin", fetched: true, defaultBranch: "main" });
+      const created = await client.request<{ workspace: Record<string, unknown> }>("projectWorkspace/create", {
+        projectId: "proj", name: "next", sourceBranch: "main", createBranch: true, newBranch: "next-branch",
+      });
+      expect(created.workspace).toMatchObject({
+        name: "next", relativePath: ".pi/worktree/next", branch: "next-branch", status: "active",
+      });
+      expect(workspaces.map(({ id }) => id)).toEqual(["ws1", "ws-new"]);
+      for (const [method, params] of [
+        ["projectWorkspace/list", {}],
+        ["projectWorkspace/list", { projectId: "proj", projectPath: "/tmp" }],
+        ["projectWorkspace/probe", { projectId: "" }],
+        ["projectWorkspace/branches", { projectId: "proj", extra: true }],
+        ["projectWorkspace/create", { projectId: "proj", name: "x", sourceBranch: "main", createBranch: true }],
+        ["projectWorkspace/create", { projectId: "proj", name: "x", sourceBranch: "main", projectPath: "/tmp" }],
+      ] as const) await expect(client.request(method, params), method).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+      await expect(client.request("projectWorkspace/list", { projectId: "other" })).rejects.toMatchObject({ code: "NOT_FOUND" });
+    } finally { await client.close(); }
+  });
+
+  it("revokes management immediately when control consent is withdrawn", async () => {
+    let granted = true;
+    const { client } = await connect({ ...manage, authorize: (subject) => granted && subject === "relay:account:phone" });
+    try {
+      await expect(client.request("project/list", {})).resolves.toBeDefined();
+      granted = false;
+      for (const [method, params] of [
+        ["project/list", {}],
+        ["session/create", { projectId: "proj" }],
+        ["session/archive", { sessionId: "s1" }],
+        ["projectWorkspace/list", { projectId: "proj" }],
+      ] as const) await expect(client.request(method, params), method).rejects.toMatchObject(forbidden);
     } finally { await client.close(); }
   });
 });

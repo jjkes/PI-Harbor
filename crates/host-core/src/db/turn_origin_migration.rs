@@ -131,26 +131,31 @@ mod tests {
     }
 
     #[test]
-    fn fresh_database_uses_34_and_future_35_is_refused() {
+    fn fresh_database_uses_latest_and_future_schema_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("pi.sqlite");
         let db = Database::open(&path).unwrap();
-        assert_eq!(version(db.conn()), 34);
-        assert_eq!(crate::db::SCHEMA_VERSION, 34);
+        assert_eq!(version(db.conn()), crate::db::SCHEMA_VERSION);
         assert!(
             has_origin_column(db.conn()),
             "fresh schema carries turns.origin_json"
         );
-        db.conn().pragma_update(None, "user_version", 35).unwrap();
+        let future = crate::db::SCHEMA_VERSION + 1;
+        db.conn()
+            .pragma_update(None, "user_version", future)
+            .unwrap();
         drop(db);
         let error = Database::open(&path)
             .err()
             .expect("future schema must be refused");
         assert!(
-            error.to_string().contains("35 is newer than supported 34"),
+            error.to_string().contains(&format!(
+                "{future} is newer than supported {}",
+                crate::db::SCHEMA_VERSION
+            )),
             "{error:#}"
         );
-        assert_eq!(version(&Connection::open(path).unwrap()), 35);
+        assert_eq!(version(&Connection::open(path).unwrap()), future);
     }
 
     #[test]
@@ -163,7 +168,7 @@ mod tests {
             rewind_to_v33(&conn);
         }
         let db = Database::open(&path).unwrap();
-        assert_eq!(version(db.conn()), 34);
+        assert_eq!(version(db.conn()), crate::db::SCHEMA_VERSION);
         assert!(has_origin_column(db.conn()));
         let title: String = db
             .conn()

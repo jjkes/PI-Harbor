@@ -340,7 +340,15 @@ to later refresh and inference; the vendor picker does not collect them.
 
 ### Sessions
 - `session.list` — returns summaries with host-authoritative `messageCount`
-  alongside the existing session metadata
+  and `projectId`/`workspaceName`/`archived` alongside the existing session
+  metadata. Archived rows remain stored but are hidden by RACP `session/list`
+  and Desktop presentation; forks copy project/workspace bindings and start
+  unarchived.
+- `session.archive({ id })` — Host-authoritative, idempotent archive that sets
+  `sessions.archived = 1` for a local session and returns `{ session }`; a
+  missing/deleted session returns `SESSION_NOT_FOUND`. Native and remote
+  sessions are refused; callers that manage running work (Desktop relay
+  management, pi-host) refuse busy sessions before archiving.
 - `session.create` — accepts optional `thinkingLevel` and optional
   `inheritPermissionFromSessionId`; when present, the host copies the existing
   session's persisted permission mode atomically, while omission preserves the

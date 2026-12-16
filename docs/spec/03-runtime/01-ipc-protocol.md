@@ -561,21 +561,24 @@ request-changes action.
 #### Account-relay decisions
 
 The [account profile](19-remote-agent-control-protocol.md#11-account-relay-session-reader)
-does not expose arbitrary IPC calls. On the receiving Desktop, keep
-`localApprovalOnly: true` by default. Main must check the current sharing
+does not expose arbitrary IPC calls. On the receiving Desktop,
+`localApprovalOnly` defaults to `false` since
+[ADR remote-session-approvals](../../adr/remote-session-approvals.md); setting
+it to `true` keeps approvals local. Main must check the current sharing
 policy separately from turn control. The Host must validate the negotiated
 capability, `approver` role and exact pending session, turn and item before
 the bridge invokes a local handler. The submission's `context.requestId` is
 not the runtime request ID.
 
 - `toolResolvePermission` receives the original `{ requestId, decision }`;
-  a relay tool decision is `allow-once` or `deny`, never `allow-session`.
+  a relay tool decision is `allow-once` or `deny`, never `allow-session`, and
+  never carries a permission mode.
 - `askToolResolve` receives the original `sessionId` and `requestId` with
   the validated positional `answers`.
-- For a plan or goal, accept only `reject` against a matching `plans.pending`
-  proposal. The Host supplies proposal metadata for `plansResolve`; the
-  rejection carries neither a mode nor a model. Keep `approve` local because
-  it requires explicit permission selection.
+- For a plan or goal, accept `reject`, or `approve` only with an explicit
+  `permissionMode` offered by the pending proposal and within the Host
+  ceiling. The Host supplies proposal metadata for `plansResolve`; rejection
+  carries neither a mode nor a model, and approval never infers a mode.
 
 Keep local resolution and account responses on the same pending item.
 Do not dispatch a duplicate, retarget a stale reply or replay it on reconnect.
@@ -2912,6 +2915,11 @@ After successful **mutating** external calls, Electron Main may emit the existin
   selectSessionId?: string;
 }
 ```
+
+Relay management also emits this event with reason `relay.session.created` or
+`relay.session.archived` after a negotiated controller creates or archives a
+local session, so the renderer refreshes immediately and hides Host-archived
+sessions without changing local sidebar preferences.
 
 The renderer refreshes sessions and applies project/session selection from that
 event, so an external Agent can create a session, open a project, or submit a

@@ -555,6 +555,51 @@ export function createSessionLaunchRuntime({
     return delegation;
   }
 
+  /**
+   * Push a stored Team update to a runtime that is already replying, so the
+   * next Task of the current turn uses the new roster and gates. Idle sessions
+   * pick the stored configuration up at their next launch.
+   */
+  async function pushDelegationLaunch(sessionId: string): Promise<void> {
+    const host = runtimeState.host;
+    const sidecar = runtimeState.sidecar;
+    if (!host || !sidecar) return;
+    try {
+      const status = await sidecar.call<{ status?: { isRunning?: boolean } }>(
+        "agent.getStatus",
+        { sessionId },
+      );
+      if (status?.status?.isRunning !== true) return;
+      const sessionResult = await host.call<{ session?: unknown }>("session.get", {
+        id: sessionId,
+        messageLimit: 1,
+      });
+      if (!sessionResult?.session) return;
+      const session = sessionResult.session as {
+        projectPath?: unknown;
+        remoteWorkspace?: unknown;
+      };
+      const launch = await resolveDelegationLaunch(sessionId, session);
+      await sidecar.call("agent.updateDelegationLaunch", {
+        sessionId,
+        subagents: launch.definitions,
+        subagentProviders: launch.providers,
+        subagentModelKeys: launch.subagentModelKeys,
+        ...(launch.team ? { team: launch.team } : {}),
+      });
+    } catch (error) {
+      if (!isHostUnavailable(error)) {
+        logger.app("session", "warn", "live delegation launch refresh failed", {
+          sessionId,
+          data: {
+            errorCode:
+              (error as { errorCode?: unknown } | null)?.errorCode ?? "UNKNOWN",
+          },
+        });
+      }
+    }
+  }
+
   async function resolveAgentRuntimeLaunch(
     sessionId: string,
     session: any,
@@ -978,5 +1023,6 @@ export function createSessionLaunchRuntime({
     resolveEffectiveCommandShell,
     resolveAgentRuntimeLaunch,
     resolveDelegationLaunch,
+    pushDelegationLaunch,
   };
 }

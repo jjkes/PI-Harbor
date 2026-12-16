@@ -60,6 +60,8 @@ function launchHarness(t, initialTeam, { disabledBuiltins = [] } = {}) {
   ];
   const logs = [];
   const hostCalls = [];
+  const sidecarCalls = [];
+  let agentRunning = false;
   const runtime = createSessionLaunchRuntime({
     runtimeState: {
       host: {
@@ -71,6 +73,7 @@ function launchHarness(t, initialTeam, { disabledBuiltins = [] } = {}) {
           }
           if (method === "providers.list") return { providers };
           if (method === "providers.getSecret") return { value: `secret-${input.id}` };
+          if (method === "session.get") return { session: { id: "session-1", projectPath: root } };
           if (method === "session.team.get") return team;
           if (method === "agents.active") return { subagents: records };
           if (method === "agents.disabledBuiltins") return { disabled: disabledBuiltins };
@@ -83,7 +86,14 @@ function launchHarness(t, initialTeam, { disabledBuiltins = [] } = {}) {
           throw new Error(`Unexpected host call ${method}`);
         },
       },
-      sidecar: { setVendorAuthBindings() {} },
+      sidecar: {
+        setVendorAuthBindings() {},
+        async call(method, input) {
+          sidecarCalls.push({ method, input });
+          if (method === "agent.getStatus") return { status: { isRunning: agentRunning } };
+          return {};
+        },
+      },
     },
     logger: { app: (...args) => logs.push(args) },
     userMcp: { setRecords() {}, toolsForProject: async () => [] },
@@ -105,7 +115,10 @@ function launchHarness(t, initialTeam, { disabledBuiltins = [] } = {}) {
     root,
     logs,
     hostCalls,
+    sidecarCalls,
     setTeam: (next) => { team = next; },
+    setAgentRunning: (next) => { agentRunning = next; },
+    pushDelegationLaunch: (sessionId) => runtime.pushDelegationLaunch(sessionId),
     launch: async () => (await runtime.resolveAgentRuntimeLaunch("session-1", {
       providerId: "session-provider",
       modelId: "parent",
@@ -218,6 +231,27 @@ test("team composition enforces the provider cap before resolving pins", async (
   assert.deepEqual(result.definitions.map((definition) => definition.name), resolvedNames);
   assert.equal(Object.keys(result.providers).length, 8);
   assert.match(result.diagnostics.join("\n"), /agent-8: too many pinned providers/);
+});
+
+test("pushDelegationLaunch refreshes only a running runtime with the stored Team state", async (t) => {
+  const harness = launchHarness(t, {
+    sessionId: "session-1",
+    enabled: true,
+    revision: 9,
+    members: [{ agent: "first" }],
+  });
+  await harness.pushDelegationLaunch("session-1");
+  assert.deepEqual(harness.sidecarCalls.map((call) => call.method), ["agent.getStatus"]);
+
+  harness.sidecarCalls.length = 0;
+  harness.setAgentRunning(true);
+  await harness.pushDelegationLaunch("session-1");
+  const update = harness.sidecarCalls.find((call) => call.method === "agent.updateDelegationLaunch");
+  assert.ok(update, "running runtime receives delegation launch update");
+  assert.equal(update.input.sessionId, "session-1");
+  assert.equal(update.input.team?.enabled, true);
+  assert.equal(update.input.team?.revision, 9);
+  assert.match(harness.hostCalls.map((call) => call.method).join(","), /session\.team\.get/);
 });
 
 test("remote launch never reads or applies a stale local team row", async () => {

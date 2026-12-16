@@ -2,8 +2,11 @@ import type { AgentHost, Principal } from "@pi-harbor/agent-host";
 import { RacpError } from "@pi-harbor/shared";
 import {
   isSessionThinkingLevel,
+  RacpPermissionModeSchema,
   RacpSessionConfigureModelParamsSchema,
   RacpSessionConfigurePermissionParamsSchema,
+  RacpSessionConfigureTeamParamsSchema,
+  RacpSessionTeamParamsSchema,
   RACP_ACTIVE_TURN_STATUSES,
   RACP_CLOSE_REVOKED,
   RACP_EVENT_KINDS,
@@ -18,6 +21,9 @@ import {
   RacpQueueResumeParamsSchema,
   RacpFindMessageParamsSchema,
   RacpRequestContextSchema,
+  RacpProjectWorkspaceBranchesParamsSchema,
+  RacpProjectWorkspaceCreateParamsSchema,
+  RacpProjectWorkspaceProjectParamsSchema,
   TerminalOpenParamsSchema,
   TerminalInputParamsSchema,
   TerminalResizeParamsSchema,
@@ -131,6 +137,7 @@ const RelayApprovalParams = Type.Object({
   ...relayTarget,
   approvalId: decisionId,
   decision: Type.Union([Type.Literal("allow-once"), Type.Literal("deny"), Type.Literal("approve"), Type.Literal("reject")]),
+  permissionMode: Type.Optional(RacpPermissionModeSchema),
 }, { additionalProperties: false });
 const RelayInputParams = Type.Object({
   ...relayTarget,
@@ -154,6 +161,13 @@ const SessionCreateParams = Type.Object({
   thinkingLevel: Type.Optional(Type.String()),
   permissionMode: Type.Optional(Type.Union([Type.Literal("ask"), Type.Literal("accept-edits"), Type.Literal("auto")])),
 });
+/** Relay management may only create a plain session inside a Host project/workspace. */
+const RelaySessionCreateParams = Type.Object({
+  projectId: Type.String({ minLength: 1 }),
+  workspaceId: Type.Optional(Type.String({ minLength: 1 })),
+  mode: Type.Optional(Type.Union([Type.Literal("agent"), Type.Literal("plan"), Type.Literal("goal")])),
+  permissionMode: Type.Optional(Type.Union([Type.Literal("ask"), Type.Literal("accept-edits"), Type.Literal("auto")])),
+}, { additionalProperties: false });
 const SessionConfigureParams = Type.Object({
   sessionId: Type.String({ minLength: 1 }),
   mode: Type.Optional(Type.Union([Type.Literal("agent"), Type.Literal("plan"), Type.Literal("goal")])),
@@ -184,9 +198,33 @@ function isLocalSession(id: string): boolean {
 
 // A session can still exist in Agent Host after it leaves the shared catalog.
 async function requireVisibleAccountSession(context: OperationContext, sessionId: string) {
-  const session = isLocalSession(sessionId) && (await context.operations.sessions.list()).find(({ id }) => id === sessionId);
+  const session = isLocalSession(sessionId)
+    && (await context.operations.sessions.list()).find(({ id, archived }) => id === sessionId && archived !== true);
   if (!session) throw new RacpError("FORBIDDEN", "session unavailable to account devices");
   return session;
+}
+
+/** Account management operations require the explicitly negotiated capability and live consent. */
+function requireRelayManage(context: OperationContext) {
+  if (context.connection.auth.kind !== "account-device") return;
+  if (context.capabilities.relayManage !== true) {
+    throw new RacpError("FORBIDDEN", "relay management was not negotiated");
+  }
+  context.requireRelayControl();
+}
+
+function requireSessionTeam(context: OperationContext) {
+  const team = context.operations.sessionTeam;
+  if (!team || context.capabilities.relayTeam !== true) {
+    throw new RacpError("CAPABILITY_UNAVAILABLE", "team configuration is not offered by this Host");
+  }
+  if (context.connection.auth.kind === "account-device") {
+    requireRelayManage(context);
+    if (context.capabilities.relayTeam !== true) {
+      throw new RacpError("FORBIDDEN", "relay team configuration was not negotiated");
+    }
+  }
+  return team;
 }
 
 function requireTerminal(context: OperationContext) {
@@ -292,7 +330,10 @@ export function createOperations(): Map<RacpOperation, OperationHandler> {
     return { shell: await requireWorkspaceTools(context).shell() };
   });
 
-  handlers.set("project/list", async (context) => ({ projects: await context.operations.projects.list() }));
+  handlers.set("project/list", async (context) => {
+    requireRelayManage(context);
+    return { projects: await context.operations.projects.list() };
+  });
   handlers.set("project/register", async (context, params) => {
     const input = check(Type.Object({ path: Type.String({ minLength: 1 }) }), params);
     const project = await context.operations.projects.register(input.path);
@@ -305,7 +346,8 @@ export function createOperations(): Map<RacpOperation, OperationHandler> {
 
   handlers.set("session/list", async (context) => {
     const sessions = await context.operations.sessions.list();
-    const visible = context.connection.auth.kind === "account-device" ? sessions.filter(({ id }) => isLocalSession(id)) : sessions;
+    const visible = sessions.filter(({ id, archived }) =>
+      archived !== true && (context.connection.auth.kind !== "account-device" || isLocalSession(id)));
     return { sessions: visible.map((summary) => context.agentHost.describeSession(summary)) };
   });
   handlers.set("session/get", async (context, params) => {
@@ -314,7 +356,27 @@ export function createOperations(): Map<RacpOperation, OperationHandler> {
     if (!summary) throw new RacpError("NOT_FOUND", `session ${input.sessionId} is unknown`);
     return { session: context.agentHost.describeSession(summary) };
   });
+  function requireProjectWorkspaceCatalog(context: OperationContext) {
+    const catalog = context.operations.projectWorkspaces;
+    if (!catalog) {
+      throw new RacpError("CAPABILITY_UNAVAILABLE", "project workspaces are not offered by this Host");
+    }
+    if (context.connection.auth.kind === "account-device") {
+      requireRelayManage(context);
+    }
+    return catalog;
+  }
   handlers.set("session/create", async (context, params) => {
+    if (context.connection.auth.kind === "account-device") {
+      requireRelayManage(context);
+      const input = check(RelaySessionCreateParams, params);
+      const { principal, policy } = context;
+      const permissionMode = input.permissionMode ?? "ask";
+      assertModeWithinCeiling(principal, permissionMode, policy);
+      const summary = await context.operations.sessions.create({ ...input, permissionMode }, principal);
+      context.agentHost.publishSessionChange("session.created", summary);
+      return { session: context.agentHost.describeSession(summary) };
+    }
     const input = check(SessionCreateParams, params);
     const { principal, policy } = context;
     assertModeWithinCeiling(principal, input.permissionMode, policy);
@@ -322,6 +384,39 @@ export function createOperations(): Map<RacpOperation, OperationHandler> {
     const summary = await context.operations.sessions.create(permissionMode ? { ...input, permissionMode } : input, principal);
     context.agentHost.publishSessionChange("session.created", summary);
     return { session: context.agentHost.describeSession(summary) };
+  });
+  handlers.set("projectWorkspace/list", async (context, params) => {
+    const catalog = requireProjectWorkspaceCatalog(context);
+    const { projectId } = check(RacpProjectWorkspaceProjectParamsSchema, params);
+    return { workspaces: await catalog.list(projectId) };
+  });
+  handlers.set("projectWorkspace/probe", async (context, params) => {
+    const catalog = requireProjectWorkspaceCatalog(context);
+    const { projectId } = check(RacpProjectWorkspaceProjectParamsSchema, params);
+    return catalog.probe(projectId);
+  });
+  handlers.set("projectWorkspace/branches", async (context, params) => {
+    const catalog = requireProjectWorkspaceCatalog(context);
+    const { projectId, remote, refresh } = check(RacpProjectWorkspaceBranchesParamsSchema, params);
+    return catalog.branches(projectId, {
+      ...(remote === undefined ? {} : { remote }),
+      ...(refresh === undefined ? {} : { refresh }),
+    });
+  });
+  handlers.set("projectWorkspace/create", async (context, params) => {
+    const catalog = requireProjectWorkspaceCatalog(context);
+    const input = check(RacpProjectWorkspaceCreateParamsSchema, params);
+    if (input.createBranch === true && !input.newBranch) {
+      throw new RacpError("INVALID_ARGUMENT", "newBranch is required when createBranch is set");
+    }
+    const workspace = await catalog.create(input.projectId, {
+      name: input.name,
+      sourceBranch: input.sourceBranch,
+      ...(input.remote === undefined ? {} : { remote: input.remote }),
+      ...(input.createBranch === undefined ? {} : { createBranch: input.createBranch }),
+      ...(input.newBranch === undefined ? {} : { newBranch: input.newBranch }),
+    });
+    return { workspace };
   });
   handlers.set("session/attach", async (context, params) => {
     const input = check(AttachParams, params);
@@ -513,8 +608,19 @@ export function createOperations(): Map<RacpOperation, OperationHandler> {
       if (!request || !allowedDecisionsAreCoherent(request) || !request.allowedDecisions.includes(response.decision)) {
         throw new RacpError("FORBIDDEN", "decision not offered by the pending request");
       }
-      // Contract approval requires an explicit mode, which relay decisions cannot supply.
-      if (response.decision === "approve") throw new RacpError("FORBIDDEN", "contract approval requires local permission selection");
+      if (request.kind === "tool") {
+        if (response.permissionMode !== undefined) {
+          throw new RacpError("INVALID_ARGUMENT", "tool approvals cannot carry a permission mode");
+        }
+      } else if (response.decision === "approve") {
+        const modes = request.allowedPermissionModes ?? [];
+        if (!response.permissionMode || !modes.includes(response.permissionMode)) {
+          throw new RacpError("INVALID_ARGUMENT", "a contract approval requires an offered permissionMode");
+        }
+        assertModeWithinCeiling(context.principal, response.permissionMode, context.policy);
+      } else if (response.permissionMode !== undefined) {
+        throw new RacpError("INVALID_ARGUMENT", "a rejection cannot carry a permission mode");
+      }
       return context.agentHost.respondApproval(context.principal, response, guard);
     }
     const input = check(RacpApprovalResponseSchema, params);
@@ -543,7 +649,21 @@ export function createOperations(): Map<RacpOperation, OperationHandler> {
     if (revoked) context.closeConnectionsFor(input.deviceId, RACP_CLOSE_REVOKED, "REVOKED");
     return { revoked };
   });
-  handlers.set("session/archive", unavailable("session archival"));
+  handlers.set("session/archive", async (context, params) => {
+    const archive = context.operations.sessions.archive;
+    if (!archive) throw new RacpError("CAPABILITY_UNAVAILABLE", "session archival is not offered by this Host");
+    const { sessionId } = check(SessionIdParams, params);
+    if (!isLocalSession(sessionId)) {
+      throw new RacpError("FORBIDDEN", "only local Host sessions can be archived");
+    }
+    if (context.connection.auth.kind === "account-device") {
+      requireRelayManage(context);
+      await requireVisibleAccountSession(context, sessionId);
+    }
+    const summary = await archive(sessionId);
+    context.agentHost.publishSessionChange("session.archived", summary);
+    return { session: context.agentHost.describeSession(summary) };
+  });
 
   handlers.set("model/list", async (context, params) => {
     if (!context.operations.models || context.capabilities.relayModels !== true) {
@@ -596,6 +716,23 @@ export function createOperations(): Map<RacpOperation, OperationHandler> {
     const summary = await configurePermission.call(context.operations.sessions, sessionId, { permissionMode });
     context.agentHost.publishSessionChange("session.changed", summary);
     return { session: context.agentHost.describeSession(summary) };
+  });
+  handlers.set("session/team", async (context, params) => {
+    const { sessionId } = check(RacpSessionTeamParamsSchema, params);
+    const catalog = requireSessionTeam(context);
+    if (context.connection.auth.kind === "account-device") {
+      await requireVisibleAccountSession(context, sessionId);
+    }
+    return { team: await catalog.get(sessionId) };
+  });
+  handlers.set("session/configureTeam", async (context, params) => {
+    const { sessionId, expectedRevision, enabled } = check(RacpSessionConfigureTeamParamsSchema, params);
+    const catalog = requireSessionTeam(context);
+    if (context.connection.auth.kind === "account-device") {
+      await requireVisibleAccountSession(context, sessionId);
+    }
+    const team = await catalog.configure(sessionId, { expectedRevision, enabled });
+    return { team };
   });
   handlers.set("session/configure", async (context, params) => {
     const { sessionId, ...input } = check(SessionConfigureParams, params);

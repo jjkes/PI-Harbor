@@ -1670,6 +1670,24 @@ describe("AgentHost approvals and inputs", () => {
     expect(approvals.contract).toEqual([{ proposalId: "prop_1", sessionId: "s1", action: "approve", permissionMode: "accept-edits", version: 3 }]);
   });
 
+  it("lets a bound relay approver approve a contract only with an explicit permission mode", async () => {
+    const { host, approvals } = build({ relayScopeForPrincipal: () => "current", allowRemoteSessionGrants: true });
+    host.ingest(envelope("s1", "rt_1", { type: "agent_start" }));
+    host.ingest(envelope("s1", "rt_1", {
+      type: "planning_state", state: "awaiting_approval", kind: "plan", proposalId: "prop_1", title: "Plan", question: "Go?", version: 3,
+    }));
+    await expect(host.respondApproval(relay, {
+      approvalId: "prop_1", decision: "approve", context: { requestId: "r" },
+    }, binding)).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+    await expect(host.respondApproval(relay, {
+      approvalId: "prop_1", decision: "reject", permissionMode: "ask", context: { requestId: "r" },
+    }, binding)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await host.respondApproval(relay, {
+      approvalId: "prop_1", decision: "approve", permissionMode: "ask", context: { requestId: "r" },
+    }, binding);
+    expect(approvals.contract).toMatchObject([{ proposalId: "prop_1", sessionId: "s1", action: "approve", permissionMode: "ask", version: 3 }]);
+  });
+
   it("relays asktool answers with skip semantics", async () => {
     const { host, runtime, received } = build();
     host.ingest(envelope("s1", "rt_1", { type: "agent_start" }));

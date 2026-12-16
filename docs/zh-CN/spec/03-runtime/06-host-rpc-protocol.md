@@ -265,7 +265,8 @@ type ToolBudgetHealth = {
 - `settings.set`
 
 ### 会议
-- `session.list`
+- `session.list` — 除已有会话元数据外，还返回 Host 权威的 `messageCount`、`projectId`、`workspaceName` 与 `archived`。归档行仍保留在存储中，但 RACP `session/list` 与 Desktop 展示会隐藏它；fork 复制项目/工作区绑定但新会话未归档。
+- `session.archive({ id })` — Host 权威、幂等的归档：为本地会话设置 `sessions.archived = 1` 并返回 `{ session }`；会话缺失或已删除返回 `SESSION_NOT_FOUND`。拒绝 native 与 remote 会话；执行运行状态管理的调用方（Desktop 中继管理、pi-host）会在归档前拒绝忙碌会话。
 - `session.create` — 接受可选的 `thinkingLevel`； missing/null 默认值
 至 `off`。可选布尔值 `fastMode`（ADR 0334）保存会话的 `/fast` 开关；缺省/null 表示
 `false`，非布尔值返回 `INVALID_PARAMS`。可选的 `isolated: true`（ADR 0329）同时要求 `projectPath`，并在返回前为新会话

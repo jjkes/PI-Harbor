@@ -11,7 +11,7 @@ import {
   type ConversationRow, type ThinkingEntry, type ToolEntry, processSegments,
 } from "../../features/conversation/rows";
 import {
-  actionOf, TOOL_LABEL_KEYS, TOOL_RUNNING_KEYS, type ToolAction,
+  actionOf, delegationLifecycleKind, TOOL_LABEL_KEYS, TOOL_RUNNING_KEYS, type ToolAction,
 } from "../../features/conversation/tool-display";
 import { parseUnifiedDiff } from "../../features/conversation/transcript";
 import { ImagePreview } from "./ImageViewer";
@@ -119,9 +119,12 @@ function ThinkingItem({ entry, theme, t }: {
         accessibilityLabel={open ? t("chat.thinkingHide") : t("chat.thinkingShow")}
         hitSlop={8} onPress={() => setOpen(!open)} style={styles.header}>
         <Sparkles size={16} color={p.accent} strokeWidth={1.8} />
-        <Text style={[typography.label, { color: p.textSecondary, flex: 1 }]} numberOfLines={1}>
+        <Text style={[typography.label, { color: p.textSecondary }]} numberOfLines={1}>
           {t("chat.thinking")}
         </Text>
+        {entry.agentName ? (
+          <Text numberOfLines={1} style={[typography.caption, { color: p.textMuted, flex: 1 }]}>{entry.agentName}</Text>
+        ) : <View style={{ flex: 1 }} />}
         {entry.streaming ? <ActivityIndicator size="small" color={p.textMuted} /> : null}
         {open ? <ChevronDown size={14} color={p.textMuted} /> : <ChevronRight size={14} color={p.textMuted} />}
       </Pressable>
@@ -136,16 +139,23 @@ function ThinkingItem({ entry, theme, t }: {
 
 function ToolItem({ entry, depth, theme, t }: {
   readonly entry: ToolEntry;
-  readonly depth: 0 | 1;
+  readonly depth: number;
   readonly theme: Theme;
   readonly t: Translate;
 }) {
   const [open, setOpen] = useState(false);
   const p = theme.palette;
-  const action = actionOf(entry.name);
+  const lifecycle = delegationLifecycleKind(entry.name);
+  const action: ToolAction = lifecycle !== null ? "delegate" : actionOf(entry.name);
   const failed = entry.status === "failed";
   const running = entry.status === "running";
-  const verb = t(running ? TOOL_RUNNING_KEYS[action] : TOOL_LABEL_KEYS[action]);
+  const verb = lifecycle === "wait"
+    ? t(running ? "chat.subagentWaiting" : "chat.subagentWaited")
+    : lifecycle === "list"
+      ? t(running ? "chat.subagentListing" : "chat.subagentListed")
+      : lifecycle === "stop"
+        ? t(running ? "chat.subagentStopping" : "chat.subagentStopped")
+        : t(running ? TOOL_RUNNING_KEYS[action] : TOOL_LABEL_KEYS[action]);
   const summary = entry.summary || entry.argsPreview;
   const counts = diffCounts(entry.diff);
   const hasDetails = Boolean(entry.args.trim() || entry.output || entry.progress || entry.diff || entry.images.length);
@@ -153,6 +163,11 @@ function ToolItem({ entry, depth, theme, t }: {
   const header = (
     <>
       <ActionIcon action={action} color={failed ? p.danger : p.textMuted} />
+      {depth > 0 && entry.agentName ? (
+        <Text numberOfLines={1} style={[typography.caption, { color: p.textMuted, maxWidth: 72 }]}>
+          {entry.agentName}
+        </Text>
+      ) : null}
       <Text style={[typography.label, { color: failed ? p.danger : p.textPrimary }]} numberOfLines={1}>{verb}</Text>
       {summary ? (
         <Text numberOfLines={1} style={[
@@ -174,7 +189,7 @@ function ToolItem({ entry, depth, theme, t }: {
     </>
   );
   return (
-    <View style={[styles.item, depth === 1 ? styles.nested : null]}>
+    <View style={[styles.item, depth > 0 ? { marginLeft: Math.min(depth, 3) * spacing.md } : null]}>
       {hasDetails ? (
         <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }}
           accessibilityLabel={`${verb} ${summary}`.trim()} hitSlop={8}

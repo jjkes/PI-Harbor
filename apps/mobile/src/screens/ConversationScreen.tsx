@@ -5,6 +5,7 @@ import { ActivityIndicator, FlatList, PanResponder, ScrollView, StyleSheet, Text
 import { ArrowLeft, ArrowUp, Bell, BellOff, Message, Refresh, Settings, Square } from "../app/icons";
 import { radii, spacing, typography } from "../app/theme";
 import { Button, Caption, EmptyState, IconButton, Notice } from "../app/ui";
+import { buildAgentGraph, emptyAgentGraph } from "../features/conversation/agent-graph";
 import type { ConversationControls } from "../features/conversation/controls";
 import { type ContextUsageView, contextUsageOf } from "../features/conversation/context-usage";
 import type { ConversationModel } from "../features/conversation/models";
@@ -159,6 +160,9 @@ export function ConversationScreen({ link, sessionId, hostId, hostLabel, onRefre
   const subtitle = [hostLabel, ...status].filter(Boolean).join(" · ");
   const p = theme.palette;
   const rows = view.status === "ready" ? conversationRows(view.transcript.entries) : [];
+  const graph = view.status === "ready"
+    ? buildAgentGraph(view.transcript.entries, { active: controls?.running === true })
+    : emptyAgentGraph;
   const hasPrompts = view.status === "ready" && (
     view.prompts.approvals.length > 0 || view.prompts.inputs.length > 0 || view.prompts.notice !== null
   );
@@ -214,7 +218,9 @@ export function ConversationScreen({ link, sessionId, hostId, hostLabel, onRefre
       )}
       {controls && model && permission && (
         <ConversationSettingsMenu visible={menuOpen} onClose={() => setMenuOpen(false)}
-          model={model} permission={permission} controls={controls} t={t} theme={theme} />
+          model={model} permission={permission} controls={controls}
+          team={view.status === "ready" ? view.team : null} graph={graph} title={title ?? ""}
+          t={t} theme={theme} />
       )}
     </View>
   );

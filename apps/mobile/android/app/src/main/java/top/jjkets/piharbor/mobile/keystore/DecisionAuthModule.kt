@@ -63,7 +63,9 @@ class DecisionAuthModule(private val context: ReactApplicationContext) :
       main.postDelayed(timeout, TIMEOUT_MS)
       try {
         val keyguard = owner.getSystemService(KeyguardManager::class.java)
-        if (keyguard?.isDeviceSecure != true || keyguard.isDeviceLocked) {
+        if (keyguard?.isDeviceSecure != true) {
+          finish(attempt, false, unavailable = true)
+        } else if (keyguard.isDeviceLocked) {
           finish(attempt, false)
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
           prompt(attempt)
@@ -87,7 +89,9 @@ class DecisionAuthModule(private val context: ReactApplicationContext) :
       override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
         finish(attempt, true)
       }
-      override fun onAuthenticationFailed() = finish(attempt, false)
+      // A mismatch keeps the OS prompt open for another attempt; only
+      // success or a terminal error settles this response.
+      override fun onAuthenticationFailed() = Unit
       override fun onAuthenticationError(errorCode: Int, errString: CharSequence) = finish(attempt, false)
     })
   }
@@ -102,10 +106,15 @@ class DecisionAuthModule(private val context: ReactApplicationContext) :
     attempt.owner.startActivityForResult(intent, code)
   }
 
-  private fun finish(attempt: Attempt, authenticated: Boolean) {
+  private fun finish(attempt: Attempt, authenticated: Boolean, unavailable: Boolean = false) {
     if (pending !== attempt) return
     pending = null
     main.removeCallbacks(timeout)
+    if (unavailable) {
+      attempt.signal.cancel()
+      attempt.promise.reject(ERROR_DEVICE_AUTH_UNAVAILABLE, "device authentication unavailable")
+      return
+    }
     if (!authenticated) attempt.signal.cancel()
     attempt.promise.resolve(authenticated && !invalidated && context.currentActivity === attempt.owner &&
         !attempt.owner.isFinishing && !attempt.owner.isDestroyed &&
@@ -134,6 +143,7 @@ class DecisionAuthModule(private val context: ReactApplicationContext) :
 
   companion object {
     private const val TIMEOUT_MS = 60_000L
+    private const val ERROR_DEVICE_AUTH_UNAVAILABLE = "DEVICE_AUTH_UNAVAILABLE"
     private var nextCode = 0x5000
   }
 }
